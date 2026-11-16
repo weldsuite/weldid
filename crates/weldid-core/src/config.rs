@@ -1518,7 +1518,7 @@ audience = ["weldid-admin"]
                 "WELDID_DATABASE_URL",
                 "mysql://root:db-password-xyz@db/weldid",
             ),
-            ("WELDID_MASTER_KEY", "c2hvcnQta2V5LXZhbHVl"),
+            ("WELDID_MASTER_KEY", "c2hvcnQta2V5LXZhbHVl"), // gitleaks:allow (test fixture: base64 of "short-key-value")
             (
                 "WELDID_SMTP_URL",
                 "http://smtp-password-xyz@smtp.example.com",
