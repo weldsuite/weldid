@@ -95,7 +95,8 @@ async fn every_response_has_the_security_headers() {
         );
         assert_eq!(
             response.header("referrer-policy"),
-            Some("no-referrer"),
+            // Not no-referrer: that makes browsers send Origin: null on same-origin POSTs.
+            Some("same-origin"),
             "{path}"
         );
         assert_eq!(response.header("x-frame-options"), Some("DENY"), "{path}");

@@ -1,6 +1,6 @@
 //! Security headers on every response of the public listener (rule 10):
 //! the CSP of ARCHITECTURE.md with a fresh script nonce per request,
-//! `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+//! `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`,
 //! `X-Frame-Options: DENY` (besides `frame-ancestors 'none'`), HSTS on an
 //! https install, and `Cache-Control: no-store` unless the handler chose a
 //! cache policy (hashed assets, discovery, JWKS).
@@ -116,7 +116,11 @@ pub async fn security_headers(
         headers.insert(CONTENT_SECURITY_POLICY, csp);
     }
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    // same-origin, not no-referrer: under no-referrer browsers send `Origin: null`
+    // on every POST, even same-origin ones (Fetch, "append a request Origin
+    // header"), and the CSRF check rightly refuses null, so no form would work.
+    // same-origin still sends nothing to other sites.
+    headers.insert(REFERRER_POLICY, HeaderValue::from_static("same-origin"));
     headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     if !headers.contains_key(CACHE_CONTROL) {
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));

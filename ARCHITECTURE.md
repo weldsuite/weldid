@@ -313,7 +313,7 @@ Every response of the public listener: CSP `default-src 'none'; script-src
 'nonce-…'; style-src 'self'; img-src 'self' data:; font-src 'self';
 connect-src 'self'; form-action 'self' <redirect target of the active auth
 request>; frame-ancestors 'none'; base-uri 'none'` with a fresh nonce, plus
-`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` (not no-referrer: under it browsers send `Origin: null` on same-origin POSTs, which the CSRF check refuses),
 `X-Frame-Options: DENY`, HSTS on an https install, and `Cache-Control:
 no-store` unless the route sets its own (hashed assets: a year, immutable;
 discovery and JWKS: five minutes). The `form-action` target is the origin of
