@@ -1020,15 +1020,20 @@ fn validate_client_auth(client: &ClientConfig, label: &str, problems: &mut Probl
 
 /// A public signing key: an asymmetric key type, no private members (a
 /// private key in a config map would be leaked to everyone who can read it),
-/// and `use` = `sig` if present.
+/// `use` = `sig` if present, and a key the server can verify a client
+/// assertion with (weldid-server's `clients.rs`): a P-256 point (`ES256`), an
+/// RSA key of 2048 to 8192 bits (`RS256`) or an Ed25519 key (`EdDSA`), with an
+/// `alg`, if named, to match. Anything else would pass here and be skipped
+/// there, so the client could never authenticate and only the logs would say
+/// why.
 fn validate_public_jwk(
     key: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), &'static str> {
     const PRIVATE_MEMBERS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
-    match key.get("kty").and_then(serde_json::Value::as_str) {
-        Some("EC" | "RSA" | "OKP") => {}
-        _ => return Err("kty must be EC, RSA or OKP"),
-    }
+    let Some(kty @ ("EC" | "RSA" | "OKP")) = key.get("kty").and_then(serde_json::Value::as_str)
+    else {
+        return Err("kty must be EC, RSA or OKP");
+    };
     if PRIVATE_MEMBERS
         .iter()
         .any(|member| key.contains_key(*member))
@@ -1041,7 +1046,111 @@ fn validate_public_jwk(
     {
         return Err("use must be sig");
     }
+    let alg = match kty {
+        "EC" => {
+            validate_p256_jwk(key)?;
+            "ES256"
+        }
+        "RSA" => {
+            validate_rsa_jwk(key)?;
+            "RS256"
+        }
+        _ => {
+            validate_ed25519_jwk(key)?;
+            "EdDSA"
+        }
+    };
+    if key
+        .get("alg")
+        .is_some_and(|named| named.as_str() != Some(alg))
+    {
+        return Err(match kty {
+            "EC" => "alg of a P-256 key must be ES256",
+            "RSA" => "alg of an RSA key must be RS256",
+            _ => "alg of an Ed25519 key must be EdDSA",
+        });
+    }
     Ok(())
+}
+
+/// A JWK member as bytes: base64url without padding, as JWKs carry them.
+fn jwk_member_bytes(
+    key: &serde_json::Map<String, serde_json::Value>,
+    member: &str,
+) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let text = key.get(member)?.as_str()?;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(text)
+        .ok()
+}
+
+fn validate_p256_jwk(key: &serde_json::Map<String, serde_json::Value>) -> Result<(), &'static str> {
+    if key.get("crv").and_then(serde_json::Value::as_str) != Some("P-256") {
+        return Err("an EC key must be on crv P-256");
+    }
+    let (Some(x), Some(y)) = (jwk_member_bytes(key, "x"), jwk_member_bytes(key, "y")) else {
+        return Err("an EC key needs x and y in base64url");
+    };
+    if x.len() != 32 || y.len() != 32 {
+        return Err("x and y of a P-256 key are 32 bytes each");
+    }
+    let mut point = Vec::with_capacity(65);
+    point.push(0x04);
+    point.extend_from_slice(&x);
+    point.extend_from_slice(&y);
+    aws_lc_rs::signature::ParsedPublicKey::new(
+        &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED,
+        point,
+    )
+    .map(|_| ())
+    .map_err(|_| "x and y are not a point on P-256")
+}
+
+fn validate_rsa_jwk(key: &serde_json::Map<String, serde_json::Value>) -> Result<(), &'static str> {
+    let (Some(n), Some(e)) = (jwk_member_bytes(key, "n"), jwk_member_bytes(key, "e")) else {
+        return Err("an RSA key needs n and e in base64url");
+    };
+    let without_leading_zeros = |bytes: &[u8]| -> Vec<u8> {
+        bytes
+            .iter()
+            .copied()
+            .skip_while(|byte| *byte == 0)
+            .collect()
+    };
+    let n = without_leading_zeros(&n);
+    let bits = n
+        .first()
+        .map_or(0, |first| n.len() * 8 - first.leading_zeros() as usize);
+    if !(2048..=8192).contains(&bits) {
+        return Err("the modulus n of an RSA key must be 2048 to 8192 bits");
+    }
+    let e = without_leading_zeros(&e);
+    let exponent = (e.len() <= 4).then(|| {
+        e.iter()
+            .fold(0_u32, |acc, byte| (acc << 8) | u32::from(*byte))
+    });
+    match exponent {
+        Some(exponent) if exponent >= 3 && exponent % 2 == 1 => Ok(()),
+        _ => Err("the exponent e of an RSA key must be an odd number from 3 (usually AQAB)"),
+    }
+}
+
+fn validate_ed25519_jwk(
+    key: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), &'static str> {
+    if key.get("crv").and_then(serde_json::Value::as_str) != Some("Ed25519") {
+        return Err("an OKP key must be on crv Ed25519");
+    }
+    let Some(x) = jwk_member_bytes(key, "x") else {
+        return Err("an OKP key needs x in base64url");
+    };
+    if x.len() != 32 {
+        return Err("x of an Ed25519 key is 32 bytes");
+    }
+    aws_lc_rs::signature::ParsedPublicKey::new(&aws_lc_rs::signature::ED25519, x)
+        .map(|_| ())
+        .map_err(|_| "x is not an Ed25519 public key")
 }
 
 /// Schemes that must never be a redirect target: script and local-content
@@ -1961,6 +2070,81 @@ audience = ["weldid-admin"]
             "OKP"
         );
         assert!(error_of(&body("'not json'")).contains("not a JSON Web Key Set"));
+    }
+
+    /// A key the server's assertion check would skip is refused at
+    /// check-config, not found out when the client's first request fails.
+    #[test]
+    fn jwks_keys_must_be_ones_the_server_can_verify_with() {
+        use base64::Engine as _;
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let body = |key: &str| {
+            client(&format!(
+                "issuer = \"platform\"\nid = \"svc\"\nkind = \"confidential\"\nauth_method = \"private_key_jwt\"\njwks = {{ keys = [{key}] }}\ngrant_types = [\"client_credentials\"]"
+            ))
+        };
+        // RFC 7517 A.1's P-256 key and RFC 8037 A.2's Ed25519 key.
+        let ec = |extra: &str| {
+            format!(
+                "{{ kty = \"EC\", crv = \"P-256\", x = \"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\", y = \"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\"{extra} }}"
+            )
+        };
+        let okp = "{ kty = \"OKP\", crv = \"Ed25519\", x = \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\" }";
+        let modulus = b64(&[0xc5; 256]);
+        let rsa = |n: &str, e: &str| format!("{{ kty = \"RSA\", n = \"{n}\", e = \"{e}\" }}");
+        for good in [
+            ec(""),
+            ec(", alg = \"ES256\", use = \"sig\", kid = \"1\""),
+            okp.to_owned(),
+            rsa(&modulus, "AQAB"),
+            rsa(&format!("AA{modulus}"), "AAEAAQ"),
+        ] {
+            assert!(parse(&body(&good)).is_ok(), "{good}");
+        }
+        let short = b64(&[0xc5; 128]);
+        let wrong_point = b64(&[1; 32]);
+        for (bad, why) in [
+            (
+                "{ kty = \"EC\", crv = \"P-384\", x = \"AA\", y = \"AA\" }".to_owned(),
+                "crv P-256",
+            ),
+            (
+                "{ kty = \"EC\", crv = \"P-256\", x = \"\", y = \"\" }".to_owned(),
+                "32 bytes each",
+            ),
+            (
+                "{ kty = \"EC\", crv = \"P-256\", y = \"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\" }".to_owned(),
+                "needs x and y",
+            ),
+            (
+                "{ kty = \"EC\", crv = \"P-256\", x = \"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU=\", y = \"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\" }".to_owned(),
+                "needs x and y",
+            ),
+            (
+                format!("{{ kty = \"EC\", crv = \"P-256\", x = \"{wrong_point}\", y = \"{wrong_point}\" }}"),
+                "not a point on P-256",
+            ),
+            (ec(", alg = \"RS256\""), "must be ES256"),
+            (rsa(&short, "AQAB"), "2048 to 8192 bits"),
+            (rsa(&modulus, "Ag"), "odd number"),
+            (rsa(&modulus, "AQ"), "odd number"),
+            ("{ kty = \"RSA\", e = \"AQAB\" }".to_owned(), "needs n and e"),
+            (
+                "{ kty = \"OKP\", crv = \"X25519\", x = \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\" }".to_owned(),
+                "crv Ed25519",
+            ),
+            (
+                "{ kty = \"OKP\", crv = \"Ed25519\", x = \"AAAA\" }".to_owned(),
+                "32 bytes",
+            ),
+            (
+                "{ kty = \"OKP\", crv = \"Ed25519\", x = \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\", alg = \"ES256\" }".to_owned(),
+                "must be EdDSA",
+            ),
+        ] {
+            let message = error_of(&body(&bad));
+            assert!(message.contains(why), "{bad}: {message}");
+        }
     }
 
     #[test]

@@ -166,7 +166,7 @@ Postgres, an SMTP server that catches mail, a config file and a master key.
    ```sh
    export WELDID_DATABASE_URL=postgres://weldid:weldid@127.0.0.1:5432/weldid
    export WELDID_MASTER_KEY="$(head -c 32 /dev/urandom | base64)"
-   export WELDID_SMTP_URL=smtp://127.0.0.1:1025
+   export WELDID_SMTP_URL='smtp://127.0.0.1:1025?tls=none'  # a local catcher such as Mailpit
    # WELDID_VALKEY_URL is optional; without it rate limits are per process.
    ```
 

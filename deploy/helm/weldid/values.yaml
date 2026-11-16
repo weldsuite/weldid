@@ -184,7 +184,8 @@ secrets:
   masterKey:
     existingSecret: ""
     key: WELDID_MASTER_KEY
-  # smtp://user:password@host:587 (STARTTLS) or smtps://…:465.
+  # smtp://user:password@host:587 (STARTTLS) or smtps://…:465; a relay
+  # inside the cluster without TLS: smtp://…svc:587?tls=none.
   smtpUrl:
     existingSecret: ""
     key: WELDID_SMTP_URL

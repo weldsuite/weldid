@@ -39,7 +39,7 @@ and key.
 |---|---|---|
 | `WELDID_DATABASE_URL` | `postgres://weldid:<password>@<host>:5432/weldid?sslmode=require` | yes |
 | `WELDID_MASTER_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`). Seals the signing keys' private halves (and later TOTP and federation secrets). **Back it up outside the cluster**: lose it and WeldID can't use any key it has made | yes |
-| `WELDID_SMTP_URL` | `smtp://user:password@host:587` (add `?tls=required` for STARTTLS) or `smtps://user:password@host:465` | yes |
+| `WELDID_SMTP_URL` | `smtp://user:password@host:587` (STARTTLS, required) or `smtps://user:password@host:465`. A relay inside the cluster without TLS (a Service name, `*.svc`, `*.cluster.local`, localhost) takes `?tls=none` | yes |
 | `WELDID_VALKEY_URL` | `redis://default:<password>@host:6379`, with `secrets.valkeyUrl.enabled: true`. Without it each replica counts rate limits on its own | no |
 | `WELDID_CLIENT_SECRET_<ID>` | The secret of each `client_secret_basic` client. `<ID>` is the client id upper-cased with every character outside `A-Z0-9` as `_` (`weldsuite-admin` → `WELDID_CLIENT_SECRET_WELDSUITE_ADMIN`). At least 32 random characters (`openssl rand -hex 32`) | per client |
 | `WELDID_SOCIAL_<ISSUER>_<PROVIDER>_SECRET` | The client secret WeldID has at Google or Microsoft (`WELDID_SOCIAL_PLATFORM_GOOGLE_SECRET`), see [Social sign-in](#social-sign-in) | per Google or Microsoft provider |
@@ -197,8 +197,10 @@ spec:
         WELDID_DATABASE_URL: 'postgres://weldid:{{ .DB_PASSWORD }}@weldid-db-rw.weldid.svc:5432/weldid?sslmode=require'
         WELDID_MASTER_KEY: '{{ .MASTER_KEY }}'
         # The MTA's system pool (submission, inside the cluster), as Zitadel
-        # and the platform's system mail use it.
-        WELDID_SMTP_URL: 'smtp://system:{{ .SMTP_PASSWORD }}@weldsuite-mta.weldsuite-mail.svc:587'
+        # and the platform's system mail use it. Plain inside the cluster:
+        # the MTA's STARTTLS certificate names the mail domain, not this
+        # Service, so WeldID's required STARTTLS would fail to verify it.
+        WELDID_SMTP_URL: 'smtp://system:{{ .SMTP_PASSWORD }}@weldsuite-mta.weldsuite-mail.svc:587?tls=none'
         WELDID_VALKEY_URL: 'redis://default:{{ .VALKEY_PASSWORD }}@valkey.weldsuite.svc:6379'
         WELDID_CLIENT_SECRET_WELDSUITE_ADMIN: '{{ .ADMIN_CLIENT_SECRET }}'
         WELDID_CLIENT_SECRET_GRAFANA: '{{ .GRAFANA_CLIENT_SECRET }}'
