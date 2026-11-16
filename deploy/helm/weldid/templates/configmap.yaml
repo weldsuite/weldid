@@ -1,0 +1,28 @@
+{{- /*
+passkeys.rpId can never change after the first start. On an upgrade of a live
+install, compare it with the value the running ConfigMap was made with
+(`lookup`; empty under `helm template` and on a first install, so nothing to
+compare there) and refuse a change unless passkeys.allowRpIdChange is set.
+*/ -}}
+{{- $annotation := include "weldid.rpIdAnnotation" . }}
+{{- $live := lookup "v1" "ConfigMap" .Release.Namespace (include "weldid.configName" .) }}
+{{- if and $live (not .Values.passkeys.allowRpIdChange) }}
+{{- $was := index ($live.metadata.annotations | default dict) $annotation | default "" }}
+{{- if and $was (ne $was (include "weldid.rpId" .)) }}
+{{- fail (printf "passkeys.rpId is %q on this install and can never change: every registered passkey is bound to it. This upgrade sets %q. Put the old value back (see passkeys.rpId in values.yaml)." $was .Values.passkeys.rpId) }}
+{{- end }}
+{{- end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "weldid.configName" . }}
+  labels:
+    {{- include "weldid.labels" . | nindent 4 }}
+  annotations:
+    # The WebAuthn relying party id this install was configured with. It can
+    # never change; here so a change stands out in a diff (Flux, helm diff),
+    # and so the chart can refuse one (above).
+    {{ $annotation }}: {{ include "weldid.rpId" . | quote }}
+data:
+  weldid.toml: |
+    {{- include "weldid.config" . | nindent 4 }}

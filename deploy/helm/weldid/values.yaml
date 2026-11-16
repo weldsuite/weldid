@@ -1,0 +1,343 @@
+# Values for the weldid chart: WeldID, WeldSuite's OpenID Connect provider
+# (ARCHITECTURE.md in https://github.com/weldsuite/weldid; install guide in
+# docs/deploy.md).
+#
+# The server reads weldid.toml, which this chart renders from the values below
+# into a ConfigMap (mounted at /etc/weldid/weldid.toml), and its secrets from
+# the environment, which this chart takes from Secrets that already exist
+# (`secrets` below). The chart never holds a secret value and creates no
+# Secret: write them with External Secrets, SOPS or by hand.
+
+image:
+  repository: ghcr.io/weldsuite/weldid
+  # Defaults to the chart's appVersion (the release workflow sets both to the
+  # tag's version).
+  tag: ""
+  # sha256:…, pins the image by digest (the release's signed one); wins over
+  # tag when set.
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+replicaCount: 2
+
+nameOverride: ""
+fullnameOverride: ""
+
+# RUST_LOG filter.
+logLevel: info
+# Extra environment variables for the server and the migration Job
+# (name/value or name/valueFrom, as in a container spec).
+extraEnv: []
+
+# ── weldid.toml ─────────────────────────────────────────────────────────────
+
+# Required. The install's public origin, e.g. https://auth.example.com:
+# https, no path, no trailing slash. The ONLY source of absolute URLs (issuer,
+# discovery, redirects, emails); the platform issuer is this URL, the staff
+# issuer is <publicUrl>/staff. The public listener answers 421 to any other
+# Host. The ingress host is taken from it.
+publicUrl: ""
+
+# How many proxies in front of the server append to X-Forwarded-For (for the
+# client IP only, which rate limits key on): 1 for the ingress controller.
+trustedProxyHops: 1
+
+branding:
+  productName: WeldSuite
+  # Optional, a #rrggbb accent colour for the sign-in pages.
+  accent: ""
+  # Optional, a path inside the image; logos are never uploaded.
+  logoPath: ""
+
+mail:
+  # Required. The sender of every auth email (codes, resets), e.g.
+  # "WeldSuite <no-reply@mail.example.com>". The SMTP relay must accept it.
+  from: ""
+
+passkeys:
+  # Required. The WebAuthn relying party id: a registrable domain that is the
+  # public URL's host or a parent of it (auth.example.com or example.com).
+  #
+  # !!! SET IT ONCE. IT CAN NEVER CHANGE AFTER THE FIRST START. !!!
+  # Every passkey a person registers is bound to this id by their
+  # authenticator. Change it and every passkey stops working, for every user,
+  # with no way to migrate them. Pick it before the first start (docs/deploy.md,
+  # "First start"); a parent domain (example.com) lets you move the public URL
+  # to another subdomain later, the host itself does not.
+  #
+  # The chart writes it into an annotation of the ConfigMap
+  # (weldid.weldsuite.org/passkeys-rp-id) so a change shows in diffs (Flux,
+  # helm diff), and refuses an upgrade that changes it on a live install (it
+  # reads the running ConfigMap; `helm template` can't, so it can't check).
+  rpId: ""
+  # Only to recover from a wrong first value on an install nobody has
+  # registered a passkey on yet. Set it for that one upgrade, then remove it.
+  allowRpIdChange: false
+
+sessions:
+  idleDays: 7
+  absoluteDays: 30
+
+tokens:
+  accessTokenMinutes: 10
+  refreshIdleDays: 30
+  refreshAbsoluteDays: 90
+
+# The two issuers (separate users, sessions, keys and clients). The defaults
+# are WeldID's own: anyone may sign up on platform, MFA is required on staff.
+issuers:
+  platform:
+    selfRegistration: true
+    # optional | required
+    mfa: optional
+    passwordMinLength: 10
+  staff:
+    selfRegistration: false
+    mfa: required
+    passwordMinLength: 12
+
+# The OAuth clients, one [[clients]] table each in weldid.toml. Example values
+# for WeldSuite's own clients are in docs/deploy.md ("Clients").
+#
+#   - id: weldsuite-web                # unique per issuer
+#     issuer: platform                 # platform | staff
+#     kind: public                     # public | confidential
+#     # confidential only: private_key_jwt | client_secret_basic
+#     authMethod: ""
+#     redirectUris: [https://app.example.com/auth/sso-callback]
+#     postLogoutRedirectUris: [https://app.example.com/]
+#     grantTypes: [authorization_code, refresh_token]   # | client_credentials
+#     scopes: [openid, profile, email, offline_access]
+#     audience: [weldsuite-api]        # `aud` of the access tokens it gets
+#     firstParty: true                 # no consent screen
+#     # Optional. PKCE on every authorization request: always for public
+#     # clients; a confidential one may set false (conformance clients only).
+#     requirePkce: true
+#     # Optional. RS256 (default, what OIDC requires) or ES256 for ID tokens.
+#     idTokenAlg: RS256
+#     # private_key_jwt: the client's public keys, a JWKS document, as a map
+#     # or a JSON string. Quote an EC key's "y": YAML reads a bare y as true.
+#     jwks: { keys: [] }
+#     # client_secret_basic: where its secret is. The server reads it from
+#     # WELDID_CLIENT_SECRET_<ID> (the id upper-cased, every character
+#     # outside A-Z and 0-9 an underscore: weldsuite-admin ->
+#     # WELDID_CLIENT_SECRET_WELDSUITE_ADMIN), which the chart fills from this
+#     # Secret key. Defaults: secrets.existingSecret, key = that variable name.
+#     secret:
+#       existingSecret: ""
+#       key: ""
+#     # Settings newer than this chart, rendered as-is into the client's
+#     # table (snake_case keys, as weldid.toml spells them). The server
+#     # refuses keys it doesn't know.
+#     extra: {}
+clients: []
+
+# More tables for weldid.toml, appended verbatim after everything above (TOML
+# text): settings newer than this chart. Only whole tables the chart doesn't
+# render itself (a table can't be defined twice), and only ones the server
+# knows (it refuses unknown keys).
+extraConfig: ""
+
+# ── Secrets (environment) ───────────────────────────────────────────────────
+# Each entry is a key of an existing Secret. An empty existingSecret means
+# `secrets.existingSecret`.
+secrets:
+  existingSecret: weldid-env
+  # The Postgres URL (postgres://user:password@host:5432/db?sslmode=require).
+  databaseUrl:
+    existingSecret: ""
+    key: WELDID_DATABASE_URL
+  # 32 random bytes, base64. Seals the signing keys' private halves.
+  # !!! BACK IT UP OUTSIDE THE CLUSTER. Lose it and every signing key in the
+  # database is unreadable: WeldID can't sign tokens until new keys are made,
+  # and every client must fetch the new JWKS. Never change it on a running
+  # install. !!!
+  masterKey:
+    existingSecret: ""
+    key: WELDID_MASTER_KEY
+  # smtp://user:password@host:587 (STARTTLS) or smtps://…:465.
+  smtpUrl:
+    existingSecret: ""
+    key: WELDID_SMTP_URL
+  # Valkey (redis://…) for rate limits shared by every replica. Off: each
+  # replica counts on its own, so the effective limits are replicaCount times
+  # looser.
+  valkeyUrl:
+    enabled: false
+    existingSecret: ""
+    key: WELDID_VALKEY_URL
+
+# ── Migrations ──────────────────────────────────────────────────────────────
+# `weldid migrate` before every install and upgrade (a Helm hook,
+# pre-install and pre-upgrade): the new pods roll out only once it has
+# succeeded; a failed Job fails the install or upgrade. `weldid check-config`
+# runs first, so a config the server would refuse fails the upgrade instead
+# of crash-looping the new pods.
+migrations:
+  enabled: true
+  checkConfig: true
+  # Retries of a failed run.
+  backoffLimit: 3
+  # The whole Job, retries included; keep it under the release's timeout
+  # (helm --timeout, or the HelmRelease's spec.timeout under Flux).
+  activeDeadlineSeconds: 600
+  # A finished Job is removed after this long (a succeeded one at once, by
+  # the hook delete policy; a failed one stays this long for its logs).
+  ttlSecondsAfterFinished: 86400
+  hookDeletePolicy: before-hook-creation,hook-succeeded
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+# ── Workload ────────────────────────────────────────────────────────────────
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+# The "restricted" Pod Security Standard (the EU cluster enforces it per
+# namespace).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  capabilities:
+    drop: ["ALL"]
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    # Argon2id hashing is memory-hard: leave room for concurrent sign-ins.
+    memory: 512Mi
+
+terminationGracePeriodSeconds: 30
+
+# On the ops port (9090): the public listener checks the Host header and would
+# answer the kubelet 421.
+probes:
+  startup:
+    httpGet: { path: /healthz, port: ops }
+    periodSeconds: 2
+    failureThreshold: 30
+  liveness:
+    httpGet: { path: /healthz, port: ops }
+    periodSeconds: 10
+    failureThreshold: 3
+  readiness:
+    httpGet: { path: /readyz, port: ops }
+    periodSeconds: 5
+    failureThreshold: 2
+
+# Spread the replicas over nodes and zones (best effort).
+topologySpread:
+  enabled: true
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# ── Network ─────────────────────────────────────────────────────────────────
+
+service:
+  type: ClusterIP
+  # The public listener (OIDC, sign-in, account, admin API).
+  httpPort: 8080
+  # The ops listener (/healthz, /readyz, /metrics).
+  opsPort: 9090
+
+# The public listener behind the cluster's ingress controller, on the host of
+# publicUrl, path /. The ops port is never exposed.
+ingress:
+  enabled: true
+  className: ""
+  # cert-manager's ClusterIssuer for the certificate (sets the
+  # cert-manager.io/cluster-issuer annotation); empty: none.
+  clusterIssuer: ""
+  annotations: {}
+  tls:
+    enabled: true
+    # Default: <fullname>-tls.
+    secretName: ""
+
+# Prometheus Operator: scrape /metrics on the ops port.
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  scrapeTimeout: 10s
+  # Extra labels, for a Prometheus that selects ServiceMonitors by label.
+  labels: {}
+
+# Only the traffic WeldID needs. Off by default: it needs a CNI that enforces
+# NetworkPolicies (Cilium, Calico); Flannel, the EU cluster's Talos default,
+# ignores them.
+networkPolicy:
+  enabled: false
+  ingress:
+    # The ingress controller's namespace, to the public port.
+    controllerNamespace: traefik
+    # Prometheus's namespace, to the ops port.
+    monitoringNamespace: monitoring
+    # More peers allowed to the public port (NetworkPolicyPeer list), e.g.
+    # the weldsuite server calling the admin API inside the cluster:
+    #   - namespaceSelector:
+    #       matchLabels: { kubernetes.io/metadata.name: weldsuite }
+    extraFrom: []
+  egress:
+    dns:
+      enabled: true
+      namespace: kube-system
+      podSelector:
+        k8s-app: kube-dns
+    # Each list below is NetworkPolicyPeers; empty means any destination on
+    # those ports.
+    postgres:
+      # The CloudNativePG cluster of docs/deploy.md, in the release's
+      # namespace.
+      to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: weldid-db
+      ports: [5432]
+    # Only with secrets.valkeyUrl.enabled.
+    valkey:
+      to: []
+      ports: [6379]
+    # The SMTP relay. The EU cluster's MTA runs on the host network, which no
+    # pod selector matches: leave `to` empty, or name the mail nodes'
+    # addresses with ipBlocks.
+    smtp:
+      to: []
+      ports: [587]
+    # HTTPS to the internet, for social and enterprise identity providers
+    # (Google, Microsoft, Apple, a customer's own OIDC or SAML provider): their
+    # discovery, token and JWKS endpoints. Turn it off when no issuer signs in
+    # through another provider; WeldID then reaches nothing outside the
+    # cluster but DNS and the peers above. Private, link-local (cloud metadata)
+    # and CGNAT ranges are always excluded.
+    internet:
+      enabled: true
+      ports: [443]
+    # More egress rules (NetworkPolicyEgressRule list).
+    extra: []

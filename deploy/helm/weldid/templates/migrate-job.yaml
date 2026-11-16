@@ -1,0 +1,103 @@
+{{- if .Values.migrations.enabled }}
+{{- $hookConfig := printf "%s-migrate-config" (include "weldid.fullname" .) | trunc 63 | trimSuffix "-" }}
+# The Job's own copy of weldid.toml: hooks run before the release's ConfigMap
+# exists on a first install (and before it changes on an upgrade, so the Job
+# migrates with the new config). Created first (weight -10), removed with the
+# Job once both succeeded.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $hookConfig }}
+  labels:
+    {{- include "weldid.migrateLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: {{ .Values.migrations.hookDeletePolicy }}
+data:
+  weldid.toml: |
+    {{- include "weldid.config" . | nindent 4 }}
+---
+# `weldid check-config`, then `weldid migrate`, before every install and
+# upgrade. The new pods roll out only once it has succeeded; a failed Job
+# fails the install or upgrade and stays (ttlSecondsAfterFinished) for its
+# logs.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-migrate" (include "weldid.fullname" .) | trunc 63 | trimSuffix "-" }}
+  labels:
+    {{- include "weldid.migrateLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: {{ .Values.migrations.hookDeletePolicy }}
+spec:
+  backoffLimit: {{ .Values.migrations.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrations.activeDeadlineSeconds }}
+  {{- with .Values.migrations.ttlSecondsAfterFinished }}
+  ttlSecondsAfterFinished: {{ . }}
+  {{- end }}
+  template:
+    metadata:
+      labels:
+        {{- include "weldid.migrateLabels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      restartPolicy: Never
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # The release's ServiceAccount doesn't exist yet on a first install, and
+      # migrating needs no Kubernetes API: the namespace's default, no token.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if .Values.migrations.checkConfig }}
+      initContainers:
+        - name: check-config
+          image: {{ include "weldid.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["check-config", "--config", "/etc/weldid/weldid.toml"]
+          env:
+            {{- include "weldid.env" . | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "weldid.volumeMounts" . | nindent 12 }}
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ include "weldid.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["migrate", "--config", "/etc/weldid/weldid.toml"]
+          env:
+            {{- include "weldid.env" . | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "weldid.volumeMounts" . | nindent 12 }}
+      volumes:
+        {{- include "weldid.volumes" (list . $hookConfig) | nindent 8 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

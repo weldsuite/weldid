@@ -1,0 +1,123 @@
+# Values `helm lint`, `helm template` and kubeconform run with in CI
+# (.github/workflows/helm.yml): every optional resource on, and one client of
+# each kind (public, private_key_jwt, client_secret_basic) on both issuers.
+image:
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+publicUrl: https://auth.example.org
+branding:
+  productName: WeldSuite
+  accent: "#4f46e5"
+mail:
+  from: WeldSuite <no-reply@mail.example.org>
+passkeys:
+  rpId: example.org
+extraEnv:
+  - name: WELDID_EXAMPLE
+    value: "1"
+secrets:
+  existingSecret: weldid-env
+  databaseUrl:
+    existingSecret: weldid-db-url
+    key: url
+  valkeyUrl:
+    enabled: true
+clients:
+  - id: weldsuite-web
+    issuer: platform
+    kind: public
+    redirectUris: [https://app.example.org/auth/sso-callback]
+    postLogoutRedirectUris: [https://app.example.org/]
+    grantTypes: [authorization_code, refresh_token]
+    scopes: [openid, profile, email, offline_access]
+    audience: [weldsuite-api]
+    firstParty: true
+  - id: weldsuite-mobile
+    issuer: platform
+    kind: public
+    redirectUris: [weldmail://sso-callback, welddesk://sso-callback]
+    grantTypes: [authorization_code, refresh_token]
+    scopes: [openid, profile, email, offline_access]
+    audience: [weldsuite-api]
+    firstParty: true
+  - id: weldsuite-backend
+    issuer: platform
+    kind: confidential
+    authMethod: private_key_jwt
+    jwks:
+      keys:
+        - kty: EC
+          crv: P-256
+          kid: backend-1
+          use: sig
+          alg: ES256
+          x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
+          "y": x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
+    grantTypes: [client_credentials]
+    scopes: [weldid:users.read, weldid:users.write, weldid:sessions, weldid:events.read]
+    audience: [weldid-admin]
+  - id: weldsuite-admin
+    issuer: staff
+    kind: confidential
+    authMethod: client_secret_basic
+    redirectUris: [https://admin.example.org/auth/callback]
+    postLogoutRedirectUris: ["https://admin.example.org/sign-in?signed_out=1"]
+    grantTypes: [authorization_code, refresh_token]
+    scopes: [openid, profile, email]
+    firstParty: true
+  - id: grafana
+    issuer: staff
+    kind: confidential
+    authMethod: client_secret_basic
+    secret:
+      existingSecret: grafana-oidc
+      key: client-secret
+    redirectUris: [https://grafana.example.org/login/generic_oauth]
+    grantTypes: [authorization_code]
+    scopes: [openid, profile, email]
+    firstParty: true
+    requirePkce: true
+    idTokenAlg: RS256
+    # Render test only: the server refuses keys and tables it does not know.
+    extra:
+      future_setting: [1, 2.5, true, "s"]
+extraConfig: |
+  [future_table]
+  enabled = true
+ingress:
+  className: traefik
+  clusterIssuer: letsencrypt
+serviceMonitor:
+  enabled: true
+  labels:
+    release: kube-prometheus-stack
+networkPolicy:
+  enabled: true
+  ingress:
+    extraFrom:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: weldsuite
+  egress:
+    valkey:
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: weldsuite
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: valkey
+    smtp:
+      to:
+        - ipBlock:
+            cidr: 10.0.0.0/16
+    extra:
+      - to:
+          - ipBlock:
+              cidr: 203.0.113.10/32
+        ports:
+          - port: 636
+            protocol: TCP
+tolerations:
+  - key: node.weldsuite.org/example
+    operator: Exists
+    effect: NoSchedule

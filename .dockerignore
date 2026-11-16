@@ -1,0 +1,21 @@
+# Only what the image build reads goes into the context, so a change to docs,
+# deploy config or workflows doesn't invalidate the build cache. A new
+# workspace member outside crates/ and bins/ (or a file a crate embeds from
+# elsewhere) has to be let in here, or the image build fails.
+*
+
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!.cargo
+# sqlx's offline query data (SQLX_OFFLINE=true in the build).
+!.sqlx
+!crates
+!bins
+
+# Never: build output, local state, secrets.
+**/target
+**/node_modules
+**/.env
+**/.env.*
+**/*.rs.bk

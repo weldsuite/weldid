@@ -1,0 +1,25 @@
+WeldID {{ include "weldid.version" . }} is deploying as {{ include "weldid.fullname" . }} in {{ .Release.Namespace }}.
+
+Issuers:
+  platform  {{ include "weldid.publicUrl" . }}
+  staff     {{ include "weldid.publicUrl" . }}/staff
+Discovery:
+  {{ include "weldid.publicUrl" . }}/.well-known/openid-configuration
+  {{ include "weldid.publicUrl" . }}/staff/.well-known/openid-configuration
+
+Check it:
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "weldid.fullname" . }}
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "weldid.fullname" . }} {{ .Values.service.opsPort }}
+  curl http://localhost:{{ .Values.service.opsPort }}/readyz
+  curl {{ include "weldid.publicUrl" . }}/.well-known/openid-configuration
+
+Pods report ready once the database answers and the signing keys are loaded
+(/readyz on the ops port). The public port answers 421 to any Host but
+{{ include "weldid.host" . }}.
+
+Passkeys are bound to rp_id {{ include "weldid.rpId" . | quote }}. It can NEVER change on this install.
+WELDID_MASTER_KEY seals the signing keys: keep a copy outside the cluster.
+{{- if not .Values.secrets.valkeyUrl.enabled }}
+
+No Valkey (secrets.valkeyUrl.enabled=false): each of the {{ .Values.replicaCount }} replicas counts rate limits on its own.
+{{- end }}

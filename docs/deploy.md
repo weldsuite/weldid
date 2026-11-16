@@ -1,0 +1,584 @@
+# Deploying WeldID
+
+WeldID runs as one Deployment of the `weldid` image, installed with the Helm
+chart in `deploy/helm/weldid`, next to the `weldsuite` chart: on WeldSuite's EU
+clusters (Hetzner, Flux) and on self-hosted installs. It needs Postgres, an SMTP
+relay and an ingress controller; Valkey and the Prometheus Operator are
+optional.
+
+| What | Where |
+|---|---|
+| Image | `ghcr.io/weldsuite/weldid:X.Y.Z` (linux/amd64, linux/arm64; distroless, uid 65532) |
+| Chart | `oci://ghcr.io/weldsuite/charts/weldid` version `X.Y.Z` (appVersion `X.Y.Z`) |
+| Built by | `.github/workflows/release.yml`, on a tag `vX.Y.Z` |
+| Config | `weldid.toml`, rendered by the chart from its values into a ConfigMap |
+| Secrets | `WELDID_*` environment variables, from Secrets you create (the chart creates none) |
+
+The image's command defaults to `weldid serve --config /etc/weldid/weldid.toml`.
+The chart also runs `weldid check-config` and `weldid migrate` as a Helm hook
+before every install and upgrade.
+
+## Listeners
+
+| Port | Name | Serves | Exposed |
+|---|---|---|---|
+| 8080 | `http` | OIDC, sign-in pages, account pages, admin API, for both issuers. Answers `421` to any `Host` but `publicUrl`'s | Through the Ingress, on `publicUrl`'s host |
+| 9090 | `ops` | `/healthz`, `/readyz`, `/metrics` | Never; probes and Prometheus only |
+
+The issuers are `publicUrl` (platform) and `publicUrl/staff` (staff), on the
+same host.
+
+## Secrets
+
+Every secret is an environment variable read from a key of an existing Secret
+(`secrets` in `values.yaml`). By default all of them come from one Secret,
+`weldid-env`, under the variable's own name; each entry can name another Secret
+and key.
+
+| Variable | Value | Required |
+|---|---|---|
+| `WELDID_DATABASE_URL` | `postgres://weldid:<password>@<host>:5432/weldid?sslmode=require` | yes |
+| `WELDID_MASTER_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`). Seals the signing keys' private halves (and later TOTP and federation secrets). **Back it up outside the cluster**: lose it and WeldID can't use any key it has made | yes |
+| `WELDID_SMTP_URL` | `smtp://user:password@host:587` (add `?tls=required` for STARTTLS) or `smtps://user:password@host:465` | yes |
+| `WELDID_VALKEY_URL` | `redis://default:<password>@host:6379`, with `secrets.valkeyUrl.enabled: true`. Without it each replica counts rate limits on its own | no |
+| `WELDID_CLIENT_SECRET_<ID>` | The secret of each `client_secret_basic` client. `<ID>` is the client id upper-cased with every character outside `A-Z0-9` as `_` (`weldsuite-admin` → `WELDID_CLIENT_SECRET_WELDSUITE_ADMIN`). At least 32 random characters (`openssl rand -hex 32`) | per client |
+
+`private_key_jwt` clients have no secret here: their public keys are in the
+values (`jwks`), and the private key stays with the client.
+
+## First start
+
+Decide these before the first `helm install`. The first one can't be undone.
+
+1. **`passkeys.rpId`.** The WebAuthn relying party id: `publicUrl`'s host or a
+   parent domain of it. Every passkey is bound to it for good; changing it later
+   breaks every passkey for every user. Take the registrable domain
+   (`weldsuite.eu` for `https://auth.weldsuite.eu`), so the public URL can move
+   to another subdomain later. The chart refuses an upgrade that changes it
+   (it compares with the running ConfigMap's
+   `weldid.weldsuite.org/passkeys-rp-id` annotation, which also makes a change
+   visible in Flux and `helm diff`).
+2. **`WELDID_MASTER_KEY`.** Generate it once, store it in the secret store *and*
+   in the password manager. Never rotate it by replacing the value.
+3. **`publicUrl`.** `https://<host>`, no path. It becomes the issuer URL every
+   client and every token names; changing it later means reconfiguring every
+   client and signing everyone out.
+4. **DNS and TLS.** The host points at the ingress; cert-manager (or your own
+   certificate in `ingress.tls.secretName`) serves it.
+5. **The SMTP relay** accepts `mail.from` as a sender. Sign-up and password
+   resets stop at the code without it.
+6. **The clients** ("Clients" below): web, mobile, backend, admin console,
+   Grafana. Their secrets in the Secret before the install.
+7. **After the first start**: `kubectl -n weldid logs deploy/weldid` shows the
+   signing key it created; `curl https://<host>/.well-known/openid-configuration`
+   and `curl https://<host>/staff/.well-known/openid-configuration` answer.
+
+## Install with Helm
+
+```bash
+kubectl create namespace weldid
+kubectl label namespace weldid pod-security.kubernetes.io/enforce=restricted
+
+# The master key: put a copy in your password manager before going on.
+openssl rand -base64 32 > weldid-master-key
+
+kubectl -n weldid create secret generic weldid-env \
+  --from-literal=WELDID_DATABASE_URL='postgres://weldid:…@db.example.com:5432/weldid?sslmode=require' \
+  --from-literal=WELDID_MASTER_KEY="$(cat weldid-master-key)" \
+  --from-literal=WELDID_SMTP_URL='smtp://weldid:…@smtp.example.com:587?tls=required'
+rm weldid-master-key
+
+cat > weldid-values.yaml <<'YAML'
+publicUrl: https://auth.example.com
+passkeys:
+  rpId: example.com          # never changes after this install
+mail:
+  from: Example <no-reply@example.com>
+branding:
+  productName: Example
+ingress:
+  className: traefik
+  clusterIssuer: letsencrypt
+clients: []                  # see "Clients"
+YAML
+
+helm install weldid oci://ghcr.io/weldsuite/charts/weldid --version X.Y.Z \
+  --namespace weldid -f weldid-values.yaml --timeout 15m
+```
+
+Upgrades: `helm upgrade` with the same values. The migration Job runs first; a
+failed migration or an invalid config fails the upgrade and leaves the running
+pods alone (`kubectl -n weldid logs job/weldid-migrate -c check-config` or
+`-c migrate`).
+
+## Install with Flux (the EU clusters)
+
+WeldID takes Zitadel's place: its own namespace, its own CloudNativePG cluster,
+secrets from the cluster's secret store through External Secrets, the chart
+from `oci://ghcr.io/weldsuite/charts`, and `auth.${DOMAIN}`. The files below
+mirror where Zitadel's live in `weldsuite/rust/deploy/flux`. While Zitadel still
+holds `auth.${DOMAIN}` (a cluster that hasn't cut over), give WeldID another
+host, e.g. `id.${DOMAIN}`; with `rpId` set to the parent domain, moving it to
+`auth.${DOMAIN}` at the cutover keeps every passkey.
+
+### 1. Namespace (`infrastructure/controllers/namespaces.yaml`)
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: weldid
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+```
+
+Add `weldid` to the `ClusterSecretStore`'s `conditions[].namespaces`
+(`secrets/store.yaml`), so the ExternalSecrets below may read from it.
+
+### 2. Secrets (`secrets/weldid.yaml`, `secrets/store.example.yaml`)
+
+The store's new entry (listed in `store.example.yaml`, so
+`seed-secrets.mjs` fills it and `--check` passes):
+
+```yaml
+weldsuite/weldid:
+  # Seals WeldID's signing keys. Losing it makes every key WeldID made
+  # unusable: keep it in the password manager too. Never replace it.
+  MASTER_KEY: CHANGE_ME_BASE64_32_BYTES
+  # The weldid role's password on weldid-db.
+  DB_PASSWORD: CHANGE_ME
+```
+
+The client secrets stay where the clients read them today: the admin
+console's in `weldsuite/server` (`ADMIN_OIDC_CLIENT_SECRET`), Grafana's in
+`weldsuite/grafana` (`OIDC_CLIENT_SECRET`). WeldID reads the same values, so
+each secret has one source. With WeldID the client ids are fixed
+(`weldsuite-admin`, `grafana`) instead of Zitadel's generated ones.
+
+```yaml
+# --- weldid: the database owner CloudNativePG creates at initdb.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: weldid-db-owner
+  namespace: weldid
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { kind: ClusterSecretStore, name: weldsuite }
+  target:
+    name: weldid-db-owner
+    template:
+      type: kubernetes.io/basic-auth
+      engineVersion: v2
+      data:
+        username: weldid
+        password: '{{ .PASSWORD }}'
+  data:
+    - secretKey: PASSWORD
+      remoteRef: { key: weldsuite/weldid, property: DB_PASSWORD }
+---
+# The server's environment (secrets.existingSecret in the chart's values).
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: weldid-env
+  namespace: weldid
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { kind: ClusterSecretStore, name: weldsuite }
+  target:
+    name: weldid-env
+    template:
+      type: Opaque
+      engineVersion: v2
+      data:
+        WELDID_DATABASE_URL: 'postgres://weldid:{{ .DB_PASSWORD }}@weldid-db-rw.weldid.svc:5432/weldid?sslmode=require'
+        WELDID_MASTER_KEY: '{{ .MASTER_KEY }}'
+        # The MTA's system pool (submission, inside the cluster), as Zitadel
+        # and the platform's system mail use it.
+        WELDID_SMTP_URL: 'smtp://system:{{ .SMTP_PASSWORD }}@weldsuite-mta.weldsuite-mail.svc:587'
+        WELDID_VALKEY_URL: 'redis://default:{{ .VALKEY_PASSWORD }}@valkey.weldsuite.svc:6379'
+        WELDID_CLIENT_SECRET_WELDSUITE_ADMIN: '{{ .ADMIN_CLIENT_SECRET }}'
+        WELDID_CLIENT_SECRET_GRAFANA: '{{ .GRAFANA_CLIENT_SECRET }}'
+  data:
+    - secretKey: DB_PASSWORD
+      remoteRef: { key: weldsuite/weldid, property: DB_PASSWORD }
+    - secretKey: MASTER_KEY
+      remoteRef: { key: weldsuite/weldid, property: MASTER_KEY }
+    - secretKey: SMTP_PASSWORD
+      remoteRef: { key: weldsuite/mta, property: MTA_SUBMISSION_PASSWORD_SYSTEM }
+    - secretKey: VALKEY_PASSWORD
+      remoteRef: { key: weldsuite/valkey, property: PASSWORD }
+    - secretKey: ADMIN_CLIENT_SECRET
+      remoteRef: { key: weldsuite/server, property: ADMIN_OIDC_CLIENT_SECRET }
+    - secretKey: GRAFANA_CLIENT_SECRET
+      remoteRef: { key: weldsuite/grafana, property: OIDC_CLIENT_SECRET }
+---
+# weldid-db's backups go to the same bucket as Postgres's.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: postgres-backup-s3
+  namespace: weldid
+spec:
+  refreshInterval: 1h
+  secretStoreRef: { kind: ClusterSecretStore, name: weldsuite }
+  target:
+    name: postgres-backup-s3
+  data:
+    - secretKey: ACCESS_KEY_ID
+      remoteRef: { key: weldsuite/backup-s3, property: ACCESS_KEY_ID }
+    - secretKey: ACCESS_SECRET_KEY
+      remoteRef: { key: weldsuite/backup-s3, property: ACCESS_SECRET_KEY }
+```
+
+The SMTP password comes from the `mta` component's entry, so a cluster without
+the MTA points `WELDID_SMTP_URL` at its own relay instead.
+
+### 3. Database (`infrastructure/configs/base/postgres.yaml`, `backups.yaml`)
+
+```yaml
+# WeldID's own database (namespace weldid, next to WeldID). The owner runs
+# the migrations (`weldid migrate`); no superuser access.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: weldid-db
+  namespace: weldid
+spec:
+  instances: 2
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.8-standard-trixie
+  primaryUpdateStrategy: unsupervised
+  postgresql:
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
+  bootstrap:
+    initdb:
+      database: weldid
+      owner: weldid
+      secret:
+        name: weldid-db-owner
+  storage:
+    storageClass: openebs-hostpath
+    size: 10Gi
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required
+    topologyKey: topology.kubernetes.io/zone
+    nodeSelector:
+      node.weldsuite.org/pool: postgres
+    tolerations:
+      - key: node.weldsuite.org/postgres
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: weldid-backups
+---
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: weldid-backups
+  namespace: weldid
+spec:
+  retentionPolicy: 30d
+  configuration:
+    destinationPath: s3://${BACKUP_S3_BUCKET}/weldid-db
+    endpointURL: ${BACKUP_S3_ENDPOINT}
+    s3Credentials:
+      accessKeyId:
+        name: postgres-backup-s3
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: postgres-backup-s3
+        key: ACCESS_SECRET_KEY
+    wal:
+      compression: gzip
+    data:
+      compression: gzip
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: weldid-nightly
+  namespace: weldid
+spec:
+  schedule: "0 45 3 * * *"
+  backupOwnerReference: self
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+  cluster:
+    name: weldid-db
+```
+
+Add `weldid` to the `postgres` PodMonitor's `namespaceSelector.matchNames`
+(`infrastructure/monitoring-config/monitors.yaml`) so weldid-db is scraped and
+alerted on like the others. A restore of weldid-db without `WELDID_MASTER_KEY`
+gives back users and sessions but no usable signing key.
+
+### 4. The release (`infrastructure/sources`, `infrastructure/services`)
+
+```yaml
+# sources/helm-repositories.yaml: the chart's releases (release.yml in
+# weldsuite/weldid). Public, like the image.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: weldid
+  namespace: flux-system
+spec:
+  type: oci
+  interval: 10m
+  url: oci://ghcr.io/weldsuite/charts
+---
+# services/releases.yaml
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: weldid
+  namespace: weldid
+spec:
+  interval: 1h
+  # Covers the migration Job (deadline 10 minutes) and the rollout.
+  timeout: 15m
+  chart:
+    spec:
+      chart: weldid
+      version: "${WELDID_VERSION}"
+      sourceRef:
+        kind: HelmRepository
+        name: weldid
+        namespace: flux-system
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
+      remediateLastFailure: true
+  valuesFrom:
+    - kind: ConfigMap
+      name: weldid-values
+```
+
+`services/kustomization.yaml` generates `weldid-values` from
+`values/weldid.yaml`, as it does `zitadel-values`; `WELDID_VERSION` goes in the
+cluster's settings next to `WELDSUITE_VERSION`. The values:
+
+```yaml
+# WeldID: sign-in for the Kubernetes editions (ADR SEC-019), on its own
+# CloudNativePG cluster (weldid/weldid-db). TLS ends at Traefik.
+publicUrl: https://auth.${DOMAIN}
+passkeys:
+  # The registrable domain. NEVER change it after the first start.
+  rpId: ${WELDID_RP_ID}
+mail:
+  from: WeldSuite <notifications@mail.${DOMAIN}>
+branding:
+  productName: WeldSuite
+ingress:
+  className: traefik
+  clusterIssuer: letsencrypt
+secrets:
+  valkeyUrl:
+    enabled: true
+serviceMonitor:
+  enabled: true
+clients: []   # the block in "Clients" below
+```
+
+`WELDID_RP_ID` is a cluster setting too (`weldsuite.eu` on EU production), so
+it is written down once per cluster and can't drift with the values file. The
+chart's ServiceMonitor is picked up as is: the cluster's Prometheus selects
+every ServiceMonitor. NetworkPolicies stay off on these clusters: Flannel
+doesn't enforce them.
+
+At the cutover, the platform and the server move to WeldID (the weldsuite
+chart's `config.auth.oidc.issuer: https://auth.${DOMAIN}` and audience
+`weldsuite-api`, the admin console's issuer `https://auth.${DOMAIN}/staff`,
+Grafana's URLs below), and the `zitadel` HelmRelease, values, `zitadel-db`,
+its backups and its ExternalSecrets go.
+
+## Clients
+
+The clients the Zitadel apps are today (`weldsuite/rust/deploy/hetzner/README.md`,
+step 7, "The admin console" and "Monitoring, alerts and logs"), with the same
+redirect URIs. `${DOMAIN}` is the cluster's domain (Flux substitutes it; with
+plain Helm, write it out).
+
+```yaml
+clients:
+  # The platform SPA: public, PKCE (lib/auth/oidc/session.ts: redirect
+  # <origin>/auth/sso-callback, post-logout <origin>/).
+  - id: weldsuite-web
+    issuer: platform
+    kind: public
+    redirectUris:
+      - https://app.${DOMAIN}/auth/sso-callback
+    postLogoutRedirectUris:
+      - https://app.${DOMAIN}/
+    grantTypes: [authorization_code, refresh_token]
+    scopes: [openid, profile, email, offline_access]
+    audience: [weldsuite-api]
+    firstParty: true
+
+  # The mobile apps: one public native client, PKCE, one redirect per app
+  # (<scheme>://sso-callback, the route the apps already use).
+  - id: weldsuite-mobile
+    issuer: platform
+    kind: public
+    redirectUris:
+      - weldagent://sso-callback
+      - weldbooks://sso-callback
+      - weldcalendar://sso-callback
+      - weldchat://sso-callback
+      - weldcrm://sso-callback
+      - welddesk://sso-callback
+      - weldflow://sso-callback
+      - weldhr://sso-callback
+      - weldmail://sso-callback
+      - weldmeet://sso-callback
+      - weldsocial://sso-callback
+      - weldstash://sso-callback
+    grantTypes: [authorization_code, refresh_token]
+    scopes: [openid, profile, email, offline_access]
+    audience: [weldsuite-api]
+    firstParty: true
+
+  # The weldsuite server: the admin API (users, sessions, the event feed the
+  # identity sync reads) with client_credentials and private_key_jwt. Its
+  # private key is in weldsuite-env; only the public key is here.
+  - id: weldsuite-backend
+    issuer: platform
+    kind: confidential
+    authMethod: private_key_jwt
+    jwks:
+      keys:
+        - kty: EC
+          crv: P-256
+          alg: ES256
+          use: sig
+          kid: weldsuite-backend-1
+          x: "<base64url x>"
+          "y": "<base64url y>"   # quoted: YAML reads a bare y as true
+    grantTypes: [client_credentials]
+    scopes: [weldid:users.read, weldid:users.write, weldid:sessions, weldid:events.read]
+    audience: [weldid-admin]
+
+  # The staff admin console (admin.${DOMAIN}, ADR FE-018): confidential, client
+  # secret (WELDID_CLIENT_SECRET_WELDSUITE_ADMIN = the console's
+  # ADMIN_OIDC_CLIENT_SECRET), on the staff issuer.
+  - id: weldsuite-admin
+    issuer: staff
+    kind: confidential
+    authMethod: client_secret_basic
+    redirectUris:
+      - https://admin.${DOMAIN}/auth/callback
+    postLogoutRedirectUris:
+      - https://admin.${DOMAIN}/sign-in?signed_out=1
+    grantTypes: [authorization_code, refresh_token]
+    scopes: [openid, profile, email]
+    firstParty: true
+
+  # Grafana (grafana.${DOMAIN}): generic_oauth on the staff issuer, PKCE and a
+  # client secret (WELDID_CLIENT_SECRET_GRAFANA = grafana-oidc's).
+  - id: grafana
+    issuer: staff
+    kind: confidential
+    authMethod: client_secret_basic
+    redirectUris:
+      - https://grafana.${DOMAIN}/login/generic_oauth
+    postLogoutRedirectUris:
+      - https://grafana.${DOMAIN}/login
+    grantTypes: [authorization_code]
+    scopes: [openid, profile, email]
+    firstParty: true
+```
+
+The `jwks` can also be given as a JSON string (`jwks: '{"keys":[…]}'`), which
+avoids YAML's `y` trap; the chart refuses a JWK whose `y` arrived as `true`.
+
+**The backend's key pair.** Make it once; the private key goes into the
+weldsuite server's secret (its WeldID client settings, ADR SEC-019), the public
+half into the values above:
+
+```bash
+openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out weldsuite-backend.pem
+# x and y, base64url, for the JWK:
+openssl ec -in weldsuite-backend.pem -pubout -outform DER 2>/dev/null | tail -c 64 \
+  | head -c 32 | basenc --base64url | tr -d '='    # x
+openssl ec -in weldsuite-backend.pem -pubout -outform DER 2>/dev/null | tail -c 32 \
+  | basenc --base64url | tr -d '='                 # y
+```
+
+To rotate it, add the new key to `keys` next to the old one, switch the server
+to it, then remove the old one.
+
+**Grafana's side** (`kube-prometheus-stack.yaml`, `grafana.ini`):
+
+```yaml
+auth:
+  signout_redirect_url: https://auth.${DOMAIN}/staff/oauth/logout?client_id=grafana&post_logout_redirect_uri=https%3A%2F%2Fgrafana.${DOMAIN}%2Flogin
+auth.generic_oauth:
+  enabled: true
+  name: WeldSuite Staff
+  client_id: grafana          # the secret stays in grafana-oidc
+  use_pkce: true
+  auth_style: InHeader        # client_secret_basic
+  auth_url: https://auth.${DOMAIN}/staff/oauth/authorize
+  token_url: https://auth.${DOMAIN}/staff/oauth/token
+  api_url: https://auth.${DOMAIN}/staff/oauth/userinfo
+  scopes: openid profile email
+```
+
+Who gets Admin in Grafana is meant to come from a roles claim on the staff
+issuer (`plans/weldid-auth-server.md` in weldsuite-documentation, "Grafana"),
+which WeldID doesn't issue yet. Until it does, keep a `role_attribute_path` that
+falls back to `Viewer` (today's does), and use the break-glass admin for
+administration.
+
+## Verifying a release
+
+The image and the chart are signed keylessly by the release workflow (Sigstore:
+Fulcio certificate for the workflow's GitHub identity, logged in Rekor). The
+image also carries an SPDX SBOM as a signed attestation, and BuildKit's
+provenance.
+
+```bash
+ID='https://github.com/weldsuite/weldid/.github/workflows/release.yml@refs/tags/vX.Y.Z'
+ISSUER=https://token.actions.githubusercontent.com
+
+cosign verify ghcr.io/weldsuite/weldid:X.Y.Z \
+  --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+cosign verify-attestation ghcr.io/weldsuite/weldid:X.Y.Z --type spdxjson \
+  --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
+  | jq -r .payload | base64 -d | jq '.predicate.packages | length'
+cosign verify ghcr.io/weldsuite/charts/weldid:X.Y.Z \
+  --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+```
+
+To run exactly the signed image, set `image.digest` to the digest the release
+summary prints.
+
+## Operations
+
+| Task | How |
+|---|---|
+| Is it up | `kubectl -n weldid get pods`; `/readyz` on port 9090 (database reachable, keys loaded) |
+| Check the config | `kubectl -n weldid exec deploy/weldid -- weldid check-config --config /etc/weldid/weldid.toml` |
+| Rotate the signing key now | `kubectl -n weldid exec deploy/weldid -- weldid keys rotate --config /etc/weldid/weldid.toml` (it also rotates by itself every 90 days) |
+| A failed upgrade | `kubectl -n weldid logs job/weldid-migrate -c check-config`, then `-c migrate`; the running pods are untouched |
+| Change a client | Edit `clients` and upgrade; the server reads them at start, the config checksum rolls the pods |
+| Scale | `replicaCount`; with more than one replica, turn Valkey on so rate limits are shared |
+
+The ops port is never behind the ingress. With `networkPolicy.enabled` (a CNI
+that enforces it), only the ingress controller's namespace reaches 8080, only
+the monitoring namespace reaches 9090, and the pods reach DNS, Postgres,
+Valkey, SMTP and, while `networkPolicy.egress.internet.enabled` is on, HTTPS on
+public addresses (for social and enterprise identity providers).

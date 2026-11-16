@@ -1,0 +1,132 @@
+name: Helm
+
+# The chart (deploy/helm/weldid): `helm lint`, `helm template` with the CI
+# values (every optional resource on) and with only the required values, each
+# render schema-checked by kubeconform (strict; ServiceMonitor from the
+# community CRDs catalog), the rendered weldid.toml parsed as TOML, and the
+# chart's refusals of bad values checked.
+
+on:
+  pull_request:
+    paths:
+      - 'deploy/helm/**'
+      - '.github/workflows/helm.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/helm/**'
+      - '.github/workflows/helm.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CHART: deploy/helm/weldid
+  HELM_VERSION: v4.3.1
+  KUBE_VERSION: 1.34.0
+  KUBECONFORM_VERSION: v0.8.0
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+  # datreeio/CRDs-catalog, pinned to a commit.
+  CRDS_CATALOG: https://raw.githubusercontent.com/datreeio/CRDs-catalog/3e8a8916ca1b7af6464606c2c2f5869dbafa9653/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json
+
+jobs:
+  chart:
+    name: Helm · chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install kubeconform
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/kubeconform.tar.gz" \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  $RUNNER_TEMP/kubeconform.tar.gz" | sha256sum -c -
+          sudo tar -xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C /usr/local/bin kubeconform
+          kubeconform -v
+
+      - name: Lint
+        run: helm lint --strict "$CHART" -f "$CHART/ci/test-values.yaml"
+
+      - name: Render and schema-check
+        run: |
+          set -euo pipefail
+          check() {
+            local name="$1"; shift
+            echo "-- $name"
+            helm template weldid "$CHART" --namespace weldid --kube-version "$KUBE_VERSION" "$@" \
+              > "$RUNNER_TEMP/$name.yaml"
+            kubeconform -strict -summary -kubernetes-version "$KUBE_VERSION" \
+              -schema-location default -schema-location "$CRDS_CATALOG" \
+              "$RUNNER_TEMP/$name.yaml"
+            # weldid.toml must parse as TOML (the server reads it with the
+            # toml crate; Python's tomllib follows the same TOML 1.0 spec).
+            helm template weldid "$CHART" --namespace weldid --show-only templates/configmap.yaml "$@" \
+              | python3 "$RUNNER_TEMP/parse-config.py"
+          }
+          # The block scalar under `weldid.toml: |`, de-indented, parsed.
+          cat > "$RUNNER_TEMP/parse-config.py" <<'PY'
+          import re, sys, tomllib
+          m = re.search(r"weldid\.toml: \|\n((?:    .*\n?|\s*\n)*)", sys.stdin.read())
+          if not m:
+              sys.exit("no weldid.toml in the ConfigMap")
+          config = tomllib.loads("\n".join(line[4:] for line in m.group(1).splitlines()))
+          print("   weldid.toml parses:", len(config.get("clients", [])), "clients")
+          PY
+          check full -f "$CHART/ci/test-values.yaml"
+          check minimal \
+            --set publicUrl=https://auth.example.org \
+            --set mail.from=no-reply@example.org \
+            --set passkeys.rpId=example.org
+
+      - name: The chart refuses bad values
+        run: |
+          set -euo pipefail
+          base=(--set publicUrl=https://auth.example.org --set mail.from=no-reply@example.org --set passkeys.rpId=example.org)
+          refuses() {
+            local what="$1" expect="$2"; shift 2
+            if out="$(helm template weldid "$CHART" "$@" 2>&1 >/dev/null)"; then
+              echo "::error::rendered, but should refuse: $what"; exit 1
+            fi
+            if ! grep -q -- "$expect" <<<"$out"; then
+              echo "::error::$what: refused with the wrong reason: $out"; exit 1
+            fi
+            echo "ok: $what"
+          }
+          refuses "no publicUrl" "publicUrl is required"
+          refuses "an http publicUrl" "must be an https URL" "${base[@]}" --set publicUrl=http://auth.example.org
+          refuses "a publicUrl with a trailing slash" "bare origin" "${base[@]}" --set publicUrl=https://auth.example.org/
+          refuses "no passkeys.rpId" "passkeys.rpId is required" --set publicUrl=https://auth.example.org --set mail.from=a@example.org
+          refuses "an rpId that isn't the host or a parent" "or a parent domain" "${base[@]}" --set passkeys.rpId=example.com
+          refuses "an unknown mfa policy" "must be one of optional, required" "${base[@]}" --set issuers.staff.mfa=sometimes
+          cat > "$RUNNER_TEMP/unquoted-y.yaml" <<'YAML'
+          clients:
+            - id: backend
+              issuer: platform
+              kind: confidential
+              authMethod: private_key_jwt
+              grantTypes: [client_credentials]
+              jwks:
+                keys:
+                  - { kty: EC, crv: P-256, x: abc, y: def }
+          YAML
+          refuses "a JWK with an unquoted y" "unquoted y" "${base[@]}" -f "$RUNNER_TEMP/unquoted-y.yaml"
+          cat > "$RUNNER_TEMP/public-secret.yaml" <<'YAML'
+          clients:
+            - id: web
+              issuer: platform
+              kind: public
+              grantTypes: [client_credentials]
+          YAML
+          refuses "a public client with client_credentials" "public client" "${base[@]}" -f "$RUNNER_TEMP/public-secret.yaml"

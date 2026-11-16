@@ -1,0 +1,14 @@
+{{- /* With one replica a PDB of minAvailable 1 would block every node drain. */ -}}
+{{- if and .Values.podDisruptionBudget.enabled (gt (int .Values.replicaCount) 1) }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "weldid.fullname" . }}
+  labels:
+    {{- include "weldid.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "weldid.selectorLabels" . | nindent 6 }}
+{{- end }}
