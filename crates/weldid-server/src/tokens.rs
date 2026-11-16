@@ -8,6 +8,10 @@
 //!   claims `iss sub aud exp iat auth_time nonce sid amr acr azp at_hash`,
 //!   plus `email email_verified` (scope `email`) and `name given_name
 //!   family_name picture locale` (scope `profile`).
+//! - Staff issuer, scope `roles`: a `roles` claim (array) in both, from the
+//!   user's `metadata.roles` ([`staff_roles`]).
+//! - `id_token_hint`: [`verify_id_token_hint`] (signature and issuer, not
+//!   expiry).
 //! - Refresh tokens (`wrt_…`) and authorization codes: opaque 256-bit random
 //!   handles; only the SHA-256 of the whole presented value is stored and
 //!   looked up.
@@ -94,6 +98,9 @@ pub struct AccessClaims {
     pub acr: Option<String>,
     /// Space-separated.
     pub scope: String,
+    /// Staff issuer, scope `roles`: the user's roles ([`staff_roles`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles: Option<Vec<String>>,
 }
 
 impl AccessClaims {
@@ -148,11 +155,70 @@ pub fn access_token_audience(state: &AppState, issuer: Issuer, client: &ClientCo
     }
 }
 
+/// Scope that adds the `roles` claim (staff issuer only).
+pub const ROLES_SCOPE: &str = "roles";
+/// The most roles a token carries.
+const MAX_ROLES: usize = 64;
+
+/// A role name as it may appear in a token: `^[a-z0-9][a-z0-9_.:-]{0,63}$`.
+fn is_role_name(role: &str) -> bool {
+    let mut bytes = role.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && role.len() <= 64
+        && bytes.all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b':' | b'-')
+        })
+}
+
+/// True when `scope` (space-separated) contains `wanted`.
+pub fn scope_has(scope: &str, wanted: &str) -> bool {
+    scope.split(' ').any(|granted| granted == wanted)
+}
+
+/// The `roles` claim of `user`: only on the staff issuer, only when scope
+/// `roles` was granted, read from `metadata.roles` now. Values that aren't
+/// role names (`^[a-z0-9][a-z0-9_.:-]{0,63}$`) are dropped, duplicates
+/// too, and at most 64 are kept. An empty list when the scope was granted
+/// but the user has no roles, so relying parties can tell "no roles" from
+/// "not asked".
+pub fn staff_roles(issuer: Issuer, user: &User, scope: &str) -> Option<Vec<String>> {
+    if issuer != Issuer::Staff || !scope_has(scope, ROLES_SCOPE) {
+        return None;
+    }
+    let mut roles: Vec<String> = Vec::new();
+    let listed = user
+        .metadata
+        .get("roles")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for role in listed.iter().filter_map(Value::as_str) {
+        if roles.len() == MAX_ROLES {
+            break;
+        }
+        if is_role_name(role) && !roles.iter().any(|kept| kept == role) {
+            roles.push(role.to_owned());
+        }
+    }
+    Some(roles)
+}
+
 /// Mints an access token (ES256, `typ: at+jwt`), valid for
 /// `tokens.access_token_minutes`.
 pub async fn mint_access_token(
     state: &AppState,
     request: &AccessTokenRequest<'_>,
+) -> Result<MintedAccessToken, AppError> {
+    mint_access_token_with_roles(state, request, None).await
+}
+
+/// [`mint_access_token`] with a `roles` claim ([`staff_roles`]).
+pub async fn mint_access_token_with_roles(
+    state: &AppState,
+    request: &AccessTokenRequest<'_>,
+    roles: Option<Vec<String>>,
 ) -> Result<MintedAccessToken, AppError> {
     let now = state.now();
     let lifetime = state.config.tokens.access_token();
@@ -169,6 +235,7 @@ pub async fn mint_access_token(
         amr: request.amr.map(<[String]>::to_vec),
         acr: request.acr.map(str::to_owned),
         scope: request.scope.to_owned(),
+        roles,
     };
     let token = state
         .keys
@@ -220,6 +287,9 @@ pub struct IdTokenClaims {
     pub picture: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
+    /// Staff issuer, scope `roles` ([`staff_roles`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles: Option<Vec<String>>,
 }
 
 /// What an ID token is minted for.
@@ -281,7 +351,8 @@ pub fn user_claims(user: &User, scope: &str) -> Map<String, Value> {
 }
 
 /// Mints an ID token with the algorithm the client chose (RS256 by
-/// default), valid as long as an access token.
+/// default), valid as long as an access token. On the staff issuer with
+/// scope `roles` it carries the user's [`staff_roles`].
 pub async fn mint_id_token(
     state: &AppState,
     request: &IdTokenRequest<'_>,
@@ -314,6 +385,7 @@ pub async fn mint_id_token(
         family_name: text("family_name"),
         picture: text("picture"),
         locale: text("locale"),
+        roles: staff_roles(request.issuer, request.user, request.scope),
     };
     let alg = SigningAlg::from(request.client.id_token_alg);
     let token = state
@@ -418,9 +490,97 @@ pub async fn verify_access_token(
     Ok(claims)
 }
 
+/// What a verified `id_token_hint` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdTokenHint {
+    /// The user the token was issued for.
+    pub sub: String,
+    /// The session it was issued in.
+    pub sid: Option<String>,
+    /// The client it was issued to (`azp`, or the only `aud`), a client of
+    /// this issuer.
+    pub client_id: String,
+}
+
+/// Verifies an `id_token_hint` (authorize, RP-initiated logout): an ID
+/// token this issuer signed (RS256 or ES256, `typ: JWT`, a published key of
+/// this issuer, the signature, `iat` inside the key's signing window),
+/// `iss` = this issuer, issued to a client of this issuer. **Not** its
+/// expiry: OIDC lets a relying party send an expired ID token as a hint.
+pub async fn verify_id_token_hint(
+    state: &AppState,
+    issuer: Issuer,
+    token: &str,
+) -> Result<IdTokenHint, TokenError> {
+    let header = jsonwebtoken::decode_header(token).map_err(|_| TokenError::Invalid("header"))?;
+    let alg = match header.alg {
+        jsonwebtoken::Algorithm::RS256 => SigningAlg::RS256,
+        jsonwebtoken::Algorithm::ES256 => SigningAlg::ES256,
+        _ => return Err(TokenError::Invalid("alg")),
+    };
+    let claims = state
+        .keys
+        .verify_jwt(issuer, token, alg, ID_TOKEN_TYP, state.now())
+        .await
+        .map_err(|error| match error {
+            KeyError::InvalidToken(reason) => TokenError::Invalid(reason),
+            other => TokenError::Internal(other),
+        })?;
+    let text = |name: &str| claims.get(name).and_then(Value::as_str);
+    if text("iss") != Some(state.config.issuer_url(issuer).as_str()) {
+        return Err(TokenError::Invalid("iss"));
+    }
+    let sub = text("sub")
+        .filter(|sub| !sub.is_empty())
+        .ok_or(TokenError::Invalid("sub"))?;
+    let audience = claims
+        .get("aud")
+        .cloned()
+        .and_then(|aud| serde_json::from_value::<Audience>(aud).ok())
+        .ok_or(TokenError::Invalid("aud"))?;
+    let client_id = match (text("azp"), audience.0.as_slice()) {
+        (Some(azp), _) if audience.contains(azp) => azp,
+        (None, [only]) => only.as_str(),
+        _ => return Err(TokenError::Invalid("aud")),
+    };
+    if state.clients.get(issuer, client_id).is_none() {
+        return Err(TokenError::Invalid("client"));
+    }
+    Ok(IdTokenHint {
+        sub: sub.to_owned(),
+        sid: text("sid").map(str::to_owned),
+        client_id: client_id.to_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn role_names() {
+        for good in ["admin", "grafana:editor", "a", "0ps", "team.lead_2-x"] {
+            assert!(is_role_name(good), "{good}");
+        }
+        let long = "a".repeat(65);
+        for bad in [
+            "",
+            "Admin",
+            "_admin",
+            "-x",
+            ":x",
+            "a b",
+            "a/b",
+            "ádmin",
+            "a\u{0}",
+            long.as_str(),
+        ] {
+            assert!(!is_role_name(bad), "{bad:?}");
+        }
+        assert!(is_role_name(&"a".repeat(64)));
+        assert!(scope_has("openid roles", "roles"));
+        assert!(!scope_has("openid rolesx", "roles"));
+    }
 
     #[test]
     fn audience_serialises_one_as_a_string() {

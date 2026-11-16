@@ -565,3 +565,34 @@ fn ui_can_be_shared_between_threads() {
     fn shared<T: Send + Sync>() {}
     shared::<Ui>();
 }
+
+#[test]
+fn logout_confirm_posts_where_it_is_told() {
+    let render = |post_path: Option<&str>| {
+        ui().render(
+            Page::LogoutConfirm(crate::LogoutConfirm {
+                post_path: post_path.map(str::to_owned),
+                ..crate::LogoutConfirm::default()
+            }),
+            Locale::En,
+            &Common {
+                issuer_prefix: "/staff",
+                ..common()
+            },
+        )
+        .unwrap()
+    };
+    assert!(render(None).contains("action=\"/staff/logout\""));
+    let rp = render(Some("/oauth/logout"));
+    assert!(
+        rp.contains("action=\"/staff&#x2f;oauth&#x2f;logout\"")
+            || rp.contains("action=\"/staff/oauth/logout\""),
+        "{rp}"
+    );
+    // Only a local path: anything else falls back to the default.
+    for hostile in ["https://evil.example/x", "//evil.example", r"/\evil"] {
+        let html = render(Some(hostile));
+        assert!(html.contains("action=\"/staff/logout\""), "{hostile}");
+        assert!(!html.contains("evil"), "{hostile}");
+    }
+}

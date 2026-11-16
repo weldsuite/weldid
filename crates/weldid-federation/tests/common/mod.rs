@@ -200,7 +200,7 @@ pub struct TestKey {
 
 fn pem(der: &[u8]) -> String {
     let body = STANDARD.encode(der);
-    let mut pem = String::from("-----BEGIN PRIVATE KEY-----\n");
+    let mut pem = String::from("-----BEGIN PRIVATE KEY-----\n"); // gitleaks:allow (PEM header, key generated at runtime)
     for line in body.as_bytes().chunks(64) {
         pem.push_str(std::str::from_utf8(line).unwrap());
         pem.push('\n');

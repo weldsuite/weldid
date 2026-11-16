@@ -31,6 +31,9 @@ use weldid_ui::ErrorAction;
 /// Which error page the browser gets (the `error.*` messages of the UI).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorPageKind {
+    /// A client that would need the consent screen (not first-party) asked
+    /// to sign someone in; the consent screen lands in phase 4.
+    AppUnavailable,
     BadRequest,
     /// A flow, auth request or form token that is no longer valid.
     Expired,
@@ -48,6 +51,10 @@ impl ErrorPageKind {
     /// `(title, message)` message keys.
     pub fn keys(self) -> (&'static str, &'static str) {
         match self {
+            ErrorPageKind::AppUnavailable => (
+                "error.app_unavailable.title",
+                "error.app_unavailable.message",
+            ),
             ErrorPageKind::BadRequest => ("error.bad_request.title", "error.bad_request.message"),
             ErrorPageKind::Expired => ("error.expired.title", "error.expired.message"),
             ErrorPageKind::Forbidden => ("error.forbidden.title", "error.forbidden.message"),
@@ -85,6 +92,11 @@ pub enum OAuthCode {
     LoginRequired,
     InteractionRequired,
     ConsentRequired,
+    /// OIDC Core 3.1.2.6: `request`, `request_uri` and `registration`
+    /// aren't supported.
+    RequestNotSupported,
+    RequestUriNotSupported,
+    RegistrationNotSupported,
     ServerError,
     TemporarilyUnavailable,
 }
@@ -106,6 +118,9 @@ impl OAuthCode {
             OAuthCode::LoginRequired => "login_required",
             OAuthCode::InteractionRequired => "interaction_required",
             OAuthCode::ConsentRequired => "consent_required",
+            OAuthCode::RequestNotSupported => "request_not_supported",
+            OAuthCode::RequestUriNotSupported => "request_uri_not_supported",
+            OAuthCode::RegistrationNotSupported => "registration_not_supported",
             OAuthCode::ServerError => "server_error",
             OAuthCode::TemporarilyUnavailable => "temporarily_unavailable",
         }
@@ -197,6 +212,19 @@ impl AppError {
             ErrorPageKind::InvalidClient,
         )
         .with_oauth(OAuthCode::InvalidClient)
+    }
+
+    /// 403 "This app isn't available yet": a client that isn't first-party
+    /// needs the consent screen, which doesn't exist yet (phase 4). Never a
+    /// redirect.
+    pub fn app_unavailable() -> AppError {
+        AppError::new(
+            StatusCode::FORBIDDEN,
+            "consent_required",
+            "This application needs a consent screen, which is not available yet.",
+            ErrorPageKind::AppUnavailable,
+        )
+        .with_oauth(OAuthCode::ConsentRequired)
     }
 
     /// 401: no or bad credentials (admin bearer tokens).

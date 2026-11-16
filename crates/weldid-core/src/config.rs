@@ -104,6 +104,12 @@ pub struct TokensConfig {
     pub access_token_minutes: u32,
     pub refresh_idle_days: u32,
     pub refresh_absolute_days: u32,
+    /// How long after a refresh token was rotated the same client may
+    /// present it again and get another rotation, instead of the family
+    /// being revoked as reuse: two tabs that refresh at the same moment must
+    /// not sign the person out. 0 turns the grace off; at most
+    /// [`TokensConfig::MAX_REFRESH_REUSE_GRACE_SECONDS`].
+    pub refresh_reuse_grace_seconds: u32,
 }
 
 impl Default for TokensConfig {
@@ -112,11 +118,17 @@ impl Default for TokensConfig {
             access_token_minutes: 10,
             refresh_idle_days: 30,
             refresh_absolute_days: 90,
+            refresh_reuse_grace_seconds: 10,
         }
     }
 }
 
 impl TokensConfig {
+    /// The longest reuse grace: a stolen refresh token replayed inside the
+    /// window gets a fresh token instead of revoking the family, so it stays
+    /// short.
+    pub const MAX_REFRESH_REUSE_GRACE_SECONDS: u32 = 60;
+
     pub fn access_token(&self) -> Duration {
         Duration::minutes(i64::from(self.access_token_minutes))
     }
@@ -127,6 +139,11 @@ impl TokensConfig {
 
     pub fn refresh_absolute(&self) -> Duration {
         Duration::days(i64::from(self.refresh_absolute_days))
+    }
+
+    /// The refresh reuse grace window (zero when off).
+    pub fn refresh_reuse_grace(&self) -> Duration {
+        Duration::seconds(i64::from(self.refresh_reuse_grace_seconds))
     }
 }
 
@@ -242,6 +259,9 @@ pub struct Jwks {
 pub struct ClientConfig {
     pub issuer: Issuer,
     pub id: String,
+    /// What the sign-in pages call the client ("Sign in to continue to
+    /// {name}"). Without one, the pages name no client.
+    pub name: Option<String>,
     pub kind: ClientKind,
     /// `None` exactly when the client is public.
     pub auth_method: Option<ClientAuthMethod>,
@@ -546,6 +566,8 @@ struct RawIssuerPolicy {
 struct RawClient {
     issuer: Issuer,
     id: String,
+    #[serde(default)]
+    name: Option<String>,
     kind: ClientKind,
     auth_method: Option<ClientAuthMethod>,
     jwks: Option<RawJwks>,
@@ -763,6 +785,12 @@ fn validate_lifetimes(sessions: SessionsConfig, tokens: TokensConfig, problems: 
     {
         problems.push("tokens: need 1 <= refresh_idle_days <= refresh_absolute_days <= 365");
     }
+    if tokens.refresh_reuse_grace_seconds > TokensConfig::MAX_REFRESH_REUSE_GRACE_SECONDS {
+        problems.push(format!(
+            "tokens.refresh_reuse_grace_seconds must be 0 to {}",
+            TokensConfig::MAX_REFRESH_REUSE_GRACE_SECONDS
+        ));
+    }
 }
 
 fn resolve_issuers(raw: RawIssuers, problems: &mut Problems) -> IssuersConfig {
@@ -815,9 +843,19 @@ fn validate_clients(raw: Vec<RawClient>, problems: &mut Problems) -> Vec<ClientC
                 parsed
             }
         });
+        // Shown on the sign-in pages (escaped there): short, one line.
+        let name = raw.name.map(|name| name.trim().to_owned());
+        if name.as_deref().is_some_and(|name| {
+            name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control)
+        }) {
+            problems.push(format!(
+                "{label}: name must be 1 to 64 characters without control characters"
+            ));
+        }
         let client = ClientConfig {
             issuer: raw.issuer,
             id: raw.id,
+            name,
             kind: raw.kind,
             auth_method: raw.auth_method,
             jwks,
@@ -1227,6 +1265,7 @@ absolute_days = 30
 access_token_minutes = 10
 refresh_idle_days = 30
 refresh_absolute_days = 90
+refresh_reuse_grace_seconds = 10
 
 [issuers.platform]
 self_registration = true
@@ -1241,6 +1280,7 @@ password_min_length = 12
 [[clients]]
 issuer = "platform"
 id = "weldsuite-web"
+name = "WeldSuite"
 kind = "public"
 redirect_uris = ["https://app.example.com/auth/sso-callback", "weldmail://sso-callback", "http://127.0.0.1:3000/cb"]
 post_logout_redirect_uris = ["https://app.example.com/"]
@@ -1288,6 +1328,7 @@ audience = ["weldid-admin"]
         assert_eq!(config.sessions.idle(), Duration::days(7));
         assert_eq!(config.tokens.access_token(), Duration::minutes(10));
         assert_eq!(config.tokens.refresh_absolute(), Duration::days(90));
+        assert_eq!(config.tokens.refresh_reuse_grace(), Duration::seconds(10));
         assert_eq!(config.issuer_policy(Issuer::Staff).mfa, MfaPolicy::Required);
         assert!(
             config
@@ -1304,6 +1345,7 @@ audience = ["weldid-admin"]
         );
 
         let web = config.client(Issuer::Platform, "weldsuite-web").unwrap();
+        assert_eq!(web.name.as_deref(), Some("WeldSuite"));
         assert!(web.is_public());
         assert!(web.first_party);
         assert!(web.require_pkce, "PKCE is on by default");
@@ -1377,7 +1419,8 @@ audience = ["weldid-admin"]
             TokensConfig {
                 access_token_minutes: 10,
                 refresh_idle_days: 30,
-                refresh_absolute_days: 90
+                refresh_absolute_days: 90,
+                refresh_reuse_grace_seconds: 10,
             }
         );
         assert_eq!(
@@ -1784,6 +1827,75 @@ audience = ["weldid-admin"]
             let text = client(&format!("{public}\nid_token_alg = \"{bad}\""));
             assert!(parse(&text).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn client_display_name() {
+        let public = format!("{PUBLIC}\nredirect_uris = [\"https://a.example.com/cb\"]");
+        let config = parse(&client(&public)).unwrap();
+        assert_eq!(config.client(Issuer::Platform, "app").unwrap().name, None);
+        let config = parse(&client(&format!("{public}\nname = \"  WeldMail \""))).unwrap();
+        assert_eq!(
+            config
+                .client(Issuer::Platform, "app")
+                .unwrap()
+                .name
+                .as_deref(),
+            Some("WeldMail"),
+            "trimmed"
+        );
+        let long = "x".repeat(65);
+        for bad in ["", "   ", "Weld\nMail", "Weld\u{7}Mail", long.as_str()] {
+            let text = client(&format!(
+                "{public}\nname = {}",
+                toml::Value::String(bad.to_owned())
+            ));
+            let message = error_of(&text);
+            assert!(message.contains("name must be"), "{bad:?}: {message}");
+        }
+        let exactly_64 = "é".repeat(64);
+        let text = client(&format!(
+            "{public}\nname = {}",
+            toml::Value::String(exactly_64.clone())
+        ));
+        assert_eq!(
+            parse(&text)
+                .unwrap()
+                .client(Issuer::Platform, "app")
+                .unwrap()
+                .name
+                .as_deref(),
+            Some(exactly_64.as_str()),
+            "64 characters, not bytes"
+        );
+    }
+
+    #[test]
+    fn refresh_reuse_grace_window() {
+        let grace = |seconds: u32| {
+            parse(&format!(
+                "{MINIMAL}\n[tokens]\nrefresh_reuse_grace_seconds = {seconds}\n"
+            ))
+        };
+        assert_eq!(
+            grace(0).unwrap().tokens.refresh_reuse_grace(),
+            Duration::ZERO
+        );
+        assert_eq!(
+            grace(60).unwrap().tokens.refresh_reuse_grace(),
+            Duration::seconds(60)
+        );
+        match grace(61) {
+            Err(Error::Config(message)) => {
+                assert!(message.contains("refresh_reuse_grace_seconds"), "{message}");
+            }
+            other => panic!("accepted 61: {other:?}"),
+        }
+        assert_eq!(
+            parse(MINIMAL).unwrap().tokens.refresh_reuse_grace(),
+            Duration::seconds(10),
+            "10 seconds by default"
+        );
     }
 
     #[test]

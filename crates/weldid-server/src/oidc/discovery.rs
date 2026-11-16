@@ -13,12 +13,47 @@ use weldid_core::Issuer;
 use crate::middleware::session::CurrentIssuer;
 use crate::oidc::{AUTHORIZE_PATH, JWKS_PATH, LOGOUT_PATH, REVOKE_PATH, TOKEN_PATH, USERINFO_PATH};
 use crate::state::AppState;
+use crate::tokens::ROLES_SCOPE;
+
+/// The scopes an issuer understands: the OIDC ones, and on the staff
+/// issuer `roles`.
+pub fn scopes_supported(issuer: Issuer) -> Vec<&'static str> {
+    let mut scopes = vec!["openid", "profile", "email", "offline_access"];
+    if issuer == Issuer::Staff {
+        scopes.push(ROLES_SCOPE);
+    }
+    scopes
+}
 
 /// The discovery document of `issuer`.
 pub fn document(state: &AppState, issuer: Issuer) -> Value {
     let iss = state.issuer_url(issuer);
     let auth_methods = ["client_secret_basic", "private_key_jwt", "none"];
     let auth_algs = ["ES256", "RS256", "EdDSA"];
+    let mut claims = vec![
+        "iss",
+        "sub",
+        "aud",
+        "exp",
+        "iat",
+        "auth_time",
+        "nonce",
+        "sid",
+        "amr",
+        "acr",
+        "azp",
+        "at_hash",
+        "email",
+        "email_verified",
+        "name",
+        "given_name",
+        "family_name",
+        "picture",
+        "locale",
+    ];
+    if issuer == Issuer::Staff {
+        claims.push("roles");
+    }
     json!({
         "issuer": iss,
         "authorization_endpoint": format!("{iss}{AUTHORIZE_PATH}"),
@@ -37,19 +72,20 @@ pub fn document(state: &AppState, issuer: Issuer) -> Value {
         "revocation_endpoint_auth_methods_supported": auth_methods,
         "revocation_endpoint_auth_signing_alg_values_supported": auth_algs,
         "code_challenge_methods_supported": ["S256"],
-        "scopes_supported": ["openid", "profile", "email", "offline_access"],
-        "claims_supported": [
-            "iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "sid", "amr", "acr", "azp",
-            "at_hash", "email", "email_verified", "name", "given_name", "family_name", "picture",
-            "locale"
-        ],
+        "scopes_supported": scopes_supported(issuer),
+        "claims_supported": claims,
+        "claim_types_supported": ["normal"],
         "acr_values_supported": ["1", "mfa"],
-        "prompt_values_supported": ["none", "login", "create"],
+        "prompt_values_supported": ["none", "login", "create", "consent"],
+        "display_values_supported": ["page"],
         "ui_locales_supported": ["en", "nl"],
         "claims_parameter_supported": false,
         "request_parameter_supported": false,
         "request_uri_parameter_supported": false,
+        "require_request_uri_registration": false,
         "authorization_response_iss_parameter_supported": true,
+        "backchannel_logout_supported": false,
+        "frontchannel_logout_supported": false,
     })
 }
 

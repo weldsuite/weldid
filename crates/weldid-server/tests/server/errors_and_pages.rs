@@ -76,22 +76,24 @@ async fn oauth_and_admin_errors_are_json() {
     assert_eq!(response.header("cache-control"), Some("no-store"));
     assert_eq!(response.header("pragma"), Some("no-cache"));
 
-    // The stubs: token (OAuth JSON), userinfo (bearer), admin (WeldSuite).
+    // Token (OAuth JSON), userinfo (bearer), admin (WeldSuite).
     let token = client
         .post_form_raw("/oauth/token", &[("grant_type", "authorization_code")], &[])
         .await;
-    assert_eq!(token.status, StatusCode::NOT_IMPLEMENTED);
-    assert_eq!(token.json()["error"], "server_error");
+    assert_eq!(token.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(token.json()["error"], "invalid_client");
+    assert_eq!(token.header("cache-control"), Some("no-store"));
     let userinfo = client.get("/oauth/userinfo").await;
-    assert_eq!(userinfo.status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(userinfo.status, StatusCode::UNAUTHORIZED);
+    assert!(userinfo.header("www-authenticate").is_some());
     assert!(userinfo.json()["error"].is_string());
     let admin = client.get("/admin/v1/users?email=a@b.c").await;
-    assert_eq!(admin.status, StatusCode::NOT_IMPLEMENTED);
-    assert_eq!(admin.json()["error"]["code"], "not_implemented");
+    assert_eq!(admin.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(admin.json()["error"]["code"], "missing_token");
     assert!(admin.json()["error"]["message"].is_string());
     // Browser endpoints answer with a page.
     let authorize = client.get("/oauth/authorize?client_id=x").await;
-    assert_eq!(authorize.status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(authorize.status, StatusCode::BAD_REQUEST);
     assert!(authorize.text().contains("<html"));
 
     let limited = client.get("/t/rate-limited").await;

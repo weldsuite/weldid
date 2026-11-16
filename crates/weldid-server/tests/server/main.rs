@@ -9,12 +9,26 @@
     reason = "tests: a failed unwrap is a failed test, and a scenario reads best in one function"
 )]
 
+mod account_pages;
+mod admin_api;
+mod cli_ops;
 mod clients;
 mod complete;
 mod errors_and_pages;
 mod host_and_headers;
 mod keys;
+mod oidc_client_credentials;
+mod oidc_code_flow;
+mod oidc_endpoints;
+mod oidc_refresh;
+mod oidc_support;
 mod ops_and_startup;
 mod sessions;
+mod signin_codes;
+mod signin_enumeration;
+mod signin_flows;
+mod signin_routes;
+mod signin_sessions;
+mod signin_support;
 mod support;
 mod tokens;

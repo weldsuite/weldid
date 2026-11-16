@@ -14,7 +14,7 @@
   <p class="lead-note">{{ tb("logout.client", client=client_name) }}</p>
   {% endif %}
 </div>
-<form method="post" action="{{ prefix }}/logout" class="stack stack-tight">
+<form method="post" action="{{ prefix }}{% if page.post_path %}{{ page.post_path }}{% else %}/logout{% endif %}" class="stack stack-tight">
   {{ ui.hidden() }}
   {% for field in page.hidden %}
   <input type="hidden" name="{{ field.name }}" value="{{ field.value }}">

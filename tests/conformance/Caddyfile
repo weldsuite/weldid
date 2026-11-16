@@ -1,0 +1,13 @@
+# TLS in front of WeldID inside the compose network, as Traefik is in
+# production: a certificate from Caddy's own CA (the suite doesn't verify
+# the OP's certificate in dev mode), the Host header passed on unchanged and
+# X-Forwarded-For set (trusted_proxy_hops = 1).
+{
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+weldid.test {
+	tls internal
+	reverse_proxy weldid:8080
+}

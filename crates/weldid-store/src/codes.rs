@@ -99,6 +99,29 @@ impl Store {
         Ok(true)
     }
 
+    /// True when the flow has a usable code for `purpose`: not consumed, not
+    /// expired, attempts left.
+    pub async fn has_usable_code(
+        &self,
+        issuer: Issuer,
+        flow_id: &FlowId,
+        purpose: &str,
+        now: OffsetDateTime,
+    ) -> Result<bool> {
+        let found: Option<i32> = sqlx::query_scalar(
+            "select 1 from codes
+             where flow_id = $1 and purpose = $2 and issuer = $3 and consumed_at is null
+                 and expires_at > $4 and attempts < max_attempts",
+        )
+        .bind(flow_id.as_str())
+        .bind(purpose)
+        .bind(issuer.as_str())
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(found.is_some())
+    }
+
     /// Checks a candidate code (its `CodeHasher` hash) against the flow's usable code
     /// for `purpose`. The code row is locked for the check, the attempt is
     /// counted before the comparison, and a match consumes the code, so a

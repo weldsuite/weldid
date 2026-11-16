@@ -153,6 +153,18 @@ impl Store {
         Ok(session)
     }
 
+    /// A session by id in any state, revoked and expired included (the
+    /// admin API reports what became of a session).
+    pub async fn find_session(&self, issuer: Issuer, id: &SessionId) -> Result<Option<Session>> {
+        let session =
+            sqlx::query_as::<_, Session>("select * from sessions where id = $1 and issuer = $2")
+                .bind(id.as_str())
+                .bind(issuer.as_str())
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(session)
+    }
+
     /// Records activity and slides the idle expiry (never past the absolute
     /// one). False when the session isn't active.
     pub async fn touch_session<'e>(

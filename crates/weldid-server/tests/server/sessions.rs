@@ -399,10 +399,7 @@ async fn signed_in_runs_the_assessment() {
         both.get("/staff/t/signed-in").await.location(),
         Some("/staff/login")
     );
-    assert_eq!(
-        both.get("/account").await.status,
-        StatusCode::NOT_IMPLEMENTED
-    );
+    assert_eq!(both.get("/account").await.status, StatusCode::OK);
 }
 
 #[tokio::test]

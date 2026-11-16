@@ -310,6 +310,7 @@ pub fn samples() -> Vec<Sample> {
                     value: "lr_01JD7Q".to_owned(),
                 }],
                 cancel_href: None,
+                post_path: None,
             }),
             Common {
                 client_name: Some("WeldSuite"),

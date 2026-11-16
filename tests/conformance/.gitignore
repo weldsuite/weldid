@@ -1,0 +1,4 @@
+# Written by .github/workflows/conformance.yml for one run: rendered configs
+# with per-run secrets, and the suite's exported results.
+run/
+results/

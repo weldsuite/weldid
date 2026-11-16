@@ -72,6 +72,33 @@ impl Store {
         Ok(id)
     }
 
+    /// A user's most recent events of the given kinds at or after `since`,
+    /// newest first.
+    pub async fn list_audit_events_for_user_of_kinds(
+        &self,
+        issuer: Issuer,
+        user_id: &UserId,
+        kinds: &[&str],
+        since: OffsetDateTime,
+        limit: i64,
+    ) -> Result<Vec<AuditEvent>> {
+        let kinds: Vec<String> = kinds.iter().map(|kind| (*kind).to_owned()).collect();
+        let events = sqlx::query_as::<_, AuditEvent>(
+            "select * from audit_events
+             where issuer = $1 and user_id = $2 and kind = any($3) and at >= $4
+             order by at desc, id desc
+             limit $5",
+        )
+        .bind(issuer.as_str())
+        .bind(user_id.as_str())
+        .bind(&kinds)
+        .bind(since)
+        .bind(limit.max(0))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(events)
+    }
+
     /// A user's most recent events, newest first.
     pub async fn list_audit_events_for_user(
         &self,

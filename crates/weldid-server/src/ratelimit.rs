@@ -49,16 +49,20 @@ pub enum Rule {
     /// New anonymous browser sessions per client IP: 600 per hour (a page
     /// view without a cookie creates one).
     AnonymousSessionPerIp,
+    /// Authorization requests per client IP: 300 per 5 minutes (each one
+    /// stores an auth request).
+    AuthorizePerIp,
 }
 
 impl Rule {
-    pub const ALL: [Rule; 6] = [
+    pub const ALL: [Rule; 7] = [
         Rule::SignInPerAccount,
         Rule::SignInPerIp,
         Rule::CodeSendPerEmail,
         Rule::SignUpPerIp,
         Rule::TokenPerClient,
         Rule::AnonymousSessionPerIp,
+        Rule::AuthorizePerIp,
     ];
 
     /// Stable name, used in Valkey keys and as a metrics label.
@@ -70,6 +74,7 @@ impl Rule {
             Rule::SignUpPerIp => "sign_up_ip",
             Rule::TokenPerClient => "token_client",
             Rule::AnonymousSessionPerIp => "anonymous_session_ip",
+            Rule::AuthorizePerIp => "authorize_ip",
         }
     }
 
@@ -80,6 +85,7 @@ impl Rule {
             Rule::SignInPerIp => 50,
             Rule::CodeSendPerEmail => 5,
             Rule::TokenPerClient | Rule::AnonymousSessionPerIp => 600,
+            Rule::AuthorizePerIp => 300,
         }
     }
 
@@ -90,6 +96,7 @@ impl Rule {
                 Duration::hours(1)
             }
             Rule::TokenPerClient => Duration::minutes(1),
+            Rule::AuthorizePerIp => Duration::minutes(5),
         }
     }
 
@@ -105,7 +112,9 @@ impl Rule {
             | Rule::SignInPerIp
             | Rule::CodeSendPerEmail
             | Rule::SignUpPerIp => FailMode::Closed,
-            Rule::TokenPerClient | Rule::AnonymousSessionPerIp => FailMode::Open,
+            Rule::TokenPerClient | Rule::AnonymousSessionPerIp | Rule::AuthorizePerIp => {
+                FailMode::Open
+            }
         }
     }
 

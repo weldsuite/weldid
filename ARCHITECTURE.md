@@ -18,7 +18,7 @@ as the code that changes the contract.
 | `weldid-mail` | `Mailer` trait, SMTP and in-memory mailers, the auth email catalog and its rendering (en, nl) | core |
 | `weldid-ui` | Page templates, the stylesheet, small TS modules, i18n catalogs (en, nl), `render(page, ctx)` | core |
 | `weldid-server` | HTTP: OIDC endpoints, sign-in flows, account pages, admin API, middleware, signing keys, token minting, rate limiting, `AppState` | all of the above |
-| `weldid` (bin) | CLI: `serve`, `migrate`, `keys rotate`, `admin …`, `check-config` | server |
+| `weldid` (bin) | CLI (clap): `serve`, `migrate`, `check-config` (every problem, exit 1), `keys rotate [--issuer]`, `admin user create\|disable\|enable\|revoke-sessions`, `admin staff add --email --name [--roles a,b]` (no password: the person sets one at `/staff/forgot`); `--config` or `WELDID_CONFIG`; JSON logs on stderr (`--log-format text`), `RUST_LOG`; exit codes 0 done, 1 configuration, 2 arguments, 3 runtime failure, 4 no such user, 5 email taken | server |
 
 Rules for every crate: `#![forbid(unsafe_code)]` (workspace lint), no
 `unwrap`/`expect` outside tests, no SQL built with `format!` (bound parameters
@@ -69,6 +69,8 @@ absolute_days = 30
 access_token_minutes = 10
 refresh_idle_days = 30
 refresh_absolute_days = 90
+refresh_reuse_grace_seconds = 10            # a rotated refresh token presented again this soon by its
+                                            # client rotates again (two tabs); 0 = off, at most 60
 
 [issuers.platform]
 self_registration = true
@@ -83,6 +85,7 @@ password_min_length = 12
 [[clients]]
 issuer = "platform"
 id = "weldsuite-web"
+name = "WeldSuite"                          # optional; the sign-in pages say "continue to {name}"
 kind = "public"                             # public | confidential
 redirect_uris = ["https://app.example.com/auth/sso-callback"]
 post_logout_redirect_uris = ["https://app.example.com/"]
@@ -155,7 +158,9 @@ value instead (with a warning).
   stores its SHA-256 and a separate `csrf_token`. Cookie: `__Host-` name,
   `Path=/; Secure; HttpOnly; SameSite=Lax`; an anonymous session's cookie has
   no `Max-Age`, a signed-in one's lasts until the absolute expiry. Activity
-  slides the idle expiry, written at most once a minute.
+  slides the idle expiry, written at most once a minute; a refresh at the
+  token endpoint counts as activity of the session its family belongs to
+  (refresh tokens never outlive their session).
 - Binding a user (the first factor) replaces the session's factors with that
   one factor. When the session belonged to another user, it is revoked
   (`session.revoked` in the outbox) and replaced by a new session in the same
@@ -215,13 +220,13 @@ the request's stored `ui_locales` unless the person chose a language.
 | Method | Path | Notes |
 |---|---|---|
 | GET | `P/.well-known/openid-configuration` | Discovery |
-| GET | `P/.well-known/oauth-authorization-server` | RFC 8414, same document |
+| GET | `P/.well-known/oauth-authorization-server` | RFC 8414, same document; the staff issuer's is also at `/.well-known/oauth-authorization-server/staff` (RFC 8414 section 3) |
 | GET | `P/oauth/jwks` | Keys whose `created_at <= now < expires_at` |
-| GET | `P/oauth/authorize` | `response_type=code` only; PKCE S256 required for every public client and for confidential clients unless `require_pkce = false` (only the conformance suite's clients set that); exact `redirect_uri`; unknown client or bad redirect → error page, never a redirect; other errors → redirect with `error`. Stores an `auth_requests` row bound to the session, then: satisfied → code; `prompt=none` and not satisfied → `login_required`; else → `P/login?ar=` (`prompt=create` → `P/signup?ar=`) |
-| POST | `P/oauth/token` | `authorization_code` (code bound to client, redirect URI, PKCE verifier; 60 s; reuse revokes what it issued), `refresh_token` (rotation; reuse of a rotated token revokes the family; user, client and session re-checked and the assessment re-run), `client_credentials` |
-| GET, POST | `P/oauth/userinfo` | Bearer access token |
-| POST | `P/oauth/revoke` | RFC 7009 |
-| GET, POST | `P/oauth/logout` | RP-initiated logout. `post_logout_redirect_uri` exact match for the client from `id_token_hint` or `client_id`. Without a valid `id_token_hint` for the current session, a confirmation page (POST) |
+| GET, POST | `P/oauth/authorize` | Rate-limited per IP (300 per 5 minutes). Client known for this issuer with the code flow, and `redirect_uri` exact (loopback port aside) → else the error page, never a redirect. Then errors go back as a 303 with `error`, `error_description`, `state`, `iss`: `response_type=code` and `response_mode=query` only; `request`, `request_uri`, `registration` → `request_not_supported`, `request_uri_not_supported`, `registration_not_supported`; a parameter sent twice → `invalid_request`; PKCE S256 required of every public client and of confidential clients unless `require_pkce = false` (only the conformance suite's clients set that); scopes = asked ∩ the client's (unknown ones dropped, none left → `invalid_scope`; without `openid` plain OAuth, no ID token); `prompt` `none`, `login` (`select_account` read as `login`), `create`, `consent`; `max_age`, `login_hint`, `ui_locales`, `acr_values` (`mfa`), `id_token_hint` (must be ours; its `sub` must be the session's user). A client that isn't `first_party` gets the "this app isn't available yet" page (`consent_required` with `prompt=none`) until the consent screen lands (phase 4). Stores an `auth_requests` row bound to the session (`prompt=none` never creates a session), then judges it with `requirement_for`: satisfied → code; `prompt=none` and not satisfied → `login_required` (`interaction_required` when only verification or a second factor is missing); else → the next step (`P/login?ar=`, `P/verify?ar=`, `P/mfa?ar=`; `prompt=create` → `P/signup?ar=`) |
+| POST | `P/oauth/token` | `authorization_code` (consumed atomically; bound to client, redirect URI, PKCE verifier; 60 s; reuse revokes every refresh token the code started and is audited `code_reused`; user, session and assessment re-checked; a verifier for a code issued without a challenge is refused), `refresh_token` (bound to its client; scope may narrow, never widen, and the new refresh token keeps the full grant; rotation; reuse of a rotated token revokes the family, except within `tokens.refresh_reuse_grace_seconds` of its first rotation, when the same client gets another rotation, audited `refresh.reuse_within_grace`; user active, session active and the assessment re-run, else the family is revoked; a refresh counts as activity of the session; the new ID token keeps `auth_time`, `amr`, `acr`, no `nonce`), `client_credentials` (confidential clients; scopes asked ∩ the client's, all of them when none asked; no refresh or ID token). Anything else → `unsupported_grant_type`. `Cache-Control: no-store`, `Pragma: no-cache` |
+| GET, POST | `P/oauth/userinfo` | Bearer access token (header, or `access_token` in a POST form); this issuer's, a user's (not `client_credentials`), scope `openid`, user still active. Claims per scope from the user as stored now |
+| POST | `P/oauth/revoke` | RFC 7009, client authentication as at the token endpoint. A refresh token of the client → it and its family revoked. Unknown, foreign or access tokens → `200` as well (no oracle); access tokens can't be revoked and expire within `access_token_minutes` |
+| GET, POST | `P/oauth/logout` | RP-initiated logout 1.0. `id_token_hint` verified with our keys even when expired (signature, `iss`, issued to a client of this issuer); client from the hint or `client_id` (they must agree); `post_logout_redirect_uri` exact match for that client, else the error page; `state` passed through. Hint's `sid` = this session, or no session → signed out at once (session and its refresh tokens revoked, cookie cleared, `sign_out` audited, `session.revoked` in the outbox) and a 303 to `post_logout_redirect_uri` (or `P/login`). Otherwise the sign-out confirmation (`LogoutConfirm` posting back here with `confirm`, the CSRF token and the request, validated again) |
 
 Access token: JWT, `typ: at+jwt`, ES256, claims `iss sub aud exp iat jti
 client_id sid auth_time amr acr scope`; no workspace claim. `aud` is the
@@ -230,7 +235,11 @@ one value, an array otherwise); `sub` is the client id for
 `client_credentials`. ID token (`typ: JWT`, RS256 unless the client chose
 ES256, as long-lived as an access token): `iss sub aud exp iat auth_time nonce
 sid amr acr azp at_hash` plus `email email_verified` (scope `email`) and `name
-given_name family_name picture locale` (scope `profile`). Refresh token:
+given_name family_name picture locale` (scope `profile`). Staff issuer only,
+scope `roles` (Grafana, the admin console): a `roles` claim (array) in the
+ID token, the access token and userinfo, read from the user's
+`metadata.roles` at issuance; values that aren't `^[a-z0-9][a-z0-9_.:-]{0,63}$`
+are dropped (an empty array when none are left). Refresh token:
 opaque `wrt_…`; authorization code: opaque, 60 seconds. The authorization
 response is a `303` to the exact registered `redirect_uri` with `code`,
 `state` and `iss` (RFC 9207) appended to its query.
@@ -238,7 +247,21 @@ response is a `303` to the exact registered `redirect_uri` with `code`,
 Discovery and JWKS are public: `Access-Control-Allow-Origin: *` and
 `Cache-Control: public, max-age=300`. Discovery lists `client_secret_basic`,
 `private_key_jwt` and `none` as client authentication (`client_secret_post`
-is refused), assertion algorithms ES256, RS256 and EdDSA.
+is refused), assertion algorithms ES256, RS256 and EdDSA, `prompt` values
+`none login create consent`, the `roles` scope and claim on the staff issuer,
+and `false` for request objects, the claims parameter and front- and
+back-channel logout.
+
+CORS (never on HTML routes): the token, revocation and userinfo endpoints
+answer browser apps (the platform SPA redeems codes and refreshes with
+oidc-client-ts). An `Origin` is allowed when it equals the origin of a
+redirect URI of one of the issuer's **public** clients (https, or http on a
+loopback host; custom schemes have none); the origin is echoed, never `*`,
+never with credentials, and every response carries `Vary: Origin`.
+Preflights (`OPTIONS` with `Access-Control-Request-Method`) get `204` with
+the allowed methods (`GET, POST`) and headers (`Authorization,
+Content-Type`) for an allowed origin, and no CORS headers otherwise.
+Discovery and JWKS answer preflights for any origin.
 
 Client authentication (token and revocation endpoints), after the client's
 rate limit: `client_secret_basic` (RFC 6749 2.3.1 form-decoding; an unknown
@@ -253,16 +276,38 @@ only (RFC 8252 7.3).
 
 ### Sign-in UI (per issuer, prefix `P`)
 
-| Path | Page |
-|---|---|
-| `P/login` | Email first (`login_hint` prefilled), then methods: password, email code |
-| `P/login/password`, `P/login/code/send`, `P/login/code` | POST steps |
-| `P/signup` | Name, email, password → verify by code (only if `self_registration`) |
-| `P/verify` | Email verification code |
-| `P/forgot`, `P/reset` | Password reset by code; on success every other session and refresh token of the user is revoked |
-| `P/logout` | Sign-out confirmation |
-| `P/account` | Profile, email change, password, sessions (sign out others), security events |
-| `P/assets/*` | Hashed static files (CSS, JS), long cache |
+| Method | Path | Fields | Page / effect |
+|---|---|---|---|
+| GET | `P/login` | `?ar=` | Email step (the auth request's `login_hint` prefilled). Never finishes a sign-in |
+| POST | `P/login` | `email`, `ar` | Starts a `sign_in` flow (the address is not looked up) → methods page |
+| POST | `P/login/password` | `flow`, `password` | Rate-limited per account and IP; Argon2id verify (a dummy one without an active account with a password); "email or password is incorrect"; success binds the session (`pwd`), rehashes if needed, emails "new sign-in" for an IP + user agent not in the last 20 sign-ins, then `finish` |
+| POST | `P/login/code/send` | `flow` | 5 per address per hour; a code to an active account, a decoy code otherwise; the same code page either way |
+| POST | `P/login/code` | `flow`, `code` | Rate-limited like passwords; success verifies the address, binds the session (`email`), `finish` |
+| GET, POST | `P/signup` | `given_name`, `family_name`, `email`, `password`, `ar` | Only with `self_registration` (page and handler). New address: unverified user + `sign_up` flow + code. Existing address: "someone tried to sign up" email to it and a flow with a decoy code. The same verify page either way; 10 per IP per hour |
+| GET | `P/verify` | `?ar=` | For a signed-in unverified account (where `finish` sends it): a `verify_email` flow, code to its address (a reload reuses it) |
+| POST | `P/verify`, `P/verify/resend` | `flow`, `code` | The code marks the address verified, then binds the session (`email`; a signed-in session adds the factor) and `finish` |
+| GET, POST | `P/forgot` | `email`, `ar` | `reset_password` flow; code to an active account, a decoy otherwise; the reset page either way |
+| GET | `P/reset` | `?flow=` | The reset page of a flow of this session |
+| POST | `P/reset`, `P/reset/resend` | `flow`, `code`, `password` | The password is checked first (a refused one costs no attempt), then the code. Success: new password, every session and refresh token of the user revoked, `password_reset` audit, "password changed" email, a fresh session bound (`email`), `finish` |
+| GET, POST | `P/mfa` | | Second factors arrive in phase 2: "two-step verification needed, not available yet" (403). Staff (MFA required) can't sign in until then |
+| GET | `P/logout` | | Sign-out confirmation (GET signs nobody out) |
+| POST | `P/logout` | | Revokes the session and its refresh tokens, clears the cookie, `session.revoked`, → `P/login` |
+| GET | `P/account` | | Profile (signed in, assessed on every request) |
+| POST | `P/account/profile` | `given_name`, `family_name` | `user.updated`, `profile_updated` |
+| POST | `P/account/email` | `new_email` | Recent factor. `change_email` flow, code to the **new** address |
+| POST | `P/account/email/verify`, `P/account/email/resend` | `flow`, `code` | The code changes the address (verified); taken meanwhile → generic error; "email changed" to the old address; `user.email_changed` |
+| GET, POST | `P/account/password` | `current_password`, `new_password` | The current password, or a recent factor; policy; every other session revoked; "password changed" email |
+| GET | `P/account/sessions` | | The user's active sessions with a device label |
+| POST | `P/account/sessions/revoke`, `P/account/sessions/revoke-others` | `session_id` | Recent factor; only the user's own sessions; `session.revoked` |
+| GET | `P/account/security` | | The user's audit events of the last 90 days, user-facing kinds only |
+| GET | `P/assets/*` | | Hashed static files (CSS, JS), long cache |
+
+Every form also posts `csrf`. "Recent factor": a factor proven in the last 10
+minutes (`Requirement::sensitive_action`); a stale session is sent through
+`P/login` and lands back on `P/account`. Emails go out in the background, so
+no response waits for the mail relay only when an account exists. Sign-in,
+sign-up, reset and code steps answer known and unknown addresses with the same
+status and page; checking a decoy code answers exactly like a wrong one.
 
 Every response of the public listener: CSP `default-src 'none'; script-src
 'nonce-…'; style-src 'self'; img-src 'self' data:; font-src 'self';
@@ -285,19 +330,31 @@ underlying error.
 
 ### Admin API (platform issuer only)
 
-Bearer access token from `client_credentials`, `aud` must contain
-`weldid-admin`, scope per route.
+Bearer access token from `client_credentials` (a user's token is refused)
+of the platform issuer, `aud` must contain `weldid-admin`, the client must
+still be registered and allowed the route's scope; rate-limited per client
+(the token endpoint's rule, 600 per minute). Unknown paths under the prefix
+need a token too, then answer 404.
 
 | Method | Path | Scope |
 |---|---|---|
 | GET | `/admin/v1/users/{id}` | `weldid:users.read` |
-| GET | `/admin/v1/users?email=` | `weldid:users.read` |
-| POST | `/admin/v1/users` | `weldid:users.write` |
-| PATCH | `/admin/v1/users/{id}` | `weldid:users.write` (name fields, locale, picture, metadata) |
-| DELETE | `/admin/v1/users/{id}` | `weldid:users.write` (anonymise, revoke sessions and tokens) |
-| GET | `/admin/v1/users/{id}/sessions` | `weldid:sessions` |
-| DELETE | `/admin/v1/sessions/{id}` | `weldid:sessions` |
-| GET | `/admin/v1/events?after={id}&limit={n}` | `weldid:events.read` (outbox, ascending id) |
+| GET | `/admin/v1/users?email=` | `weldid:users.read` (normalised as at sign-in; a list of zero or one) |
+| POST | `/admin/v1/users` | `weldid:users.write` (`email`, `name`, `givenName`, `familyName`, `locale`, `picture`, `metadata`; unverified, no password; 201, 409 when taken) |
+| PATCH | `/admin/v1/users/{id}` | `weldid:users.write` (`name`, `givenName`, `familyName`, `locale`, `picture`, `metadata` only; unknown fields are a 400; `null` clears; `metadata` is replaced as a whole object; without `name`, `name` follows the given and family names) |
+| DELETE | `/admin/v1/users/{id}` | `weldid:users.write` (anonymise, revoke sessions and tokens; 204) |
+| GET | `/admin/v1/users/{id}/sessions` | `weldid:sessions` (active sessions) |
+| GET | `/admin/v1/sessions/{id}` | `weldid:sessions` (any state: `active` false once revoked or expired) |
+| DELETE | `/admin/v1/sessions/{id}` | `weldid:sessions` (204, also when already revoked) |
+| GET | `/admin/v1/events?after={id}&limit={n}` | `weldid:events.read` (outbox, ascending id; `after` default 0, `limit` 1–500, default 100) |
+
+Bodies are JSON in camelCase. A user: `{id, email, emailVerified, name,
+givenName, familyName, picture, locale, status, metadata, createdAt,
+updatedAt, deletedAt}`; a session: `{id, userId, active, factors, authTime,
+createdAt, lastSeenAt, idleExpiresAt, absoluteExpiresAt, revokedAt, ip,
+userAgent}`; an event: `{id, at, kind, userId, data}` (`id` a number;
+`pagination.cursor` the page's last id as a string, `null` for an empty
+page). Every write appends its audit and outbox events in its transaction.
 
 Responses follow WeldSuite's shape: `{ "data": … }`, list `{ "data": [...],
 "pagination": { "hasMore", "cursor" } }`, error `{ "error": { "code",
@@ -335,9 +392,11 @@ attempts per account (10 per 15 min) and per IP (50 per 15 min), code sends
 per email (5 per hour), code checks per flow (the code's own 5 attempts),
 sign-ups per IP (10 per hour), token endpoint per client (600 per minute,
 counted before the client authenticates), new anonymous sessions per IP (600
-per hour). Fixed windows; keys are hashed (SHA-256) before they are kept.
+per hour), authorization requests per IP (300 per 5 minutes). Fixed windows;
+keys are hashed (SHA-256) before they are kept.
 When Valkey can't answer within 500 ms, credential rules (sign-in, code sends,
-sign-ups) refuse and the others (token endpoint, anonymous sessions) allow.
+sign-ups) refuse and the others (token endpoint, anonymous sessions,
+authorization requests) allow.
 Lockouts are temporary; there is no permanent lock.
 
 ## Server internals (`weldid-server`)
@@ -360,15 +419,19 @@ src/
   ratelimit.rs    Limiter trait, Rule (limit, window, fail mode), MemoryLimiter, ValkeyLimiter
   keys.rs         KeyManager: ensure_keys, rotate, sign, jwks, verify_jwt, ready
   tokens.rs       mint_access_token, mint_id_token, opaque tokens (refresh, authorization code),
-                  verify_access_token (userinfo, admin API)
+                  verify_access_token (userinfo, admin API), verify_id_token_hint (authorize, logout),
+                  staff_roles (the `roles` claim)
   clients.rs      ClientRegistry (from config), Client (redirect URI matching), ClientCredentials,
                   authenticate_client
-  oidc/           discovery, jwks, complete (issue_authorization_code); authorize, token, userinfo, revoke,
-                  logout (to build)
-  signin/         complete (finish, next_step, requirement_for); login, signup, verify, mfa, reset, logout
-                  (to build)
-  account/        overview, email, password, sessions, security (to build, behind SignedIn)
-  admin/          bearer auth + scopes, users, sessions, events (to build)
+  oidc/           discovery, jwks, complete (issue_authorization_code), authorize, token, userinfo, revoke,
+                  logout, cors (allowed origins, preflights), params (query or form, duplicates refused)
+  signin/         complete (finish, next_step, requirement_for); mod (flow steps, codes and decoy codes,
+                  rate limits, background emails, sign_in = consume flow + bind_user + finish); login,
+                  signup, verify, mfa, reset, logout
+  account/        profile, email, password, sessions, security (behind SignedIn; require_recent for
+                  sensitive actions), device (user agent → "Firefox on Windows")
+  admin/          AdminAuth (bearer, audience, client token, scope per route), users, sessions, events;
+                  cli (what the `weldid admin …` and `check-config` commands do)
   ops.rs, audit.rs (Audit builder), jobs.rs (key check, purge, retention), startup.rs (passkey RP ID guard)
   testing.rs      (feature `testing`) TestApp, TestClient, TestResponse, pkce_pair
 tests/            End-to-end through the Router (tower::ServiceExt) with TestDb, MemoryMailer and FixedClock:

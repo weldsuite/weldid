@@ -116,6 +116,7 @@ ARCHITECTURE § OIDC. Includes userinfo, revoke, discovery and JWKS.
 |---|---|---|
 | S | Code injection: a stolen or leaked code is redeemed by another client or with another redirect URI | Code bound to client, redirect URI, PKCE verifier (S256, required for every client) and session; 60 seconds; reuse revokes what it issued (rule 8) |
 | S | A refresh token stolen from one client is used by another | Refresh tokens bound to their client and session, rotated, reuse revokes the family (rule 8) |
+| I | A foreign website reads token, userinfo or revocation responses from a victim's browser | CORS only for the exact origins of the issuer's public clients' redirect URIs, never `*`, never with credentials, never on HTML routes; the token endpoint needs a code with its PKCE verifier or a refresh token anyway |
 | S | A client authenticates with a replayed `private_key_jwt` assertion, or one signed with a removed key | `jti` replay cache, `exp` and audience checked, keys only from the current config (rule 8) |
 | T | A token is truncated or edited and still accepted | Opaque tokens looked up by the SHA-256 of the whole value; JWTs verified with ES256 against keys inside their validity window; no encrypted-but-unsigned tokens (rule 8) |
 | T | `redirect_uri` is changed to an attacker's URL | Exact match on registered values; an unknown client or bad redirect gets an error page, never a redirect (rule 9) |
@@ -227,6 +228,13 @@ ARCHITECTURE § Signing keys, § Configuration.
 - **The master key plus a database dump is everything.** Whoever has both can
   sign tokens and read sealed secrets. They still cannot read passwords
   (Argon2id) or redeem codes and tokens (stored as hashes).
+- **The refresh reuse grace window.** A refresh token presented again by
+  its client within `tokens.refresh_reuse_grace_seconds` (10 seconds by
+  default) of its first rotation rotates again instead of revoking the
+  family, so two tabs refreshing at once don't sign the person out. A thief
+  who replays a stolen token inside that window gets tokens too, and the
+  theft goes unnoticed. The window is audited (`refresh.reuse_within_grace`),
+  capped at 60 seconds, and `0` turns it off.
 - **Access tokens can't be revoked.** They are self-contained JWTs. A deleted
   user, revoked session or rotated refresh family keeps a valid access token
   for at most 10 minutes. Resource servers that need faster revocation must

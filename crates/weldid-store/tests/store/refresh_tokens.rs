@@ -243,6 +243,7 @@ async fn concurrent_rotations_of_one_token_rotate_it_once() {
             RotateResult::Rotated(_) => rotated += 1,
             RotateResult::ReuseDetected { .. } => {}
             RotateResult::NotFound => panic!("the token exists"),
+            RotateResult::RotatedWithinGrace(_) => panic!("no grace window here"),
         }
     }
     assert_eq!(rotated, 1);
@@ -298,4 +299,200 @@ async fn bulk_revocations() {
         !format!("{another:?}").contains("token_hash"),
         "Debug leaves the hash out"
     );
+}
+
+#[tokio::test]
+async fn a_token_rotated_within_the_grace_window_rotates_again() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let old = refresh_token(s, P, &ada, None).await;
+    let grace = Duration::seconds(10);
+    let RotateResult::Rotated(first) = s
+        .rotate_refresh_token_with_grace(
+            s.pool(),
+            P,
+            &old.token_hash,
+            CLIENT,
+            &rotation(t0() + minutes(60)),
+            grace,
+            t0(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("rotation");
+    };
+
+    // The second tab, nine seconds later: another successor, same family.
+    let at = t0() + Duration::seconds(9);
+    let next = rotation(at + minutes(60));
+    let RotateResult::RotatedWithinGrace(second) = s
+        .rotate_refresh_token_with_grace(s.pool(), P, &old.token_hash, CLIENT, &next, grace, at)
+        .await
+        .unwrap()
+    else {
+        panic!("rotation within the grace window");
+    };
+    assert_eq!(second.id, next.id);
+    assert_eq!(second.family_id, old.family_id);
+    assert_eq!(second.expires_at, old.expires_at);
+    assert_eq!(second.scope, old.scope);
+    for live in [&first, &second] {
+        assert!(!is_revoked(s, &live.id).await);
+        assert!(
+            s.find_active_refresh_token(P, &live.token_hash, at)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    // The window counts from the first rotation: presenting it again does
+    // not extend it.
+    let rotated_at: time::OffsetDateTime =
+        sqlx::query_scalar("select rotated_at from refresh_tokens where id = $1")
+            .bind(old.id.as_str())
+            .fetch_one(s.pool())
+            .await
+            .unwrap();
+    assert_eq!(rotated_at, t0());
+
+    // Ten seconds after the first rotation it is reuse: the family goes.
+    let late = s
+        .rotate_refresh_token_with_grace(
+            s.pool(),
+            P,
+            &old.token_hash,
+            CLIENT,
+            &rotation(t0() + minutes(60)),
+            grace,
+            t0() + grace,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(late, RotateResult::ReuseDetected { .. }),
+        "{late:?}"
+    );
+    assert!(is_revoked(s, &first.id).await);
+    assert!(is_revoked(s, &second.id).await);
+}
+
+#[tokio::test]
+async fn the_grace_window_never_revives_a_revoked_family() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let old = refresh_token(s, P, &ada, None).await;
+    let grace = Duration::seconds(10);
+    let RotateResult::Rotated(new) = s
+        .rotate_refresh_token_with_grace(
+            s.pool(),
+            P,
+            &old.token_hash,
+            CLIENT,
+            &rotation(t0() + minutes(60)),
+            grace,
+            t0(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("rotation");
+    };
+    // The successor is revoked (RFC 7009), not the rotated token itself.
+    s.revoke_refresh_token(s.pool(), P, &new.token_hash, CLIENT, t0())
+        .await
+        .unwrap();
+    let replay = s
+        .rotate_refresh_token_with_grace(
+            s.pool(),
+            P,
+            &old.token_hash,
+            CLIENT,
+            &rotation(t0() + minutes(60)),
+            grace,
+            t0() + Duration::seconds(1),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(replay, RotateResult::ReuseDetected { .. }),
+        "{replay:?}"
+    );
+
+    // Another client, inside the window: not found, nothing changes.
+    let other = refresh_token(s, P, &ada, None).await;
+    let RotateResult::Rotated(_) = s
+        .rotate_refresh_token_with_grace(
+            s.pool(),
+            P,
+            &other.token_hash,
+            CLIENT,
+            &rotation(t0() + minutes(60)),
+            grace,
+            t0(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("rotation");
+    };
+    let foreign = s
+        .rotate_refresh_token_with_grace(
+            s.pool(),
+            P,
+            &other.token_hash,
+            "other-client",
+            &rotation(t0() + minutes(60)),
+            grace,
+            t0() + Duration::seconds(1),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(foreign, RotateResult::NotFound), "{foreign:?}");
+
+    // A zero window is no window.
+    let zero = s
+        .rotate_refresh_token_with_grace(
+            s.pool(),
+            P,
+            &other.token_hash,
+            CLIENT,
+            &rotation(t0() + minutes(60)),
+            Duration::ZERO,
+            t0(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(zero, RotateResult::ReuseDetected { .. }),
+        "{zero:?}"
+    );
+}
+
+#[tokio::test]
+async fn find_refresh_token_sees_every_state() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let token = refresh_token(s, P, &ada, None).await;
+    s.revoke_refresh_token(s.pool(), P, &token.token_hash, CLIENT, t0())
+        .await
+        .unwrap();
+    let found = s
+        .find_refresh_token(P, &token.token_hash)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.id, token.id);
+    assert!(found.revoked_at.is_some());
+    assert!(
+        s.find_refresh_token(Issuer::Staff, &token.token_hash)
+            .await
+            .unwrap()
+            .is_none(),
+        "another issuer's token is invisible"
+    );
+    assert!(s.find_refresh_token(P, &hash()).await.unwrap().is_none());
 }

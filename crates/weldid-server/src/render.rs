@@ -166,10 +166,15 @@ impl<'a> PageCtx<'a> {
 
 /// Renders `page` for the request: the nonce on the script, the session's
 /// CSRF token in every form, the language, the issuer's asset paths, and
-/// the auth request's redirect target in `form-action`. A template failure
-/// becomes the generic error page.
+/// the auth request's redirect target in `form-action`. Without an explicit
+/// client name, a page of an auth request names the request's client by its
+/// configured `name` (none when it has no name). A template failure becomes
+/// the generic error page.
 pub fn render_page(state: &AppState, ctx: PageCtx<'_>, page: Page) -> Response {
     let issuer = ctx.request.issuer;
+    let auth_request_client = ctx
+        .auth_request
+        .and_then(|ar| state.clients.get(issuer, &ar.client_id));
     let common = Common {
         issuer_prefix: issuer.path_prefix(),
         csrf: ctx.session.map_or("", BrowserSession::csrf_token),
@@ -177,7 +182,11 @@ pub fn render_page(state: &AppState, ctx: PageCtx<'_>, page: Page) -> Response {
         can_sign_up: state.policy(issuer).self_registration,
         current_path_and_query: &ctx.request.path_and_query,
         auth_request: ctx.auth_request.map(|ar| ar.id.as_str()),
-        client_name: ctx.client_name,
+        client_name: ctx.client_name.or_else(|| {
+            auth_request_client
+                .as_ref()
+                .and_then(|client| client.config.name.as_deref())
+        }),
         user_email: ctx.user_email,
     };
     match state.ui.render(page, ctx.request.locale.locale, &common) {

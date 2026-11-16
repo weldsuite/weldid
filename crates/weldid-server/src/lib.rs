@@ -76,11 +76,11 @@ pub fn for_issuer(issuer: Issuer, routes: Router<AppState>) -> Router<AppState> 
 }
 
 /// The routes of one issuer plus `extra`, without its prefix.
-fn issuer_routes(issuer: Issuer, extra: Router<AppState>) -> Router<AppState> {
+fn issuer_routes(state: &AppState, issuer: Issuer, extra: Router<AppState>) -> Router<AppState> {
     for_issuer(
         issuer,
         Router::new()
-            .merge(oidc::routes())
+            .merge(oidc::routes(state))
             .merge(signin::routes())
             .merge(account::routes())
             .route("/assets/{name}", get(render::asset))
@@ -103,11 +103,12 @@ pub fn routes_with(
     staff_extra: Router<AppState>,
 ) -> Router<AppState> {
     let mut router = Router::new()
-        .merge(issuer_routes(Issuer::Platform, platform_extra))
+        .merge(issuer_routes(state, Issuer::Platform, platform_extra))
         .nest(
             Issuer::Staff.path_prefix(),
-            issuer_routes(Issuer::Staff, staff_extra),
+            issuer_routes(state, Issuer::Staff, staff_extra),
         )
+        .merge(oidc::root_routes())
         .merge(admin::routes());
     if state.dev_preview {
         router = router

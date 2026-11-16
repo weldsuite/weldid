@@ -154,6 +154,35 @@ impl Store {
         Ok(flow)
     }
 
+    /// The newest active flow of `kind` of `session_id` (and of `user_id`,
+    /// when given): a page that starts a flow on GET reuses it instead of
+    /// starting (and emailing) another one on every reload.
+    pub async fn find_latest_active_flow(
+        &self,
+        issuer: Issuer,
+        session_id: &SessionId,
+        kind: FlowKind,
+        user_id: Option<&UserId>,
+        now: OffsetDateTime,
+    ) -> Result<Option<Flow>> {
+        let flow = sqlx::query_as::<_, Flow>(
+            "select * from flows
+             where issuer = $1 and session_id = $2 and kind = $3
+                 and ($4::text is null or user_id = $4)
+                 and consumed_at is null and expires_at > $5
+             order by created_at desc, id desc
+             limit 1",
+        )
+        .bind(issuer.as_str())
+        .bind(session_id.as_str())
+        .bind(kind.as_str())
+        .bind(user_id.map(UserId::as_str))
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(flow)
+    }
+
     /// Replaces the step state of an active flow of `session_id`.
     pub async fn update_flow_data<'e>(
         &self,

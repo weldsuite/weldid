@@ -163,6 +163,10 @@ pub struct LogoutConfirm {
     /// "Stay signed in": a local path or an http(s) URL. Defaults to the
     /// account page.
     pub cancel_href: Option<String>,
+    /// Where the form posts, under the issuer prefix: `/logout` when unset;
+    /// `/oauth/logout` for a sign-out a client asked for (RP-initiated
+    /// logout). A local path only.
+    pub post_path: Option<String>,
 }
 
 /// A link button on the error page.
@@ -431,6 +435,13 @@ impl Page {
                     .is_some_and(|href| !links::is_safe_href(href))
                 {
                     page.cancel_href = None;
+                }
+                if page
+                    .post_path
+                    .as_deref()
+                    .is_some_and(|path| !links::is_local_path(path))
+                {
+                    page.post_path = None;
                 }
             }
             Page::CheckEmail(page) => {

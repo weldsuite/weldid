@@ -1,0 +1,58 @@
+# WeldID next to the OpenID Foundation conformance suite. Used as a second
+# file after the suite's own docker-compose-localtest.yml (see
+# docs/conformance.md):
+#
+#   docker compose -f conformance-suite/docker-compose-localtest.yml \
+#     -f tests/conformance/compose.yml ...
+#
+# Relative paths in a second compose file resolve against the first file's
+# directory, so this file uses ${WELDID_CONFORMANCE_DIR}: the absolute path
+# of tests/conformance, set by the workflow. ${WELDID_CONFORMANCE_DIR}/run
+# holds the per-run files (weldid.env with the secrets, weldid.json for the
+# suite).
+
+services:
+  weldid-db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: weldid
+      POSTGRES_PASSWORD: weldid
+      POSTGRES_DB: weldid
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U weldid -d weldid"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+
+  weldid:
+    image: weldid:conformance
+    command: ["serve", "--config", "/etc/weldid/weldid.toml", "--log-format", "text"]
+    env_file:
+      - ${WELDID_CONFORMANCE_DIR}/run/weldid.env
+    volumes:
+      - ${WELDID_CONFORMANCE_DIR}/weldid.toml:/etc/weldid/weldid.toml:ro
+    depends_on:
+      weldid-db:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+
+  weldid-tls:
+    image: caddy:2.10
+    volumes:
+      - ${WELDID_CONFORMANCE_DIR}/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - weldid
+    networks:
+      default:
+        aliases:
+          - weldid.test
+
+  # The suite's test runner: WeldID's suite config, expected results and the
+  # export directory under /weldid.
+  test:
+    volumes:
+      - ${WELDID_CONFORMANCE_DIR}:/weldid

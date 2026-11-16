@@ -1,0 +1,1147 @@
+{
+  "alias": "weldid",
+  "description": "WeldID CI",
+  "server": {
+    "discoveryUrl": "https://weldid.test/.well-known/openid-configuration"
+  },
+  "client": {
+    "client_id": "conformance1",
+    "client_secret": "{CLIENT1_SECRET}"
+  },
+  "client2": {
+    "client_id": "conformance2",
+    "client_secret": "{CLIENT2_SECRET}"
+  },
+  "browser": [
+    {
+      "match": "https://weldid.test/oauth/authorize*",
+      "tasks": [
+        {
+          "task": "Sign in: email",
+          "optional": true,
+          "match": "https://weldid.test/login*",
+          "commands": [
+            [
+              "text",
+              "name",
+              "email",
+              "{TEST_USER_EMAIL}",
+              "optional"
+            ],
+            [
+              "text",
+              "name",
+              "password",
+              "{TEST_USER_PASSWORD}",
+              "optional"
+            ],
+            [
+              "click",
+              "xpath",
+              "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+            ]
+          ]
+        },
+        {
+          "task": "Sign in: password",
+          "optional": true,
+          "match": "https://weldid.test/login*",
+          "commands": [
+            [
+              "text",
+              "name",
+              "email",
+              "{TEST_USER_EMAIL}",
+              "optional"
+            ],
+            [
+              "text",
+              "name",
+              "password",
+              "{TEST_USER_PASSWORD}",
+              "optional"
+            ],
+            [
+              "click",
+              "xpath",
+              "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+            ]
+          ]
+        },
+        {
+          "task": "Verify Complete",
+          "match": "*/test/*/callback*",
+          "commands": [
+            [
+              "wait",
+              "id",
+              "submission_complete",
+              10
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "match": "https://weldid.test/oauth/logout*",
+      "tasks": [
+        {
+          "task": "Confirm sign-out",
+          "optional": true,
+          "match": "https://weldid.test/oauth/logout*",
+          "commands": [
+            [
+              "click",
+              "xpath",
+              "//form[@action='/oauth/logout']//button[@type='submit']"
+            ]
+          ]
+        },
+        {
+          "task": "Verify Complete",
+          "match": "*/test/*/post*"
+        }
+      ]
+    }
+  ],
+  "override": {
+    "oidcc-prompt-login": {
+      "browser": [
+        {
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Sign in: email",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "Welcome",
+                  "update-image-placeholder-optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Sign in: password",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Verify Complete",
+              "match": "*/test/*/callback*",
+              "commands": [
+                [
+                  "wait",
+                  "id",
+                  "submission_complete",
+                  10
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-max-age-1": {
+      "browser": [
+        {
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Sign in: email",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "Welcome",
+                  "update-image-placeholder-optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Sign in: password",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Verify Complete",
+              "match": "*/test/*/callback*",
+              "commands": [
+                [
+                  "wait",
+                  "id",
+                  "submission_complete",
+                  10
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-ensure-registered-redirect-uri": {
+      "browser": [
+        {
+          "comment": "expect an error page, never a redirect",
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Expect the error page",
+              "match": "https://weldid.test/oauth/authorize*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "return address",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-ensure-redirect-uri-in-authorization-request": {
+      "browser": [
+        {
+          "comment": "expect an error page, never a redirect",
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Expect the error page",
+              "match": "https://weldid.test/oauth/authorize*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "return address",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-redirect-uri-query-added": {
+      "browser": [
+        {
+          "comment": "expect an error page, never a redirect",
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Expect the error page",
+              "match": "https://weldid.test/oauth/authorize*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "return address",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-redirect-uri-query-mismatch": {
+      "browser": [
+        {
+          "comment": "expect an error page, never a redirect",
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Expect the error page",
+              "match": "https://weldid.test/oauth/authorize*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "return address",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-rp-initiated-logout-bad-post-logout-redirect-uri": {
+      "browser": [
+        {
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Sign in: email",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Sign in: password",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Verify Complete",
+              "match": "*/test/*/callback*",
+              "commands": [
+                [
+                  "wait",
+                  "id",
+                  "submission_complete",
+                  10
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "comment": "expect an error page, never a redirect",
+          "match": "https://weldid.test/oauth/logout*",
+          "tasks": [
+            {
+              "task": "Expect the error page",
+              "match": "https://weldid.test/oauth/logout*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "return address",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-rp-initiated-logout-query-added-to-post-logout-redirect-uri": {
+      "browser": [
+        {
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Sign in: email",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Sign in: password",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Verify Complete",
+              "match": "*/test/*/callback*",
+              "commands": [
+                [
+                  "wait",
+                  "id",
+                  "submission_complete",
+                  10
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "comment": "expect an error page, never a redirect",
+          "match": "https://weldid.test/oauth/logout*",
+          "tasks": [
+            {
+              "task": "Expect the error page",
+              "match": "https://weldid.test/oauth/logout*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "return address",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-rp-initiated-logout-modified-id-token-hint": {
+      "browser": [
+        {
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Sign in: email",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Sign in: password",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Verify Complete",
+              "match": "*/test/*/callback*",
+              "commands": [
+                [
+                  "wait",
+                  "id",
+                  "submission_complete",
+                  10
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "comment": "expect an error page, never a redirect",
+          "match": "https://weldid.test/oauth/logout*",
+          "tasks": [
+            {
+              "task": "Expect the error page",
+              "match": "https://weldid.test/oauth/logout*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "incomplete or no longer valid",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-rp-initiated-logout-bad-id-token-hint": {
+      "browser": [
+        {
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Sign in: email",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Sign in: password",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Verify Complete",
+              "match": "*/test/*/callback*",
+              "commands": [
+                [
+                  "wait",
+                  "id",
+                  "submission_complete",
+                  10
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "comment": "expect an error page, never a redirect",
+          "match": "https://weldid.test/oauth/logout*",
+          "tasks": [
+            {
+              "task": "Expect the error page",
+              "match": "https://weldid.test/oauth/logout*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "incomplete or no longer valid",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-rp-initiated-logout-no-id-token-hint": {
+      "browser": [
+        {
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Sign in: email",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Sign in: password",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Verify Complete",
+              "match": "*/test/*/callback*",
+              "commands": [
+                [
+                  "wait",
+                  "id",
+                  "submission_complete",
+                  10
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "comment": "expect an error page, never a redirect",
+          "match": "https://weldid.test/oauth/logout*",
+          "tasks": [
+            {
+              "task": "Expect the error page",
+              "match": "https://weldid.test/oauth/logout*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "return address",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-rp-initiated-logout-no-params": {
+      "browser": [
+        {
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Sign in: email",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Sign in: password",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Verify Complete",
+              "match": "*/test/*/callback*",
+              "commands": [
+                [
+                  "wait",
+                  "id",
+                  "submission_complete",
+                  10
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "comment": "confirm, then the sign-in page (no post_logout_redirect_uri)",
+          "match": "https://weldid.test/oauth/logout*",
+          "tasks": [
+            {
+              "task": "Confirm sign-out",
+              "optional": true,
+              "match": "https://weldid.test/oauth/logout*",
+              "commands": [
+                [
+                  "click",
+                  "xpath",
+                  "//form[@action='/oauth/logout']//button[@type='submit']"
+                ]
+              ]
+            },
+            {
+              "task": "Expect the signed-out sign-in page",
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "Welcome",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-rp-initiated-logout-only-state": {
+      "browser": [
+        {
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Sign in: email",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Sign in: password",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Verify Complete",
+              "match": "*/test/*/callback*",
+              "commands": [
+                [
+                  "wait",
+                  "id",
+                  "submission_complete",
+                  10
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "comment": "confirm, then the sign-in page (no post_logout_redirect_uri)",
+          "match": "https://weldid.test/oauth/logout*",
+          "tasks": [
+            {
+              "task": "Confirm sign-out",
+              "optional": true,
+              "match": "https://weldid.test/oauth/logout*",
+              "commands": [
+                [
+                  "click",
+                  "xpath",
+                  "//form[@action='/oauth/logout']//button[@type='submit']"
+                ]
+              ]
+            },
+            {
+              "task": "Expect the signed-out sign-in page",
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "Welcome",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "oidcc-rp-initiated-logout-no-post-logout-redirect-uri": {
+      "browser": [
+        {
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Sign in: email",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Sign in: password",
+              "optional": true,
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "text",
+                  "name",
+                  "email",
+                  "{TEST_USER_EMAIL}",
+                  "optional"
+                ],
+                [
+                  "text",
+                  "name",
+                  "password",
+                  "{TEST_USER_PASSWORD}",
+                  "optional"
+                ],
+                [
+                  "click",
+                  "xpath",
+                  "(//form[@action='/login' or @action='/login/password']//button[@type='submit'])[1]"
+                ]
+              ]
+            },
+            {
+              "task": "Verify Complete",
+              "match": "*/test/*/callback*",
+              "commands": [
+                [
+                  "wait",
+                  "id",
+                  "submission_complete",
+                  10
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "comment": "the hint is this session's: signed out at once, then the sign-in page",
+          "match": "https://weldid.test/oauth/logout*",
+          "tasks": [
+            {
+              "task": "Confirm sign-out",
+              "optional": true,
+              "match": "https://weldid.test/oauth/logout*",
+              "commands": [
+                [
+                  "click",
+                  "xpath",
+                  "//form[@action='/oauth/logout']//button[@type='submit']"
+                ]
+              ]
+            },
+            {
+              "task": "Expect the signed-out sign-in page",
+              "match": "https://weldid.test/login*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "Welcome",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

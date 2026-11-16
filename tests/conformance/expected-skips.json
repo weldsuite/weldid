@@ -1,0 +1,14 @@
+[
+  {
+    "test-name": "oidcc-scope-address",
+    "variant": "*",
+    "configuration-filename": "*",
+    "comment": "WeldID has no address claim or scope (scopes_supported lists openid, profile, email, offline_access)"
+  },
+  {
+    "test-name": "oidcc-scope-phone",
+    "variant": "*",
+    "configuration-filename": "*",
+    "comment": "WeldID has no phone claims or scope"
+  }
+]

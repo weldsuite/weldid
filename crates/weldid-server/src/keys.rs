@@ -236,7 +236,7 @@ fn open_rs256(pkcs8: &[u8]) -> Option<(Map<String, Value>, EncodingKey, Decoding
     let decoding = DecodingKey::from_rsa_components(&n, &e).ok()?;
     // jsonwebtoken signs RSA with the RFC 8017 key inside the PKCS#8; its
     // PEM reader takes it out.
-    let mut pem = Zeroizing::new(String::from("-----BEGIN PRIVATE KEY-----\n"));
+    let mut pem = Zeroizing::new(String::from("-----BEGIN PRIVATE KEY-----\n")); // gitleaks:allow (PEM header, key generated at runtime)
     let body = Zeroizing::new(STANDARD.encode(pkcs8));
     for line in body.as_bytes().chunks(64) {
         pem.push_str(std::str::from_utf8(line).ok()?);
