@@ -1,0 +1,74 @@
+//! `P/.well-known/openid-configuration` (and the same document at
+//! `P/.well-known/oauth-authorization-server`, RFC 8414). Every URL comes
+//! from `public_url` (rule 1); only what WeldID supports is listed
+//! (rule 17).
+
+use axum::Json;
+use axum::extract::State;
+use axum::response::{IntoResponse, Response};
+use http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL};
+use serde_json::{Value, json};
+use weldid_core::Issuer;
+
+use crate::middleware::session::CurrentIssuer;
+use crate::oidc::{AUTHORIZE_PATH, JWKS_PATH, LOGOUT_PATH, REVOKE_PATH, TOKEN_PATH, USERINFO_PATH};
+use crate::state::AppState;
+
+/// The discovery document of `issuer`.
+pub fn document(state: &AppState, issuer: Issuer) -> Value {
+    let iss = state.issuer_url(issuer);
+    let auth_methods = ["client_secret_basic", "private_key_jwt", "none"];
+    let auth_algs = ["ES256", "RS256", "EdDSA"];
+    json!({
+        "issuer": iss,
+        "authorization_endpoint": format!("{iss}{AUTHORIZE_PATH}"),
+        "token_endpoint": format!("{iss}{TOKEN_PATH}"),
+        "userinfo_endpoint": format!("{iss}{USERINFO_PATH}"),
+        "jwks_uri": format!("{iss}{JWKS_PATH}"),
+        "revocation_endpoint": format!("{iss}{REVOKE_PATH}"),
+        "end_session_endpoint": format!("{iss}{LOGOUT_PATH}"),
+        "response_types_supported": ["code"],
+        "response_modes_supported": ["query"],
+        "grant_types_supported": ["authorization_code", "refresh_token", "client_credentials"],
+        "subject_types_supported": ["public"],
+        "id_token_signing_alg_values_supported": ["RS256", "ES256"],
+        "token_endpoint_auth_methods_supported": auth_methods,
+        "token_endpoint_auth_signing_alg_values_supported": auth_algs,
+        "revocation_endpoint_auth_methods_supported": auth_methods,
+        "revocation_endpoint_auth_signing_alg_values_supported": auth_algs,
+        "code_challenge_methods_supported": ["S256"],
+        "scopes_supported": ["openid", "profile", "email", "offline_access"],
+        "claims_supported": [
+            "iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "sid", "amr", "acr", "azp",
+            "at_hash", "email", "email_verified", "name", "given_name", "family_name", "picture",
+            "locale"
+        ],
+        "acr_values_supported": ["1", "mfa"],
+        "prompt_values_supported": ["none", "login", "create"],
+        "ui_locales_supported": ["en", "nl"],
+        "claims_parameter_supported": false,
+        "request_parameter_supported": false,
+        "request_uri_parameter_supported": false,
+        "authorization_response_iss_parameter_supported": true,
+    })
+}
+
+/// Public and fetched by browser apps: any origin may read it, and it may be
+/// cached for five minutes.
+pub(crate) fn public_json(value: Value) -> Response {
+    (
+        [
+            (ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+            (CACHE_CONTROL, "public, max-age=300"),
+        ],
+        Json(value),
+    )
+        .into_response()
+}
+
+pub async fn openid_configuration(
+    State(state): State<AppState>,
+    CurrentIssuer(issuer): CurrentIssuer,
+) -> Response {
+    public_json(document(&state, issuer))
+}

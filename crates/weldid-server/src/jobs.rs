@@ -1,0 +1,143 @@
+//! Background jobs of every replica, each on its own timer with jitter (so
+//! replicas don't all hit the database at once):
+//!
+//! - every hour: signing keys up to the schedule ([`KeyManager::ensure_keys`](crate::keys::KeyManager::ensure_keys));
+//! - every 10 minutes: purge what can no longer be used
+//!   (`Store::purge_expired`);
+//! - every 6 hours: audit retention ([`AUDIT_RETENTION`]) and outbox
+//!   retention ([`OUTBOX_RETENTION`]).
+//!
+//! Every job is idempotent, so several replicas running it is harmless.
+
+use std::future::Future;
+use std::time::Duration;
+
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use weldid_core::Issuer;
+use weldid_store::maintenance::{AUDIT_RETENTION, OUTBOX_RETENTION};
+
+use crate::state::AppState;
+
+pub const KEY_CHECK_INTERVAL: Duration = Duration::from_hours(1);
+pub const PURGE_INTERVAL: Duration = Duration::from_mins(10);
+pub const RETENTION_INTERVAL: Duration = Duration::from_hours(6);
+
+/// Up to a tenth of `interval`, at random.
+fn jitter(interval: Duration) -> Duration {
+    let random = u64::from_be_bytes(weldid_core::crypto::random_bytes::<8>());
+    let tenth_ms = u64::try_from(interval.as_millis() / 10)
+        .unwrap_or(u64::MAX)
+        .max(1);
+    Duration::from_millis(random % tenth_ms)
+}
+
+/// Runs `job` every `interval` (plus jitter) until `shutdown` turns true.
+fn every<F, Fut>(
+    name: &'static str,
+    interval: Duration,
+    mut shutdown: watch::Receiver<bool>,
+    job: F,
+) -> JoinHandle<()>
+where
+    F: Fn() -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send,
+{
+    tokio::spawn(async move {
+        loop {
+            let wait = interval + jitter(interval);
+            tokio::select! {
+                () = tokio::time::sleep(wait) => job().await,
+                _ = shutdown.changed() => {
+                    tracing::debug!(job = name, "job stopped");
+                    return;
+                }
+            }
+            if *shutdown.borrow() {
+                return;
+            }
+        }
+    })
+}
+
+/// Checks and rotates signing keys.
+pub async fn check_keys(state: &AppState) {
+    match state.keys.ensure_keys(state.now()).await {
+        Ok(0) => {}
+        Ok(created) => tracing::info!(created, "signing keys created"),
+        Err(error) => tracing::error!(error = %error, "signing key check failed"),
+    }
+}
+
+/// Deletes expired auth requests, flows, codes, assertions, and dead
+/// sessions and refresh tokens.
+pub async fn purge(state: &AppState) {
+    for issuer in Issuer::ALL {
+        match state.store.purge_expired(issuer, state.now()).await {
+            Ok(report) => tracing::debug!(%issuer, ?report, "purged"),
+            Err(error) => tracing::error!(%issuer, error = %error, "purge failed"),
+        }
+    }
+}
+
+/// Deletes audit events and outbox events past retention.
+pub async fn retention(state: &AppState) {
+    let now = state.now();
+    for issuer in Issuer::ALL {
+        match state
+            .store
+            .purge_audit_events(issuer, now - AUDIT_RETENTION)
+            .await
+        {
+            Ok(deleted) => tracing::debug!(%issuer, deleted, "audit retention"),
+            Err(error) => tracing::error!(%issuer, error = %error, "audit retention failed"),
+        }
+        match state
+            .store
+            .purge_outbox_events(issuer, now - OUTBOX_RETENTION)
+            .await
+        {
+            Ok(deleted) => tracing::debug!(%issuer, deleted, "outbox retention"),
+            Err(error) => tracing::error!(%issuer, error = %error, "outbox retention failed"),
+        }
+    }
+}
+
+/// Starts every job; they stop when `shutdown` turns true.
+pub fn spawn(state: &AppState, shutdown: &watch::Receiver<bool>) -> Vec<JoinHandle<()>> {
+    let keys = state.clone();
+    let purger = state.clone();
+    let retainer = state.clone();
+    vec![
+        every("keys", KEY_CHECK_INTERVAL, shutdown.clone(), move || {
+            let state = keys.clone();
+            async move { check_keys(&state).await }
+        }),
+        every("purge", PURGE_INTERVAL, shutdown.clone(), move || {
+            let state = purger.clone();
+            async move { purge(&state).await }
+        }),
+        every(
+            "retention",
+            RETENTION_INTERVAL,
+            shutdown.clone(),
+            move || {
+                let state = retainer.clone();
+                async move { retention(&state).await }
+            },
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jitter_stays_within_a_tenth() {
+        for _ in 0..100 {
+            assert!(jitter(PURGE_INTERVAL) < PURGE_INTERVAL / 10);
+        }
+        assert_eq!(jitter(Duration::ZERO), Duration::ZERO);
+    }
+}

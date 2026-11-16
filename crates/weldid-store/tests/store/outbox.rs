@@ -150,3 +150,39 @@ async fn a_second_writer_waits_for_the_first_to_commit() {
         .collect();
     assert_eq!(ids, [first_id, second_id]);
 }
+
+#[tokio::test]
+async fn retention_deletes_only_old_events_of_the_issuer() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let old = s
+        .append_outbox_event(s.pool(), P, &event("user.created"))
+        .await
+        .unwrap();
+    let mut recent = event("user.updated");
+    recent.at = t0() + time::Duration::days(31);
+    let kept = s.append_outbox_event(s.pool(), P, &recent).await.unwrap();
+    let staff = s
+        .append_outbox_event(s.pool(), Issuer::Staff, &event("user.created"))
+        .await
+        .unwrap();
+
+    let cutoff = t0() + time::Duration::days(31) - weldid_store::maintenance::OUTBOX_RETENTION;
+    assert_eq!(s.purge_outbox_events(P, cutoff).await.unwrap(), 1);
+    let left: Vec<i64> = s
+        .list_outbox_events_after(P, 0, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(left, vec![kept]);
+    assert!(!left.contains(&old));
+    // The other issuer's feed is untouched.
+    let staff_left = s
+        .list_outbox_events_after(Issuer::Staff, 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(staff_left.len(), 1);
+    assert_eq!(staff_left[0].id, staff);
+}

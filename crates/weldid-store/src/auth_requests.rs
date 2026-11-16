@@ -135,4 +135,31 @@ impl Store {
         .await?;
         Ok(done.rows_affected() == 1)
     }
+
+    /// Moves the pending requests of session `from` to session `to`, both of
+    /// this issuer. Used when a browser signs in as another user: its old
+    /// session is revoked and replaced, and the sign-in it was in the middle
+    /// of belongs to the replacement (the same browser). Returns how many
+    /// moved.
+    pub async fn move_pending_auth_requests<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        from: &SessionId,
+        to: &SessionId,
+        now: OffsetDateTime,
+    ) -> Result<u64> {
+        let done = sqlx::query(
+            "update auth_requests set session_id = $4
+             where issuer = $1 and session_id = $2 and completed_at is null and expires_at > $3
+                 and exists (select 1 from sessions s where s.id = $4 and s.issuer = $1)",
+        )
+        .bind(issuer.as_str())
+        .bind(from.as_str())
+        .bind(now)
+        .bind(to.as_str())
+        .execute(ex)
+        .await?;
+        Ok(done.rows_affected())
+    }
 }

@@ -127,9 +127,35 @@ impl MasterKey {
         Zeroizing::new(STANDARD.encode(self.0.as_slice()))
     }
 
+    /// The HKDF salt of [`MasterKey::derive`].
+    pub const DERIVE_SALT: &'static [u8] = b"weldid:hkdf:v1";
+
+    /// A 32-byte key for one purpose, derived from the master key with
+    /// HKDF-SHA-256 (RFC 5869): salt [`MasterKey::DERIVE_SALT`], the master
+    /// key as input keying material, `label` as info. Different labels give
+    /// independent keys, so a key derived for one use (`weldid:codes:v1`)
+    /// tells nothing about the master key or about another label's key.
+    ///
+    /// Labels are fixed strings in the code, versioned (`…:v1`) so a later
+    /// change of use can take a fresh key. The result is wiped on drop.
+    pub fn derive(&self, label: &str) -> Zeroizing<[u8; 32]> {
+        hkdf_sha256_32(Self::DERIVE_SALT, self.as_bytes(), label.as_bytes())
+    }
+
     fn as_bytes(&self) -> &[u8] {
         self.0.as_slice()
     }
+}
+
+/// HKDF-SHA-256 with a 32-byte output: `PRK = HMAC(salt, ikm)`, then
+/// `OKM = T(1) = HMAC(PRK, info || 0x01)` (RFC 5869 section 2). One block is
+/// all a 32-byte key needs.
+fn hkdf_sha256_32(salt: &[u8], ikm: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
+    let prk = Zeroizing::new(hmac_sha256(salt, ikm));
+    let mut block = Zeroizing::new(Vec::with_capacity(info.len() + 1));
+    block.extend_from_slice(info);
+    block.push(0x01);
+    Zeroizing::new(hmac_sha256(prk.as_slice(), &block))
 }
 
 impl std::fmt::Debug for MasterKey {
@@ -328,6 +354,33 @@ mod tests {
         assert_eq!(
             MasterKey::from_base64(&key.to_base64()).unwrap().as_bytes(),
             bytes
+        );
+    }
+
+    #[test]
+    fn hkdf_rfc5869_test_case_1() {
+        // RFC 5869 A.1: the first 32 bytes of the 42-byte OKM are T(1).
+        let ikm = [0x0b_u8; 22];
+        let salt: Vec<u8> = (0x00..=0x0c).collect();
+        let info: Vec<u8> = (0xf0..=0xf9).collect();
+        assert_eq!(
+            hex::encode(hkdf_sha256_32(&salt, &ikm, &info).as_slice()),
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
+        );
+    }
+
+    #[test]
+    fn derived_keys_depend_on_label_and_master_key() {
+        let key = MasterKey::from_bytes([7; 32]);
+        let codes = key.derive("weldid:codes:v1");
+        assert_eq!(codes.as_slice(), key.derive("weldid:codes:v1").as_slice());
+        assert_ne!(codes.as_slice(), key.derive("weldid:codes:v2").as_slice());
+        assert_ne!(codes.as_slice(), key.as_bytes());
+        let other = MasterKey::from_bytes([8; 32]);
+        assert_ne!(codes.as_slice(), other.derive("weldid:codes:v1").as_slice());
+        assert_eq!(
+            codes.as_slice(),
+            hkdf_sha256_32(MasterKey::DERIVE_SALT, &[7; 32], b"weldid:codes:v1").as_slice()
         );
     }
 

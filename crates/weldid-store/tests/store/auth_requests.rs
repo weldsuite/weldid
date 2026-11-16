@@ -65,3 +65,49 @@ async fn pending_until_completed_once_by_its_session() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn pending_requests_move_to_the_replacement_session() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let (old, _) = session(s, P).await;
+    let (replacement, _) = session(s, P).await;
+    let (staff_session, _) = session(s, Issuer::Staff).await;
+    let pending = auth_request(s, P, &old.id).await;
+    let done = auth_request(s, P, &old.id).await;
+    assert!(
+        s.mark_auth_request_completed(s.pool(), P, &done.id, &old.id, t0())
+            .await
+            .unwrap()
+    );
+
+    // Never onto another issuer's session.
+    assert_eq!(
+        s.move_pending_auth_requests(s.pool(), P, &old.id, &staff_session.id, t0())
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        s.move_pending_auth_requests(s.pool(), P, &old.id, &replacement.id, t0())
+            .await
+            .unwrap(),
+        1
+    );
+    let moved = s
+        .find_auth_request(P, &pending.id, t0())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(moved.session_id, replacement.id);
+    assert!(
+        !s.mark_auth_request_completed(s.pool(), P, &pending.id, &old.id, t0())
+            .await
+            .unwrap()
+    );
+    assert!(
+        s.mark_auth_request_completed(s.pool(), P, &pending.id, &replacement.id, t0() + minutes(1))
+            .await
+            .unwrap()
+    );
+}

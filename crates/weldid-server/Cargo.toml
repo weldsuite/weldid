@@ -9,13 +9,18 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The test harness (`weldid_server::testing`): `TestApp` and `TestClient`,
+# for this crate's integration tests and for the crates built on it.
+testing = ["weldid-store/testing"]
+
 [dependencies]
 weldid-core.workspace = true
 weldid-store.workspace = true
 weldid-mail.workspace = true
 weldid-ui.workspace = true
 axum.workspace = true
-tower.workspace = true
+tower = { workspace = true, features = ["util"] }
 tower-http.workspace = true
 tokio.workspace = true
 http.workspace = true
@@ -29,3 +34,15 @@ aws-lc-rs.workspace = true
 base64.workspace = true
 url.workspace = true
 redis.workspace = true
+# Counters for /metrics, rendered by the Prometheus exporter without its own
+# HTTP listener (the ops listener serves them).
+metrics = "0.24.6"
+metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
+# Form bodies, parsed twice by `CsrfForm` (the token, then the form).
+serde_urlencoded = "0.7.1"
+# Wipes key material (PKCS#8 of signing keys) from memory after use.
+zeroize = "1.9.1"
+
+[dev-dependencies]
+weldid-server = { path = ".", features = ["testing"] }
+tokio.workspace = true

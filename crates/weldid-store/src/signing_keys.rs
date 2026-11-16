@@ -1,9 +1,10 @@
-//! `signing_keys`: the issuer's ES256 keys. See ARCHITECTURE.md ("Signing
-//! keys"). A key is published in JWKS from `created_at` until `expires_at`,
-//! and signs from `activates_at` until `retires_at`.
+//! `signing_keys`: the issuer's signing keys, ES256 and RS256 (`alg`). See
+//! ARCHITECTURE.md ("Signing keys"). A key is published in JWKS from
+//! `created_at` until `expires_at`, and signs from `activates_at` until
+//! `retires_at`.
 
 use serde_json::Value;
-use sqlx::PgExecutor;
+use sqlx::{Acquire, PgExecutor, Postgres};
 use time::OffsetDateTime;
 use weldid_core::Issuer;
 use weldid_core::ids::KeyId;
@@ -132,5 +133,64 @@ impl Store {
         .fetch_optional(&self.pool)
         .await?;
         Ok(key)
+    }
+
+    /// Takes the issuer's key-rotation lock until the end of the caller's
+    /// transaction, so replicas that check their keys at the same time
+    /// decide one after the other and never both add the next key. Run it on
+    /// a transaction (`&mut *tx`); on a bare pool connection it would be
+    /// released at once.
+    pub async fn lock_signing_keys<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+    ) -> Result<()> {
+        // One lock per issuer.
+        sqlx::query(
+            "select pg_advisory_xact_lock(hashtextextended('weldid:signing-keys:' || $1, 0))",
+        )
+        .bind(issuer.as_str())
+        .execute(ex)
+        .await?;
+        Ok(())
+    }
+
+    /// A forced rotation's first half, for the issuer's `alg` keys: keys
+    /// signing at `now` stop signing now and stay published until
+    /// `published_until` (or their own `expires_at`, if earlier), so tokens
+    /// they signed still verify for a while; keys that would only start
+    /// signing at or after `now` are deleted, as they are replaced too.
+    /// Returns how many keys were retired and deleted.
+    pub async fn retire_signing_keys<'a>(
+        &self,
+        db: impl Acquire<'a, Database = Postgres>,
+        issuer: Issuer,
+        alg: &str,
+        now: OffsetDateTime,
+        published_until: OffsetDateTime,
+    ) -> Result<(u64, u64)> {
+        let mut tx = db.begin().await?;
+        let retired = sqlx::query(
+            "update signing_keys set retires_at = $3, expires_at = greatest($3, least(expires_at, $4))
+             where issuer = $1 and alg = $2 and activates_at < $3 and retires_at > $3",
+        )
+        .bind(issuer.as_str())
+        .bind(alg)
+        .bind(now)
+        .bind(published_until)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        let deleted = sqlx::query(
+            "delete from signing_keys where issuer = $1 and alg = $2 and activates_at >= $3",
+        )
+        .bind(issuer.as_str())
+        .bind(alg)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+        Ok((retired, deleted))
     }
 }

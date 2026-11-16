@@ -45,7 +45,7 @@ flowchart LR
 |---|---|---|
 | Passwords | Never stored. Argon2id hashes in `users` | Argon2id with OWASP parameters, rehashed when parameters go up. A minimum length and a breached-password list shipped in the image |
 | Sessions | Browser cookie (`__Host-` prefix, HttpOnly, Secure, SameSite=Lax) | 256-bit random token; only its SHA-256 is in `sessions`. Rotated when the first factor is proven. 7 days idle, 30 days absolute (ARCHITECTURE § Sessions and the assessment) |
-| One-time codes (email sign-in, verification, reset) | Email; SHA-256 in `codes` | 6 digits, 10 minutes, 5 attempts, single use, bound to a flow and its session (ARCHITECTURE § Flows) |
+| One-time codes (email sign-in, verification, reset) | Email; HMAC-SHA-256 in `codes`, under a key derived from the master key and bound to the flow | 6 digits, 10 minutes, 5 attempts, single use, bound to a flow and its session (ARCHITECTURE § Flows) |
 | Authorization codes, refresh tokens | Client; SHA-256 in `authorization_codes`, `refresh_tokens` | 256-bit random. Codes live 60 seconds and are bound to client, redirect URI, PKCE verifier and session. Refresh tokens rotate; reuse revokes the family (ARCHITECTURE § OIDC) |
 | Access and ID tokens | Clients and resource servers; not stored by WeldID | ES256 JWTs, 10-minute access tokens, `typ: at+jwt`, audience per client |
 | Signing keys | `signing_keys`, private key sealed | AES-256-GCM under the master key, AAD bound to the key id. Rotated every 90 days (ARCHITECTURE § Signing keys) |

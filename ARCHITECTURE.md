@@ -110,13 +110,20 @@ limits are per replica), and `WELDID_CLIENT_SECRET_<CLIENT_ID>` for
 `client_secret_basic` clients (stored as an Argon2id hash in memory at start;
 never logged).
 
+Switches (environment, not secrets): `WELDID_DEV_PREVIEW=1` serves
+`/dev/preview` (every page in every state; never in production), and
+`WELDID_ALLOW_RP_ID_CHANGE=1` lets the server start with a `passkeys.rp_id`
+other than the one it recorded (see "Instance settings").
+
 ## Ids
 
 Random, never reused, `prefix_` + 26 Crockford base32 characters (128 bits):
-`usr_`, `ses_`, `ar_`, `flw_`, `cod_`, `rt_`, `rtf_` (refresh family), `key_`.
-Ids are not secrets. Anything that grants access (session cookie, codes,
-authorization codes, refresh tokens) is a separate 256-bit random token, and
-only its SHA-256 is stored.
+`usr_`, `ses_`, `ar_`, `flw_`, `cod_`, `rt_`, `rtf_` (refresh family), `key_`;
+and, never stored as rows, `at_` (an access token's `jti`) and `err_` (the
+reference an internal error shows and logs). Ids are not secrets. Anything
+that grants access (session cookie, authorization codes, refresh tokens) is a
+separate 256-bit random token, and only its SHA-256 is stored; one-time codes
+are stored as HMAC-SHA-256 (see "Flows").
 
 ## Data model
 
@@ -124,13 +131,37 @@ See `crates/weldid-store/migrations/`. Tables: `users`, `sessions`,
 `auth_requests`, `flows`, `codes`, `authorization_codes`, `refresh_tokens`,
 `signing_keys`, `client_assertions` (jti replay cache), `audit_events`
 (append-only: a trigger refuses UPDATE; DELETE only by the retention job),
-`outbox_events` (the admin event feed).
+`outbox_events` (the admin event feed), `instance_settings` (install-wide
+values the server records; the one table without `issuer`).
+
+Retention (the background jobs): expired auth requests, flows, codes and
+assertion ids, and dead sessions and refresh tokens (`Store::purge_expired`,
+every 10 minutes); audit events after 365 days and outbox events after 30
+days (every 6 hours). A feed consumer that is down longer than 30 days
+resyncs from the admin API.
+
+## Instance settings
+
+`passkeys.rp_id` is recorded at first start. Passkeys are bound to it, so a
+server whose config names another RP ID refuses to start and says that the
+change orphans every passkey; `WELDID_ALLOW_RP_ID_CHANGE=1` records the new
+value instead (with a warning).
 
 ## Sessions and the assessment
 
 - A browser gets a session row on its first visit to an authorize or sign-in
-  page (`user_id` null, 1-hour expiry until it signs in). The cookie holds a
-  256-bit token; the row stores its SHA-256 and a separate `csrf_token`.
+  page (`user_id` null, 1-hour expiry until it signs in; at most 600 new
+  sessions per client IP per hour). The cookie holds a 256-bit token; the row
+  stores its SHA-256 and a separate `csrf_token`. Cookie: `__Host-` name,
+  `Path=/; Secure; HttpOnly; SameSite=Lax`; an anonymous session's cookie has
+  no `Max-Age`, a signed-in one's lasts until the absolute expiry. Activity
+  slides the idle expiry, written at most once a minute.
+- Binding a user (the first factor) replaces the session's factors with that
+  one factor. When the session belonged to another user, it is revoked
+  (`session.revoked` in the outbox) and replaced by a new session in the same
+  transaction; the old session's pending auth requests move to the new one
+  (the same browser). A flow that proved the factor is consumed before the
+  binding, because the session id may change.
 - Proving a factor appends `{kind, at}` to `sessions.factors`. Proving the
   first factor for a user **rotates** the session token and the CSRF token. A
   session that belonged to another user is revoked, and a new one is created;
@@ -168,8 +199,16 @@ verify; "send a code" to an unknown email sends nothing but answers the same).
 ## HTTP surface
 
 Public listener. Requests whose `Host` isn't `public_url`'s host are answered
-`421 Misdirected Request`. Absolute URLs always come from `public_url`, never
-from `Host` or `X-Forwarded-*`.
+`421 Misdirected Request` (one `Host` header, equal to `public_url`'s
+authority case-insensitively and otherwise exactly). Absolute URLs always come
+from `public_url`, never from `Host` or `X-Forwarded-*`. `X-Forwarded-For` is
+read `trusted_proxy_hops` deep for the client IP (rate limits, audit) only.
+Bodies are limited to 64 KiB, requests to 30 seconds.
+
+Language of a page: `?lang=` (the footer's links; remembered in the
+`weldid_locale` cookie for a year) > `?ui_locales=` > the `weldid_locale`
+cookie > `Accept-Language` > English. A sign-in page of an auth request uses
+the request's stored `ui_locales` unless the person chose a language.
 
 ### OIDC (per issuer, prefix `P`)
 
@@ -185,10 +224,32 @@ from `Host` or `X-Forwarded-*`.
 | GET, POST | `P/oauth/logout` | RP-initiated logout. `post_logout_redirect_uri` exact match for the client from `id_token_hint` or `client_id`. Without a valid `id_token_hint` for the current session, a confirmation page (POST) |
 
 Access token: JWT, `typ: at+jwt`, ES256, claims `iss sub aud exp iat jti
-client_id sid auth_time amr acr scope`; no workspace claim. ID token (RS256 unless the client chose ES256): `iss
-sub aud exp iat auth_time nonce sid amr acr azp` plus `email
-email_verified name given_name family_name picture locale` per scope.
-Refresh token: opaque `wrt_…`.
+client_id sid auth_time amr acr scope`; no workspace claim. `aud` is the
+client's `audience`, or the issuer URL when it has none (a string when there is
+one value, an array otherwise); `sub` is the client id for
+`client_credentials`. ID token (`typ: JWT`, RS256 unless the client chose
+ES256, as long-lived as an access token): `iss sub aud exp iat auth_time nonce
+sid amr acr azp at_hash` plus `email email_verified` (scope `email`) and `name
+given_name family_name picture locale` (scope `profile`). Refresh token:
+opaque `wrt_…`; authorization code: opaque, 60 seconds. The authorization
+response is a `303` to the exact registered `redirect_uri` with `code`,
+`state` and `iss` (RFC 9207) appended to its query.
+
+Discovery and JWKS are public: `Access-Control-Allow-Origin: *` and
+`Cache-Control: public, max-age=300`. Discovery lists `client_secret_basic`,
+`private_key_jwt` and `none` as client authentication (`client_secret_post`
+is refused), assertion algorithms ES256, RS256 and EdDSA.
+
+Client authentication (token and revocation endpoints), after the client's
+rate limit: `client_secret_basic` (RFC 6749 2.3.1 form-decoding; an unknown
+client costs the same Argon2id verify), `private_key_jwt` (RFC 7523: `iss` =
+`sub` = client id; `aud` the token endpoint, the endpoint called or the issuer
+URL; `exp` at most 5 minutes ahead; `iat`/`nbf` not in the future; a `jti`
+never seen, recorded in `client_assertions`; a key of the client's JWKS with
+ES256, RS256 or EdDSA, never `none` or HMAC), or none for a public client.
+Redirect URIs match exactly; a public client's loopback redirect
+(`http://127.0.0.1`, `http://[::1]`, `http://localhost`) may differ in the port
+only (RFC 8252 7.3).
 
 ### Sign-in UI (per issuer, prefix `P`)
 
@@ -203,12 +264,24 @@ Refresh token: opaque `wrt_…`.
 | `P/account` | Profile, email change, password, sessions (sign out others), security events |
 | `P/assets/*` | Hashed static files (CSS, JS), long cache |
 
-Every page: CSP `default-src 'none'; script-src 'nonce-…'; style-src 'self';
-img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'
-<redirect target of the active auth request>; frame-ancestors 'none';
-base-uri 'none'`, plus `X-Content-Type-Options: nosniff`,
-`Referrer-Policy: no-referrer`, `Cache-Control: no-store`. Every POST checks
-the CSRF token and, when present, that `Origin` is `public_url`'s origin.
+Every response of the public listener: CSP `default-src 'none'; script-src
+'nonce-…'; style-src 'self'; img-src 'self' data:; font-src 'self';
+connect-src 'self'; form-action 'self' <redirect target of the active auth
+request>; frame-ancestors 'none'; base-uri 'none'` with a fresh nonce, plus
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+`X-Frame-Options: DENY`, HSTS on an https install, and `Cache-Control:
+no-store` unless the route sets its own (hashed assets: a year, immutable;
+discovery and JWKS: five minutes). The `form-action` target is the origin of
+an https redirect URI or of a loopback one, or `scheme:` for a custom scheme.
+Every POST checks the CSRF token (constant time) and, when present, that
+`Origin` is `public_url`'s origin (`null` refused).
+
+Errors: browser routes get the error page (in the request's language, with
+a reference `err_…` for internal errors); the token and revocation endpoints
+OAuth JSON `{error, error_description}` with `Cache-Control: no-store`;
+userinfo the same with `WWW-Authenticate: Bearer …` (RFC 6750); the admin
+API `{ "error": { "code", "message" } }`. No response carries the text of an
+underlying error.
 
 ### Admin API (platform issuer only)
 
@@ -235,54 +308,87 @@ Outbox kinds: `user.created`, `user.updated`, `user.email_changed`,
 
 ### Ops listener
 
-`GET /healthz` (process up), `GET /readyz` (database reachable, keys loaded),
-`GET /metrics` (Prometheus).
+`GET /healthz` (process up), `GET /readyz` (database reachable, and a key
+signing each algorithm for both issuers), `GET /metrics` (Prometheus:
+`weldid_sign_ins_total`, `weldid_sign_in_failures_total`,
+`weldid_tokens_issued_total`, `weldid_rate_limited_total`).
 
 ## Signing keys
 
-Two keys per issuer: ES256 (access tokens) and RS256 (ID tokens by default, as OIDC Core 15.1 requires; a client may choose ES256 with `id_token_alg`). Generated by WeldID (RSA 3072), private key sealed with `WELDID_MASTER_KEY`
+Two keys per issuer: ES256 (access tokens) and RS256 (ID tokens by default, as OIDC Core 15.1 requires; a client may choose ES256 with `id_token_alg`). Generated by WeldID (aws-lc-rs; RSA 3072), private key stored as PKCS#8 sealed with `WELDID_MASTER_KEY`
 (AES-256-GCM, AAD `weldid:signing-key:{kid}`). Rotation every 90 days; the next
 key is created (and published) 7 days before the current one retires; a
 retired key stays in JWKS for one day after retirement. A background task
-checks every hour; `weldid keys rotate` forces a rotation.
+checks every hour (and at start; signing heals a missed schedule), taking a
+database lock per issuer so only one replica adds a key; `weldid keys rotate`
+forces a rotation: the current keys stop signing at once and stay published a
+day, scheduled successors are dropped, new keys sign from now. A key verifies
+only while published, and only tokens whose `iat` falls in its signing window.
+Keys are cached per replica and reloaded hourly, after this replica changed
+them, and on an unknown `kid` (at most every 10 seconds). A key that doesn't
+open with the master key stops the server from starting.
 
 ## Rate limits
 
 `Limiter` trait (Valkey implementation, in-memory fallback). Rules: sign-in
 attempts per account (10 per 15 min) and per IP (50 per 15 min), code sends
 per email (5 per hour), code checks per flow (the code's own 5 attempts),
-sign-ups per IP (10 per hour), token endpoint per client (600 per minute).
+sign-ups per IP (10 per hour), token endpoint per client (600 per minute,
+counted before the client authenticates), new anonymous sessions per IP (600
+per hour). Fixed windows; keys are hashed (SHA-256) before they are kept.
+When Valkey can't answer within 500 ms, credential rules (sign-in, code sends,
+sign-ups) refuse and the others (token endpoint, anonymous sessions) allow.
 Lockouts are temporary; there is no permanent lock.
 
 ## Server internals (`weldid-server`)
 
 ```
 src/
-  lib.rs          build_app(AppState) -> Router (public listener), build_ops_app(AppState) -> Router, serve(Config)
-  state.rs        AppState: Arc<Config>, Store, Arc<Ui>, Arc<dyn Mailer>, KeyManager, Arc<dyn Limiter>,
-                  Arc<dyn Clock>, PasswordHasher, Sealer, ClientRegistry
-  error.rs        AppError -> HTML error page (UI routes), OAuth JSON (token/revoke/userinfo), WeldSuite JSON (admin)
-  middleware/     host.rs (421 on foreign Host), headers.rs (security headers, CSP nonce per request, form-action
-                  extension), session.rs (BrowserSession extractor: load or create the issuer's session, set cookie;
-                  SignedIn extractor runs the assessment), csrf.rs, client_ip.rs, locale.rs
-  ratelimit.rs    Limiter trait, MemoryLimiter, ValkeyLimiter
-  keys.rs         KeyManager: ensure/rotate signing keys, sign JWTs, JWKS document
-  tokens.rs       Mint access, ID and refresh tokens; verify WeldID access tokens (userinfo, admin API)
-  clients.rs      ClientRegistry (from config); client authentication: private_key_jwt (aud, exp, jti replay via
-                  client_assertions), client_secret_basic (Argon2id hash compare)
-  oidc/           discovery, jwks, authorize, token, userinfo, revoke, logout, redirect (exact-match helpers)
-  signin/         login, signup, verify, reset, complete (finish a flow: assessment -> code redirect or next step)
-  account/        overview, email, password, sessions, security
-  admin/          bearer auth + scopes, users, sessions, events
-  ops.rs, audit.rs, jobs.rs (key rotation, purge)
+  lib.rs          build_app(AppState) -> Router (public listener) = with_middleware(routes(&state), state);
+                  routes_with (extra routes per issuer, for tests), for_issuer; build_ops_app; serve(Config)
+  state.rs        AppState (Clone): config, store, ui, mailer, keys (KeyManager), limiter, clock, passwords
+                  (PasswordHasher), sealer, clients (ClientRegistry), codes (CodeHasher), mail_branding;
+                  AppOptions (Argon2id cost, dev preview, RSA key source); helpers rate_limit, verify_password
+                  and hash_password (blocking pool), send_auth_email, user_state
+  error.rs        AppError -> HTML error page (IntoResponse + the error-page middleware), OAuthError (token,
+                  revoke), BearerError (userinfo), AdminError (admin): fixed codes and messages, err_ references
+  middleware/     host.rs (421 on foreign Host), headers.rs (security headers, CspNonce per request,
+                  FormActionSources response extension), session.rs (BrowserSession, OptionalBrowserSession,
+                  SignedIn, CurrentIssuer, bind_user, add_factor, assess_session, the response-cookie slot),
+                  csrf.rs (CsrfForm<T>: Origin + token, then the form), client_ip.rs, locale.rs
+  render.rs       RequestCtx extractor, PageCtx, render_page; the error-page middleware; P/assets/*; /dev/preview
+  ratelimit.rs    Limiter trait, Rule (limit, window, fail mode), MemoryLimiter, ValkeyLimiter
+  keys.rs         KeyManager: ensure_keys, rotate, sign, jwks, verify_jwt, ready
+  tokens.rs       mint_access_token, mint_id_token, opaque tokens (refresh, authorization code),
+                  verify_access_token (userinfo, admin API)
+  clients.rs      ClientRegistry (from config), Client (redirect URI matching), ClientCredentials,
+                  authenticate_client
+  oidc/           discovery, jwks, complete (issue_authorization_code); authorize, token, userinfo, revoke,
+                  logout (to build)
+  signin/         complete (finish, next_step, requirement_for); login, signup, verify, mfa, reset, logout
+                  (to build)
+  account/        overview, email, password, sessions, security (to build, behind SignedIn)
+  admin/          bearer auth + scopes, users, sessions, events (to build)
+  ops.rs, audit.rs (Audit builder), jobs.rs (key check, purge, retention), startup.rs (passkey RP ID guard)
+  testing.rs      (feature `testing`) TestApp, TestClient, TestResponse, pkce_pair
 tests/            End-to-end through the Router (tower::ServiceExt) with TestDb, MemoryMailer and FixedClock:
                   full authorization-code flows, refresh, logout, admin API, and the rules in docs/rules.md
 ```
 
-`signin::complete::finish(state, session, auth_request) -> Response` is the one
-path from "a factor was just proven" to "redirect the browser": it re-reads the
-user, runs the assessment, and either renders the next step or issues the
-authorization code.
+The issuer of a route comes from the route itself (`for_issuer` layers an
+`Extension<Issuer>` on each issuer's router), never from a path check.
+
+`signin::complete::finish(state, issuer, session, auth_request) -> Response`
+is the one path from "a factor was just proven" to "redirect the browser": it
+re-reads the user, runs the assessment with what the auth request asks for
+(`requirement_for`: `max_age`, `prompt=login`, `acr_values=mfa`), and either
+redirects to the next step (`P/verify`, `P/mfa`, `P/login`, with `?ar=`), to
+`P/account` (no auth request), or issues the authorization code through
+`oidc::complete::issue_authorization_code`, the one place a code is made. That
+function checks the auth request belongs to the session and issuer, the
+client still exists with that redirect URI and the code flow, and the
+satisfied user is the session's; then, in one transaction, completes the auth
+request (once) and stores the code.
 
 ## Security rules
 

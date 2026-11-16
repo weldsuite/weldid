@@ -15,6 +15,15 @@ pub const DEAD_ROW_RETENTION: Duration = Duration::days(7);
 /// (and revokes what the code issued) instead of looking unknown.
 pub const USED_AUTHORIZATION_CODE_RETENTION: Duration = Duration::days(1);
 
+/// How long the admin event feed keeps an event: a consumer that is down
+/// longer than this resyncs from the admin API.
+pub const OUTBOX_RETENTION: Duration = Duration::days(30);
+
+/// How long the security log keeps an event: a year of sign-ins and changes
+/// for investigations and the account page, and no longer (it holds IP
+/// addresses and user agents).
+pub const AUDIT_RETENTION: Duration = Duration::days(365);
+
 /// Rows [`Store::purge_expired`] deleted, per table.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PurgeReport {
@@ -142,6 +151,23 @@ impl Store {
             .await?
             .rows_affected();
         tx.commit().await?;
+        Ok(deleted)
+    }
+
+    /// Outbox retention: deletes the issuer's admin feed events from before
+    /// `older_than` ([`OUTBOX_RETENTION`] ago in the job). A reader that
+    /// fell further behind than that has to resync from the admin API.
+    pub async fn purge_outbox_events(
+        &self,
+        issuer: Issuer,
+        older_than: OffsetDateTime,
+    ) -> Result<u64> {
+        let deleted = sqlx::query("delete from outbox_events where issuer = $1 and at < $2")
+            .bind(issuer.as_str())
+            .bind(older_than)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
         Ok(deleted)
     }
 }

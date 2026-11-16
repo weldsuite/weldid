@@ -15,6 +15,7 @@ mod authorization_codes;
 mod client_assertions;
 mod codes;
 mod flows;
+mod instance_settings;
 mod isolation;
 mod maintenance;
 mod outbox;

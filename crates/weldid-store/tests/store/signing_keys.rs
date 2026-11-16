@@ -110,3 +110,74 @@ async fn publication_and_signing_windows() {
         vec![1, 2, 3]
     );
 }
+
+#[tokio::test]
+async fn forced_rotation_retires_signing_keys_and_drops_future_ones() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let current = s
+        .insert_signing_key(s.pool(), P, &key(t0()), t0())
+        .await
+        .unwrap();
+    let next = s
+        .insert_signing_key(s.pool(), P, &key(t0() + days(90)), t0() + days(83))
+        .await
+        .unwrap();
+    let mut rsa = key(t0());
+    rsa.alg = String::from("RS256");
+    let rsa = s.insert_signing_key(s.pool(), P, &rsa, t0()).await.unwrap();
+    let staff = s
+        .insert_signing_key(s.pool(), Issuer::Staff, &key(t0()), t0())
+        .await
+        .unwrap();
+
+    // The lock is taken inside a transaction and released with it.
+    let mut tx = s.begin().await.unwrap();
+    s.lock_signing_keys(&mut *tx, P).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let now = t0() + days(85);
+    let (retired, deleted) = s
+        .retire_signing_keys(s.pool(), P, "ES256", now, now + days(1))
+        .await
+        .unwrap();
+    assert_eq!((retired, deleted), (1, 1));
+    assert!(
+        s.active_signing_key(P, now)
+            .await
+            .unwrap()
+            .is_some_and(|k| k.kid == rsa.kid)
+    );
+    let published: Vec<_> = s
+        .list_published_signing_keys(P, now)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|k| k.kid)
+        .collect();
+    assert!(published.contains(&current.kid), "retired, still published");
+    assert!(!published.contains(&next.kid), "the future key is gone");
+    let retired_key = s
+        .list_published_signing_keys(P, now)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|k| k.kid == current.kid)
+        .unwrap();
+    assert_eq!(retired_key.retires_at, now);
+    assert_eq!(retired_key.expires_at, now + days(1));
+    assert!(
+        s.list_published_signing_keys(P, now + days(1))
+            .await
+            .unwrap()
+            .iter()
+            .all(|k| k.kid != current.kid)
+    );
+    // Other algorithms and issuers are untouched.
+    assert!(
+        s.active_signing_key(Issuer::Staff, now)
+            .await
+            .unwrap()
+            .is_some_and(|k| k.kid == staff.kid)
+    );
+}

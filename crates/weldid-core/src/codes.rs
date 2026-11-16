@@ -1,10 +1,15 @@
 //! One-time codes (sign-in, email verification, password reset): numeric,
-//! short-lived, attempt-limited, stored as SHA-256 and compared in constant
-//! time. See ARCHITECTURE.md ("Flows").
+//! short-lived, attempt-limited, stored as HMAC-SHA-256 under a key derived
+//! from the master key ([`CodeHasher`]), and compared in constant time. See
+//! ARCHITECTURE.md ("Flows").
+
+use std::sync::Arc;
 
 use unicode_normalization::UnicodeNormalization as _;
+use zeroize::Zeroizing;
 
-use crate::crypto::{constant_time_eq, random_bytes, sha256};
+use crate::crypto::{MasterKey, constant_time_eq, hmac_sha256, random_bytes};
+use crate::ids::FlowId;
 
 /// Digits in a code sent by email.
 pub const CODE_LENGTH: usize = 6;
@@ -52,24 +57,62 @@ fn is_dash(c: char) -> bool {
     )
 }
 
-/// What the database stores for a code: SHA-256 of the normalised code.
+/// Hashes one-time codes for storage: HMAC-SHA-256 under a key derived from
+/// the master key ([`CodeHasher::LABEL`]), over `flow id + ":" + normalised
+/// code`.
 ///
-/// The hash keeps codes out of backups and query logs; it is not meant to
-/// resist brute force on its own (a 6-digit space is small). What makes
-/// codes safe is the 10-minute lifetime, the 5-attempt limit and the binding
-/// to one flow and session.
-pub fn hash_code(code: &str) -> Vec<u8> {
-    sha256(normalize_input(code).as_bytes()).to_vec()
+/// A plain SHA-256 of a 6-digit code is no protection: a database dump
+/// gives every live code after a million hashes. Under a key that lives
+/// outside the database, the stored value is useless without it, and binding
+/// the flow id means a value copied into another flow's row never matches.
+/// What stops guessing online is the 10-minute lifetime, the 5-attempt limit
+/// and the binding to one flow and session.
+///
+/// Cloning is cheap and shares the key, which is wiped on drop and never
+/// printed.
+#[derive(Clone)]
+pub struct CodeHasher {
+    key: Arc<Zeroizing<[u8; 32]>>,
 }
 
-/// True when `input` (as typed) is the code whose hash is `stored_hash`.
-/// The hashes are compared in constant time.
-pub fn verify_code(input: &str, stored_hash: &[u8]) -> bool {
-    let normalized = normalize_input(input);
-    if normalized.is_empty() {
-        return false;
+impl CodeHasher {
+    /// The label of the key derived for codes ([`MasterKey::derive`]).
+    pub const LABEL: &'static str = "weldid:codes:v1";
+
+    pub fn new(master_key: &MasterKey) -> CodeHasher {
+        CodeHasher {
+            key: Arc::new(master_key.derive(Self::LABEL)),
+        }
     }
-    constant_time_eq(&sha256(normalized.as_bytes()), stored_hash)
+
+    /// What the database stores for `code` of `flow_id`, and the candidate
+    /// hash a check compares: the input is normalised first
+    /// ([`normalize_input`]), so pass what the person typed.
+    pub fn hash(&self, flow_id: &FlowId, code: &str) -> Vec<u8> {
+        let normalized = Zeroizing::new(normalize_input(code));
+        let mut message = Zeroizing::new(Vec::with_capacity(
+            flow_id.as_str().len() + 1 + normalized.len(),
+        ));
+        message.extend_from_slice(flow_id.as_str().as_bytes());
+        message.push(b':');
+        message.extend_from_slice(normalized.as_bytes());
+        hmac_sha256(self.key.as_slice(), &message).to_vec()
+    }
+
+    /// True when `input` (as typed) is the code of `flow_id` whose hash is
+    /// `stored_hash`. Empty input never matches. Compared in constant time.
+    pub fn verify(&self, flow_id: &FlowId, input: &str, stored_hash: &[u8]) -> bool {
+        if normalize_input(input).is_empty() {
+            return false;
+        }
+        constant_time_eq(&self.hash(flow_id, input), stored_hash)
+    }
+}
+
+impl std::fmt::Debug for CodeHasher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CodeHasher(HMAC-SHA-256, <key redacted>)")
+    }
 }
 
 #[cfg(test)]
@@ -127,22 +170,42 @@ mod tests {
         assert_eq!(normalize_input("12a456"), "12a456");
     }
 
+    fn hasher() -> CodeHasher {
+        CodeHasher::new(&MasterKey::from_bytes([9; 32]))
+    }
+
     #[test]
     fn verifies_codes() {
+        let hasher = hasher();
+        let flow = FlowId::generate();
         let code = generate_numeric(CODE_LENGTH);
-        let stored = hash_code(&code);
+        let stored = hasher.hash(&flow, &code);
         assert_eq!(stored.len(), 32);
-        assert!(verify_code(&code, &stored));
-        assert!(verify_code(
-            &format!("{} {}", &code[..3], &code[3..]),
-            &stored
-        ));
-        assert!(!verify_code("", &stored));
-        assert!(!verify_code(" - ", &stored));
-        assert!(!verify_code(&code[..5], &stored));
+        assert!(hasher.verify(&flow, &code, &stored));
+        assert!(hasher.verify(&flow, &format!("{} {}", &code[..3], &code[3..]), &stored));
+        assert!(!hasher.verify(&flow, "", &stored));
+        assert!(!hasher.verify(&flow, " - ", &stored));
+        assert!(!hasher.verify(&flow, &code[..5], &stored));
         let other = if code == "000000" { "000001" } else { "000000" };
-        assert!(!verify_code(other, &stored));
-        assert!(!verify_code(&code, &[]));
-        assert!(!verify_code(&code, &stored[..31]));
+        assert!(!hasher.verify(&flow, other, &stored));
+        assert!(!hasher.verify(&flow, &code, &[]));
+        assert!(!hasher.verify(&flow, &code, &stored[..31]));
+    }
+
+    #[test]
+    fn hashes_are_keyed_and_bound_to_the_flow() {
+        let hasher = hasher();
+        let flow = FlowId::generate();
+        let stored = hasher.hash(&flow, "123456");
+        // Not a plain SHA-256 of the code: a dump can't be reversed without
+        // the master key.
+        assert_ne!(stored, crate::crypto::sha256(b"123456").to_vec());
+        // Another flow's row, or another master key, never matches.
+        assert!(!hasher.verify(&FlowId::generate(), "123456", &stored));
+        let other_key = CodeHasher::new(&MasterKey::from_bytes([10; 32]));
+        assert!(!other_key.verify(&flow, "123456", &stored));
+        // Clones share the key.
+        assert!(hasher.clone().verify(&flow, "123 456", &stored));
+        assert!(format!("{hasher:?}").contains("redacted"));
     }
 }

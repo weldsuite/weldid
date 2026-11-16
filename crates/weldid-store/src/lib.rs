@@ -38,6 +38,7 @@ pub mod client_assertions;
 pub mod codes;
 mod error;
 pub mod flows;
+pub mod instance_settings;
 pub mod maintenance;
 pub mod outbox;
 pub mod refresh_tokens;
@@ -93,5 +94,11 @@ impl Store {
     /// Starts a transaction for writes that must happen together.
     pub async fn begin(&self) -> Result<Transaction<'static, Postgres>> {
         Ok(self.pool.begin().await?)
+    }
+
+    /// Runs `select 1`: the database answers (readiness checks).
+    pub async fn ping(&self) -> Result<()> {
+        sqlx::query("select 1").execute(&self.pool).await?;
+        Ok(())
     }
 }

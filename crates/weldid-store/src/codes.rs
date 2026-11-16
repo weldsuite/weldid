@@ -1,6 +1,8 @@
 //! `codes`: one-time codes sent by email, owned by a flow. See
 //! ARCHITECTURE.md ("Flows"): 6 digits, 10 minutes, at most 5 attempts,
-//! single use, stored as SHA-256, compared in constant time.
+//! single use, stored as HMAC-SHA-256 under a key derived from the master key
+//! (`weldid_core::codes::CodeHasher`; the store never sees the key), compared
+//! in constant time.
 //!
 //! A flow has at most one usable code per purpose (a unique index): sending
 //! a new code deletes the unused one.
@@ -18,8 +20,8 @@ pub struct NewCode {
     pub flow_id: FlowId,
     /// What the code proves (`sign_in`, `verify_email`, …); free text.
     pub purpose: String,
-    /// SHA-256 of the code. A 6-digit code's hash is as good as the code,
-    /// so it is never logged.
+    /// `CodeHasher::hash` of the code (keyed, bound to the flow). Never
+    /// logged: with the master key, it is as good as the code.
     pub code_hash: Vec<u8>,
     pub max_attempts: i32,
     pub expires_at: OffsetDateTime,
@@ -97,7 +99,7 @@ impl Store {
         Ok(true)
     }
 
-    /// Checks a candidate code (its SHA-256) against the flow's usable code
+    /// Checks a candidate code (its `CodeHasher` hash) against the flow's usable code
     /// for `purpose`. The code row is locked for the check, the attempt is
     /// counted before the comparison, and a match consumes the code, so a
     /// code succeeds at most once and concurrent checks can't exceed the
