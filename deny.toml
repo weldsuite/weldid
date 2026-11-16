@@ -15,7 +15,17 @@ version = 2
 # vulnerability gets fixed, not ignored.
 yanked = "deny"
 unmaintained = "all"
-ignore = []
+ignore = [
+  # Marvin (timing of RSA private-key operations) in `rsa` 0.10.0-rc.19,
+  # which only webauthn-rs brings in (crypto-glue 0.2.2, the latest, pins the
+  # rc line and asks for a `sha2` feature the fixed 0.10.0 dropped, so there
+  # is no upgrade yet). Not reachable here: webauthn-rs uses it to VERIFY
+  # passkey and attestation signatures with public keys; WeldID's own RSA
+  # keys (RS256 ID tokens) are on aws-lc-rs (weldid-server keys.rs). Drop
+  # this as soon as crypto-glue or webauthn-rs moves to rsa >= 0.10.0;
+  # revisit by 2027-02-01 at the latest. Approved by Gert, 2026-11-17.
+  { id = "RUSTSEC-2023-0071", reason = "rsa via webauthn-rs only verifies with public keys; no fixed release usable yet, revisit by 2027-02-01" },
+]
 
 [licenses]
 version = 2
