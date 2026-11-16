@@ -3386,8 +3386,8 @@ dependencies = [
 name = "weldid"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "clap",
+ "time",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -3412,6 +3412,26 @@ dependencies = [
  "toml",
  "unicode-normalization",
  "url",
+ "zeroize",
+]
+
+[[package]]
+name = "weldid-federation"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "base64 0.22.1",
+ "jsonwebtoken",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
+ "tokio",
+ "url",
+ "weldid-core",
+ "weldid-federation",
  "zeroize",
 ]
 
