@@ -304,6 +304,9 @@ pub fn config_problems(
         }
         Err(error) => problems.push(error.to_string()),
     }
+    // Social providers as the federation client sees them (an Apple key
+    // that doesn't parse).
+    problems.extend(crate::signin::federation::config_problems(&config));
     if problems.is_empty() {
         Ok(config)
     } else {

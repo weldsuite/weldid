@@ -77,6 +77,24 @@ pub async fn purge(state: &AppState) {
             Ok(report) => tracing::debug!(%issuer, ?report, "purged"),
             Err(error) => tracing::error!(%issuer, error = %error, "purge failed"),
         }
+        // Started social sign-ins and the identities they stored.
+        match state
+            .store
+            .purge_federation_states(issuer, state.now())
+            .await
+        {
+            Ok(deleted) => tracing::debug!(%issuer, deleted, "federation states purged"),
+            Err(error) => tracing::error!(%issuer, error = %error, "federation purge failed"),
+        }
+        // Expired passkey ceremonies and authenticator-app setups.
+        match state
+            .store
+            .purge_second_factor_leftovers(issuer, state.now())
+            .await
+        {
+            Ok(deleted) => tracing::debug!(%issuer, deleted, "second-factor leftovers purged"),
+            Err(error) => tracing::error!(%issuer, error = %error, "second-factor purge failed"),
+        }
     }
 }
 

@@ -223,6 +223,45 @@ pub fn assess(
     }
 }
 
+/// Whether the session may set up (or change) a second factor now: rule 3,
+/// the class of Zitadel's unauthenticated enrolment advisories.
+///
+/// - The session must pass the assessment for a sensitive action: active
+///   user, a first factor, the verified email the policy asks for, MFA when
+///   it is needed, and a factor proven within [`Requirement::RECENT_WINDOW`].
+///   A user who already has a second factor therefore adds the next one only
+///   from a session that proved one.
+/// - The one exception is forced enrolment: when the only thing missing is
+///   a second factor the user has none of yet (`NeedEnrollment`: the policy
+///   or the client requires MFA), the same checks without MFA must pass, so
+///   a first factor proven within the window lets the person set up their
+///   first second factor.
+///
+/// An identify-only session (no proven factor) never qualifies.
+pub fn may_enroll(
+    user: &UserState,
+    factors: &[ProvenFactor],
+    policy: &Policy,
+    now: OffsetDateTime,
+) -> bool {
+    let recent = Requirement::sensitive_action();
+    match assess(user, factors, policy, &recent, now) {
+        Assessment::Satisfied { .. } => true,
+        Assessment::NeedEnrollment => {
+            let without_mfa = Policy {
+                mfa: MfaPolicy::Optional,
+                ..*policy
+            };
+            let nothing_enrolled = UserState {
+                enrolled_second_factors: Vec::new(),
+                ..user.clone()
+            };
+            assess(&nothing_enrolled, factors, &without_mfa, &recent, now).is_satisfied()
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -766,6 +805,131 @@ mod tests {
             NOW,
         );
         assert_eq!(amr_of(&result), ["fed"]);
+    }
+
+    // ---- Enrolment (rule 3) -----------------------------------------------
+
+    #[test]
+    fn enrolment_needs_a_recent_first_factor() {
+        // Identify-only: nothing proven.
+        assert!(!may_enroll(&user(&[]), &[], &OPTIONAL, NOW));
+        assert!(!may_enroll(&user(&[]), &[], &REQUIRED, NOW));
+        // A second-factor kind alone is not a first factor.
+        assert!(!may_enroll(
+            &user(&[Totp]),
+            &[proof(Totp, 1)],
+            &REQUIRED,
+            NOW
+        ));
+        // A fresh password: the first factor of a forced enrolment.
+        assert!(may_enroll(
+            &user(&[]),
+            &[proof(Password, 2)],
+            &REQUIRED,
+            NOW
+        ));
+        assert!(may_enroll(
+            &user(&[]),
+            &[proof(Password, 2)],
+            &OPTIONAL,
+            NOW
+        ));
+        // Too old.
+        assert!(!may_enroll(
+            &user(&[]),
+            &[proof(Password, 11)],
+            &REQUIRED,
+            NOW
+        ));
+        assert!(!may_enroll(
+            &user(&[]),
+            &[proof(Password, 11)],
+            &OPTIONAL,
+            NOW
+        ));
+        // A disabled user or an unverified email never enrols.
+        let mut disabled = user(&[]);
+        disabled.active = false;
+        assert!(!may_enroll(
+            &disabled,
+            &[proof(Password, 1)],
+            &REQUIRED,
+            NOW
+        ));
+        let mut unverified = user(&[]);
+        unverified.email_verified = false;
+        assert!(!may_enroll(
+            &unverified,
+            &[proof(Password, 1)],
+            &REQUIRED,
+            NOW
+        ));
+    }
+
+    #[test]
+    fn enrolling_another_factor_needs_the_existing_one() {
+        // A password alone can't add a passkey to an account that has TOTP.
+        for policy in [OPTIONAL, REQUIRED] {
+            assert!(!may_enroll(
+                &user(&[Totp, RecoveryCode]),
+                &[proof(Password, 1)],
+                &policy,
+                NOW
+            ));
+            assert!(may_enroll(
+                &user(&[Totp, RecoveryCode]),
+                &[proof(Password, 3), proof(Totp, 2)],
+                &policy,
+                NOW
+            ));
+            // Both proven, but long ago.
+            assert!(!may_enroll(
+                &user(&[Totp]),
+                &[proof(Password, 30), proof(Totp, 29)],
+                &policy,
+                NOW
+            ));
+        }
+    }
+
+    #[test]
+    fn enrolment_is_never_looser_than_a_sensitive_action() {
+        // Whenever the session may do a sensitive action, it may enrol; and
+        // whenever it may enrol, the only thing a sensitive action could
+        // still lack is a second factor the user doesn't have yet.
+        for kinds in factor_lists().into_iter().filter(|kinds| kinds.len() <= 2) {
+            for ages in [[1i64, 2], [1, 30], [30, 31]] {
+                let factors: Vec<ProvenFactor> = kinds
+                    .iter()
+                    .zip(ages)
+                    .map(|(&kind, age)| proof(kind, age))
+                    .collect();
+                for user in users() {
+                    for policy in policies() {
+                        let sensitive = assess(
+                            &user,
+                            &factors,
+                            &policy,
+                            &Requirement::sensitive_action(),
+                            NOW,
+                        );
+                        let enrol = may_enroll(&user, &factors, &policy, NOW);
+                        let context = format!("{user:?} {factors:?} {policy:?} -> {sensitive:?}");
+                        if sensitive.is_satisfied() {
+                            assert!(enrol, "{context}");
+                        }
+                        if enrol && !sensitive.is_satisfied() {
+                            assert_eq!(sensitive, Assessment::NeedEnrollment, "{context}");
+                            assert!(
+                                factors.iter().any(|f| f.kind.is_first_factor()
+                                    && f.at >= NOW - Requirement::RECENT_WINDOW),
+                                "{context}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // ---- Exhaustive enumeration -----------------------------------------

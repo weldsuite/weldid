@@ -119,8 +119,55 @@ id_token_alg = {{ include "weldid.oneOf" (list (printf "%s.idTokenAlg" $where) .
 {{- end }}
 {{- end }}
 
+{{/*
+A social sign-in provider ([[social]]): Google, Microsoft or Apple on one
+issuer. Its secret is an environment variable (weldid.socialSecretEnv).
+*/}}
+{{- define "weldid.socialTable" -}}
+{{- $s := . -}}
+{{- $where := printf "social[%s/%s]" (toString ($s.issuer | default "?")) (toString ($s.provider | default "?")) -}}
+{{- $issuer := required (printf "%s: issuer is required (platform or staff)" $where) $s.issuer -}}
+{{- $provider := required (printf "%s: provider is required (google, microsoft or apple)" $where) $s.provider -}}
+{{- $clientId := required (printf "%s: clientId is required (Apple: the Services ID)" $where) $s.clientId -}}
+{{- if and $s.tenant (ne $provider "microsoft") -}}
+{{- fail (printf "%s: tenant is for Microsoft only" $where) -}}
+{{- end -}}
+{{- if eq $provider "apple" -}}
+{{- range $name := list "teamId" "keyId" -}}
+{{- if not (regexMatch "^[A-Z0-9]{10}$" (toString (index $s $name | default ""))) -}}
+{{- fail (printf "%s: %s is required for Apple, 10 characters of A-Z and 0-9" $where $name) -}}
+{{- end -}}
+{{- end -}}
+{{- else if or $s.teamId $s.keyId -}}
+{{- fail (printf "%s: teamId and keyId are for Apple only" $where) -}}
+{{- end }}
+[[social]]
+issuer = {{ include "weldid.oneOf" (list (printf "%s.issuer" $where) $issuer (list "platform" "staff")) }}
+provider = {{ include "weldid.oneOf" (list (printf "%s.provider" $where) $provider (list "google" "microsoft" "apple")) }}
+client_id = {{ include "weldid.tomlString" $clientId }}
+{{- with $s.tenant }}
+tenant = {{ include "weldid.tomlString" . }}
+{{- end }}
+{{- if eq $provider "apple" }}
+team_id = {{ include "weldid.tomlString" $s.teamId }}
+key_id = {{ include "weldid.tomlString" $s.keyId }}
+{{- end }}
+{{- end }}
+
 {{- define "weldid.config" -}}
 {{- $v := .Values -}}
+{{- /* One social provider per issuer and provider. */ -}}
+{{- $socialSeen := dict -}}
+{{- range $v.social -}}
+{{- $key := printf "%s/%s" (toString (.issuer | default "?")) (toString (.provider | default "?")) -}}
+{{- if hasKey $socialSeen $key -}}
+{{- fail (printf "social: %s is listed twice" $key) -}}
+{{- end -}}
+{{- $_ := set $socialSeen $key true -}}
+{{- end -}}
+{{- if and $v.social $v.networkPolicy.enabled (not $v.networkPolicy.egress.internet.enabled) -}}
+{{- fail "social providers need HTTPS to the internet: set networkPolicy.egress.internet.enabled (their discovery, token and JWKS endpoints), or remove them from social" -}}
+{{- end -}}
 {{- /* One client per issuer and id; one secret variable per client_secret_basic client. */ -}}
 {{- $seen := dict -}}
 {{- $envs := dict -}}
@@ -186,6 +233,10 @@ password_min_length = {{ include "weldid.int" (list (printf "issuers.%s.password
 {{- range $v.clients }}
 
 {{ include "weldid.clientTable" . | trim }}
+{{- end }}
+{{- range $v.social }}
+
+{{ include "weldid.socialTable" . | trim }}
 {{- end }}
 {{- with $v.extraConfig }}
 

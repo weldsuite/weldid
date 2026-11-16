@@ -1,6 +1,10 @@
 //! Every page in representative states (empty, with values, with errors), in
 //! every locale: for the dev-only `/dev/preview` route, the `preview` example
-//! and the tests.
+//! and the tests. The platform issuer has Google, Microsoft and Apple
+//! enabled ([`preview_ui`]). Two-step verification is in [`two_step`].
+
+mod social;
+mod two_step;
 
 use weldid_core::locale::Locale;
 
@@ -99,8 +103,15 @@ fn event(
 }
 
 /// The preview set.
-#[allow(clippy::too_many_lines)] // One literal per state; splitting it up hides nothing.
 pub fn samples() -> Vec<Sample> {
+    let mut samples = base_samples();
+    samples.extend(social::samples());
+    samples.extend(two_step::samples());
+    samples
+}
+
+#[allow(clippy::too_many_lines)] // One literal per state; splitting it up hides nothing.
+fn base_samples() -> Vec<Sample> {
     let email = "sanne@acme.nl".to_owned();
     let flow = "flw_01JD7Q5B2C3D4E5F6G7H8J9K0M".to_owned();
     let mut current = session(
@@ -485,9 +496,15 @@ pub fn samples() -> Vec<Sample> {
     ]
 }
 
+/// The renderer of the previews: `branding`, with Google, Microsoft and
+/// Apple enabled on the platform issuer (none on staff).
+pub fn preview_ui(branding: Branding) -> Result<Ui> {
+    Ui::new(branding)?.with_social("", &weldid_core::social::SocialProvider::ALL)
+}
+
 /// Renders every sample in every locale with the default branding.
 pub fn try_all_pages() -> Result<Vec<(String, Locale, String)>> {
-    let ui = Ui::new(Branding::default())?;
+    let ui = preview_ui(Branding::default())?;
     let mut pages = Vec::new();
     for Sample { name, page, common } in samples() {
         for locale in LOCALES {

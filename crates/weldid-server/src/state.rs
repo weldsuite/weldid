@@ -36,6 +36,9 @@ pub struct AppOptions {
     pub dev_preview: bool,
     /// Where RSA signing keys come from; `None` generates them.
     pub rsa_key_generator: Option<RsaKeyGenerator>,
+    /// The social sign-in client; `None` builds the production one (https
+    /// and public addresses only). Tests point it at a mock provider.
+    pub federation: Option<crate::signin::federation::FederationOverride>,
 }
 
 impl Default for AppOptions {
@@ -43,6 +46,7 @@ impl Default for AppOptions {
         AppOptions {
             password_params: PasswordParams::OWASP,
             dev_preview: false,
+            federation: None,
             rsa_key_generator: None,
         }
     }
@@ -76,6 +80,8 @@ pub enum StartupError {
     Valkey(String),
     #[error("mail: {0}")]
     Mail(#[from] weldid_mail::Error),
+    #[error("{0}")]
+    Social(String),
     #[error(
         "passkeys.rp_id is {configured:?} but this install was started with {recorded:?}. \
          Changing the RP ID orphans every passkey: nobody could sign in with one again. \
@@ -113,6 +119,9 @@ pub struct AppState {
     pub codes: CodeHasher,
     /// The emails' brand: product name and logo URL.
     pub mail_branding: Arc<MailBranding>,
+    /// Social sign-in: the enabled providers per issuer and the one
+    /// outbound client they share (rule 11).
+    pub social: Arc<crate::signin::federation::SocialRuntime>,
     pub(crate) assets: Arc<HashMap<String, Asset>>,
     pub(crate) dev_preview: bool,
 }
@@ -177,11 +186,20 @@ impl AppState {
             }
             None => None,
         };
-        let ui = Ui::new(Branding {
+        let social = crate::signin::federation::SocialRuntime::from_config(
+            &config,
+            clock.clone(),
+            options.federation.clone(),
+        )
+        .map_err(StartupError::Social)?;
+        let mut ui = Ui::new(Branding {
             product_name: config.branding.product_name.clone(),
             accent: config.branding.accent.as_deref().map(long_hex),
             logo_svg,
         })?;
+        for issuer in Issuer::ALL {
+            ui = ui.with_social(issuer.path_prefix(), &social.providers(issuer))?;
+        }
         let assets: HashMap<String, Asset> = ui
             .assets()
             .into_iter()
@@ -221,6 +239,7 @@ impl AppState {
             clients: Arc::new(clients),
             codes,
             mail_branding: Arc::new(mail_branding),
+            social: Arc::new(social),
             assets: Arc::new(assets),
             dev_preview: options.dev_preview,
         })
@@ -301,17 +320,21 @@ impl AppState {
         Ok(())
     }
 
-    /// The second factors `user` has enrolled. None yet: phase 2 (TOTP,
-    /// passkeys, recovery codes) reads them here, and every assessment picks
-    /// them up. (A plain future now; an `async fn` once it reads the
-    /// database.)
-    pub fn enrolled_second_factors(
+    /// The second factors `user` has enrolled (a confirmed authenticator
+    /// app, passkeys, unused recovery codes), read from the database on
+    /// every call: every assessment (sign-in steps, account pages, code
+    /// issuance, the token endpoint, refresh) sees a factor enrolled or
+    /// removed a moment ago.
+    pub async fn enrolled_second_factors(
         &self,
         issuer: Issuer,
         user: &User,
-    ) -> impl Future<Output = Result<Vec<FactorKind>, AppError>> + Send + use<> {
-        let _ = (self, issuer, user);
-        std::future::ready(Ok(Vec::new()))
+    ) -> Result<Vec<FactorKind>, AppError> {
+        Ok(self
+            .store
+            .enrolled_second_factors(issuer, &user.id)
+            .await?
+            .kinds())
     }
 
     /// What the assessment needs to know about `user`, read now.

@@ -25,3 +25,5 @@ hex.workspace = true
 idna = "1.1.0"
 # Wipes key material and passwords from memory when they are dropped.
 zeroize = "1.9.1"
+# TOTP (RFC 6238) for authenticator apps: HMAC-SHA-1, 6 digits, 30 seconds.
+totp-rs = { version = "6.0.0", default-features = false, features = ["alloc", "zeroize"] }

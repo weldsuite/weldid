@@ -7,8 +7,10 @@
 //! | `P/signup` (GET, POST) | [`signup`] |
 //! | `P/verify` (GET, POST), `P/verify/resend` | [`verify`] |
 //! | `P/forgot` (GET, POST), `P/reset` (GET, POST), `P/reset/resend` | [`reset`] |
-//! | `P/mfa` (GET, POST) | [`mfa`] |
+//! | `P/mfa` (GET, POST), `P/mfa/recovery`, `P/mfa/enroll` (GET), `P/mfa/enroll/totp`, `P/mfa/enroll/totp/confirm`, `P/mfa/continue` | [`mfa`] |
+//! | `P/passkey/login/options`, `P/passkey/login`, `P/mfa/passkey/options`, `P/mfa/passkey`, `P/mfa/enroll/passkey/options`, `P/mfa/enroll/passkey` | [`passkey`] |
 //! | `P/logout` (GET, POST) | [`logout`] |
+//! | `P/federation/…` (social sign-in) | [`federation`] |
 //!
 //! Every step after the first names its flow (`flow`), which must belong to
 //! the browser's session ([`load_step`]); the auth request a sign-in serves
@@ -25,9 +27,11 @@
 //! mail relay only when an account exists.
 
 pub mod complete;
+pub mod federation;
 pub mod login;
 pub mod logout;
 pub mod mfa;
+pub mod passkey;
 pub mod reset;
 pub mod signup;
 pub mod verify;
@@ -89,6 +93,17 @@ pub fn routes() -> Router<AppState> {
         .route("/verify", get(verify::page).post(verify::submit))
         .route("/verify/resend", post(verify::resend))
         .route("/mfa", get(mfa::page).post(mfa::submit))
+        .route("/mfa/recovery", post(mfa::recovery))
+        .route("/mfa/passkey/options", post(passkey::verify_options))
+        .route("/mfa/passkey", post(passkey::verify))
+        .route("/mfa/enroll", get(mfa::enroll))
+        .route("/mfa/enroll/totp", post(mfa::enroll_totp))
+        .route("/mfa/enroll/totp/confirm", post(mfa::enroll_totp_confirm))
+        .route("/mfa/enroll/passkey/options", post(passkey::enroll_options))
+        .route("/mfa/enroll/passkey", post(passkey::enroll))
+        .route("/mfa/continue", post(mfa::continue_sign_in))
+        .route("/passkey/login/options", post(passkey::login_options))
+        .route("/passkey/login", post(passkey::login))
         .route("/forgot", get(reset::forgot_page).post(reset::forgot))
         .route("/reset", get(reset::page).post(reset::submit))
         .route("/reset/resend", post(reset::resend))

@@ -405,6 +405,11 @@ pub async fn bind_user(
             store
                 .move_pending_auth_requests(&mut *tx, issuer, session.id(), &replacement.id, now)
                 .await?;
+            // An outside identity waiting for this sign-in ("connect your
+            // account") moves along too.
+            store
+                .move_pending_federation_links(&mut *tx, issuer, session.id(), &replacement.id, now)
+                .await?;
             store
                 .append_audit_event(
                     &mut *tx,

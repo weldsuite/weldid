@@ -50,10 +50,13 @@ flowchart LR
 | Access and ID tokens | Clients and resource servers; not stored by WeldID | ES256 JWTs, 10-minute access tokens, `typ: at+jwt`, audience per client |
 | Signing keys | `signing_keys`, private key sealed | AES-256-GCM under the master key, AAD bound to the key id. Rotated every 90 days (ARCHITECTURE § Signing keys) |
 | Master key `WELDID_MASTER_KEY` | Environment, from OpenBao through External Secrets | Never in the database, config or logs. It seals every other secret at rest |
-| TOTP secrets (phase 2) | `users` or a factor table, sealed | Sealed with the master key. A used time step can't be replayed |
-| Passkey credentials (phase 2) | Public keys in the database | Bound to the RP ID (the install's registrable domain) |
-| Recovery codes (phase 2) | Hashed | 10 one-time codes |
-| Federation secrets (phase 3 and 5) | Sealed in the database | Sealed with the master key. Apple's client secret is signed per request from the `.p8` key |
+| TOTP secrets | `totp_credentials`, sealed | AES-256-GCM under the master key, AAD bound to issuer, user and credential (a row copied to another user doesn't open). A time step is accepted once, and never one at or before the last accepted step (ARCHITECTURE § Second factors) |
+| Passkey credentials | `webauthn_credentials`: public keys, counters, flags | Bound to the RP ID (`passkeys.rp_id`) and the origin `public_url`; a counter that goes backwards is refused and audited |
+| Passkey ceremony state | `passkey_ceremonies`, sealed | Never sent to the browser. Sealed with the master key (AAD: issuer, ceremony, session, purpose), bound to the session, single use, 5 minutes |
+| Recovery codes | `recovery_codes`: HMAC-SHA-256 under a key derived from the master key, bound to the user | 10 one-time codes of 49 bits, shown once; each used with one UPDATE |
+| Federation secrets (phase 3 and 5) | Social providers' client secrets and Apple's `.p8` key: environment (`WELDID_SOCIAL_*`); phase 5 connections: sealed in the database | Never logged or shown. Apple's client secret is signed per request from the `.p8` key and lives five minutes |
+| Started outside sign-ins | `federation_states`: SHA-256 of the state and of the binding cookie; the nonce and PKCE verifier, and a verified identity waiting for its next step, sealed | Sealed with the master key, AAD bound to the row (`weldid:federation-state:{id}`, `weldid:federation-identity:{id}`). 10 minutes, consumed once; the browser holds only the `__Host-weldid_fed` binding cookie |
+| Linked identities | `federated_identities`: provider, the provider's `iss` and `sub`, the email it gave last | The key of a link is the provider's id of the person, never the email. Removed with the user |
 | Client credentials | `client_secret_basic`: environment, hashed with Argon2id in memory at start. `private_key_jwt`: public keys in the config | Secrets never logged. Assertion `jti` replay cache in `client_assertions` |
 | Personal data | `users` (email, names, picture, locale), `audit_events` (IP, user agent) | Returned only to the user, to clients by scope, and to the WeldSuite backend through the admin API |
 | Audit trail | `audit_events`, shipped to Loki | Append-only: a trigger refuses UPDATE, and DELETE is reserved for the retention job |
@@ -92,9 +95,12 @@ flowchart LR
 5. **WeldID to SMTP.** Emails carry codes. The MTA is trusted to deliver
    them; the links in them are built from `public_url` only.
 6. **WeldID to outside IdPs (phase 3 and 5).** Every response from an IdP is
-   untrusted input: tokens and assertions are verified, and discovery and JWKS
-   URLs go through one outbound client that refuses internal addresses
-   (rules 7 and 11).
+   untrusted input: tokens and assertions are verified, and discovery, token
+   and JWKS URLs go through one outbound client that refuses internal
+   addresses (rules 7 and 11). The browser's return from an IdP is untrusted
+   too: it is bound to the browser and session that started the sign-in by a
+   single-use state row and a binding cookie (rule 6, ARCHITECTURE §
+   Federation).
 7. **Browser to WeldID.** Cookies are `__Host-` prefixed, every POST carries a
    CSRF token, every page sends a strict CSP (ARCHITECTURE § Sign-in UI).
 8. **Relying parties to WeldID.** Plain OAuth 2.0 and OpenID Connect, with
@@ -147,6 +153,10 @@ ARCHITECTURE § Sign-in UI, § Flows.
 | D | Mass sign-ups, code emails as a spam cannon | Sign-ups per IP (10 per hour), code sends per email (5 per hour); lockouts are temporary only, so an attacker can delay a user but not lock them out for good |
 | E | Acting on an account after typing only its email (enrolling a factor, renaming, linking) | An identified user lives in the flow, not the session; every change needs a proven factor (rules 3 and 12) |
 | E | A policy switched off in the config (self-registration, a method) is still reachable by direct request | Checked by the handler that does the work (rule 2) |
+| E | A session that proved only a password gets tokens where a second factor is needed (issuer policy, an enrolled factor, `acr_values=mfa`): by abandoning the second step and starting a new request, with `prompt=none`, or by refreshing after the account got a second factor or the issuer started requiring one | The assessment reads the user's enrolled factors on every call (authorize, code issuance, token endpoint, refresh, account pages) and is never cached; `prompt=none` answers `interaction_required` (rule 2) |
+| S | Brute force of authenticator or recovery codes, or a code seen over someone's shoulder replayed | Every check counts against the sign-in limits per account and IP before it runs; a TOTP time step and a recovery code are used with one atomic UPDATE, so each works once even when requests race (rule 4) |
+| E | Forced enrolment used to add an attacker's factor: an identify-only session, a stale one, or one that hasn't proved the factor the account already has | `may_enroll`: a factor proven in the last 10 minutes and, when the account has a second factor, that factor; setups and ceremonies are bound to the session that started them (rule 3) |
+| S | A passkey assertion made for another site or RP ID, by a cloned key, or replayed | The origin must be `public_url`, the RP ID hash `passkeys.rp_id`, user verification is required, the challenge comes from the session's single-use sealed ceremony, the counter must move forward; the credential must belong to the user (second step) or carry a user handle of this issuer (passkey sign-in) |
 
 ### Account pages
 
@@ -155,6 +165,8 @@ ARCHITECTURE § Sign-in UI (`P/account`).
 | | Threat | Counter |
 |---|---|---|
 | S | Someone at an unlocked, signed-in browser changes the password, email or factors | Sensitive actions need a factor proven in the last 10 minutes; adding or removing a factor sends the user an email (rule 3) |
+| D | A user removes their last second factor where the issuer requires one, and can't sign in again | Refused, in the transaction that locks the user's factors |
+| E | A passkey id from another account renames or removes that passkey | Every passkey query names the signed-in user and the issuer (rule 13) |
 | T | A link or cross-site form changes settings (enrolling a factor on page load) | POST only, CSRF token, `Origin` check, explicit user action; a GET never changes state (rule 3) |
 | T | The email is changed to an address the user does not control and marked verified | The code goes to the new address; only the code check sets `email_verified` (rule 14) |
 | R | A user denies changing a factor | Audit trail; factor added and removed emails |
@@ -183,17 +195,24 @@ off.
 
 ### Federation (phase 3 social, phase 5 enterprise SSO)
 
-Not in ARCHITECTURE.md yet. Design in the plan (`weldid-auth-server.md`,
-Federation).
+ARCHITECTURE § Federation. Social sign-in (Google, Microsoft, Apple) is built;
+enterprise SSO (OIDC, SAML) is phase 5 and its rows below are design.
 
 | | Threat | Counter |
 |---|---|---|
-| S | An attacker's IdP identity is linked to a victim's account by email | No automatic linking by email; sign in to the existing account first. Exception: an SSO connection on its DNS-proven domain (rule 6) |
-| S | A callback started in the attacker's browser is finished in the victim's (login CSRF), or replayed | State is single use, 10 minutes, bound to the session cookie and provider (rule 6) |
-| S | An ID token or SAML assertion from one IdP is accepted for another connection | Issuer, audience and signing key bound to the connection the sign-in started with (rule 7) |
+| S | An attacker's IdP identity is linked to a victim's account by email (Zitadel GHSA-992q-9gwp-7r79), including through an IdP that doesn't verify emails (Microsoft's `email` claim) | Never linked by email: the link is (provider, `iss`, `sub`). A vouched-for email of an existing account gets the "sign in to connect" page, and the identity links only after that account's sign-in completes in the same session, second factor included, with a first factor proven after the identity arrived. An email the provider doesn't vouch for is proven by a code to the mailbox before anything is created or linked. Exception (phase 5): an SSO connection on its DNS-proven domain (rule 6) |
+| S | Pre-account takeover: an attacker creates an account (or a link) for a victim's address before the victim signs up | A provider's email becomes an account only when the provider vouches for it (Google, Apple) or the mailbox answered a code. A later sign-up with a password for that address finds it taken and goes through sign-in |
+| S | A callback started in the attacker's browser is finished in the victim's (login CSRF, Zitadel GHSA-fphg-99ff-7qrp), or replayed (GHSA-g4r8-mp7g-85fq) | The state row is consumed first, in one conditional `UPDATE`, lives 10 minutes, and is bound to the provider, the binding cookie (only its hash stored) and, for a GET, the session. Every refusal is the error page, never a redirect (rule 6) |
+| S | An identity linked on an identify-only session, or to someone who only typed an email (Zitadel GHSA-g8gj-gq47-xgf4, GHSA-738m-7888-jfv8) | Linking from the account page needs a signed-in user with a factor proven in the last 10 minutes; its callback links only to that user in that session. There is no "external account not found, register it" step a request can forge: the identity never leaves the server |
+| S | A forged or replayed proof of an outside sign-in (Zitadel GHSA-jh3m-cr2x-qp88) | The browser never carries one: the identity stays sealed on the state row (AEAD, AAD bound to the row) and is used once, by the session that started the sign-in. Apple's cross-site `form_post` stores it and hands over to a same-site `GET` that checks the session; a finish URL in another browser is refused |
+| S | A provider the operator turned off still signs people in or links them (Zitadel GHSA-j4g7-v4m4-77px) | The provider is read from the config at every start, callback, finish, code check and pending link; a removed one is refused at once |
+| S | An ID token or SAML assertion from one IdP is accepted for another connection | Issuer, audience and signing key bound to the provider or connection the sign-in started with; the route's provider must be the state's (rule 7) |
+| T | Apple's unsigned `user` field names someone else | Read only to prefill a new account's name, never to identify anyone |
+| E | A person locks themselves out by disconnecting their only way in | Unlinking needs a recent factor and is refused when no password, passkey or other linked identity is left |
 | T | A token without `exp`, `iat` or `aud`, or a SAML response with two assertions | Missing claims are rejected; exactly one signed assertion; exact audience and destination; replay cache; fuzzed parsers (rule 7) |
 | R | A workspace admin denies changing an SSO connection | Audit trail of connection changes made through the admin API |
-| I | A hostile customer IdP's discovery URL points into the cluster | One outbound client that refuses internal addresses after DNS and on redirects, NetworkPolicy egress limits (rule 11) |
+| I | A hostile customer IdP's discovery URL, or the endpoints a provider's discovery document names, point into the cluster | One outbound client (`weldid-federation::SafeHttpClient`) that resolves names itself and refuses private, loopback, link-local, CGNAT and other internal addresses after DNS, follows no redirects, https only; no request parameter names a URL; NetworkPolicy egress limits (rule 11) |
+| I | The callback URL (code, state) leaks through a page | Pages after a callback never repeat its code or state; the state is spent anyway, and the code is useless without the PKCE verifier on the server |
 | D | A slow or huge IdP response ties up workers | Timeouts and response size limits on the outbound client |
 | E | A workspace claims a domain it does not own and takes over its users | Domain proven by DNS TXT record before the connection is used for routing or linking |
 
@@ -221,6 +240,16 @@ ARCHITECTURE § Signing keys, § Configuration.
   app's host, can ask the browser for an assertion for that RP ID. WeldID
   accepts an assertion only when its client data names WeldID's own origin,
   but a compromised sibling host can still phish a user with a passkey prompt.
+  The platform and staff issuers share the RP ID; a credential is looked up
+  per issuer, so a platform passkey never signs in to the staff issuer.
+- **Passkeys need the page's script.** The passkey forms stay hidden without
+  it, and every page works without passkeys. The options requests are JSON
+  POSTs with the CSRF token in a header, rate-limited per IP; a sign-in page
+  with autofill (conditional mediation) starts one ceremony per load, which
+  replaces the session's previous one.
+- **Recovery codes are a way in.** Whoever holds a written-down code and the
+  password gets in, once per code. They are shown once, and the user is
+  emailed when a new set is made.
 - **Losing the master key loses every sealed secret.** Signing keys (new ones
   can be generated; every signed-in user signs in again), TOTP secrets (users
   enrol again), federation secrets (entered again). Back it up outside the
@@ -264,10 +293,21 @@ ARCHITECTURE § Signing keys, § Configuration.
 - **Volumetric denial of service** is handled in front of WeldID, not by it.
   Argon2id makes each password check expensive by design.
 - **Social providers are US companies.** Whether an install shows Google,
-  Microsoft and Apple is an install setting (OPS-012); the EU default is open.
+  Microsoft and Apple is an install setting (OPS-012): a provider is on only
+  when the operator lists it, and none are listed by default.
+- **A provider account is as strong as the provider.** Whoever controls a
+  person's Google, Microsoft or Apple account signs in as them once linked;
+  WeldID's own second factor still applies on top when enrolled or required.
+  Microsoft never vouches for emails and Apple's relay addresses stop
+  forwarding when the person removes WeldID at Apple: an account made that way
+  is told to keep another way in (unlinking the last one is refused).
+- **The binding cookie of an Apple sign-in is `SameSite=None`.** Apple's
+  `form_post` is cross-site, so that cookie is sent on cross-site requests for
+  its 10 minutes. It grants nothing alone: it only matches one state row, and
+  the finish step also needs the session cookie.
 - **Dependencies are trusted.** rustls on aws-lc-rs, RustCrypto `argon2`,
-  `jsonwebtoken`, `sqlx`, `minijinja`, and later `webauthn-rs`,
-  `openidconnect` and `samael`. cargo-deny, a daily cargo-audit and Renovate
+  `jsonwebtoken`, `sqlx`, `minijinja`, `webauthn-rs` (RustCrypto, no
+  OpenSSL), `totp-rs`, `qrcodegen`, and later `openidconnect` and `samael`. cargo-deny, a daily cargo-audit and Renovate
   keep them current (rule 18).
 - **Not built yet.** Most of this document describes the design. Until the
   tests in docs/rules.md exist, a rule is a decision, not a guarantee.

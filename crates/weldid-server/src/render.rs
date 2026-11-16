@@ -189,16 +189,25 @@ pub fn render_page(state: &AppState, ctx: PageCtx<'_>, page: Page) -> Response {
         }),
         user_email: ctx.user_email,
     };
+    // A form that starts a social sign-in ends in a redirect to the
+    // provider, which `form-action` must allow.
+    let starts_social = matches!(
+        page,
+        Page::LoginEmail(_) | Page::Signup(_) | Page::AccountLinked(_)
+    );
     match state.ui.render(page, ctx.request.locale.locale, &common) {
         Ok(html) => {
             let mut response = (ctx.status, Html(html)).into_response();
-            if let Some(source) = ctx
+            let mut sources: Vec<String> = ctx
                 .auth_request
                 .and_then(|ar| form_action_source(&ar.redirect_uri))
-            {
-                response
-                    .extensions_mut()
-                    .insert(FormActionSources(vec![source]));
+                .into_iter()
+                .collect();
+            if starts_social {
+                sources.extend(state.social.form_action_sources(issuer));
+            }
+            if !sources.is_empty() {
+                response.extensions_mut().insert(FormActionSources(sources));
             }
             response
         }

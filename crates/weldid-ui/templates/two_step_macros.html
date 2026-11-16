@@ -1,0 +1,90 @@
+{% import "macros.html" as ui %}
+
+{#- A form the script completes with a passkey ceremony: it asks
+    `data-options` for the WebAuthn options (JSON, the CSRF token in a
+    header), runs the browser's ceremony (`data-passkey` "create" or "get")
+    and posts the answer in `credential`. Hidden until the script finds
+    WebAuthn in the browser; with `fallback`, a note shows instead when it
+    can't. With `conditional`, the script also offers the passkeys in the
+    autofill of the page's `username webauthn` field. The caller renders
+    the submit button. -#}
+{% macro passkey_form(action, options, mode, fallback=false, with_name=false, conditional=false) -%}
+<div class="passkey-box" data-passkey-box>
+  <form method="post" action="{{ prefix }}{{ action }}" data-passkey="{{ mode }}" data-options="{{ prefix }}{{ options }}"{% if conditional %} data-conditional{% endif %} hidden>
+    {{ ui.hidden(with_ar=true) }}
+    <input type="hidden" name="credential" value="">
+    {%- if with_name %}<input type="hidden" name="name" value="">{% endif %}
+    {{ caller() }}
+    <p class="field-error passkey-error" role="alert" data-passkey-error hidden>{{ ui.icon("circle-alert") }}<span>{{ t("passkey.cancelled") }}</span></p>
+  </form>
+  {% if fallback %}
+  <p class="hint passkey-unsupported" data-passkey-unsupported>{{ ui.icon("info") }}<span>{{ t("passkey.unsupported") }}</span></p>
+  {% endif %}
+</div>
+{%- endmacro %}
+
+{#- The QR code of the otpauth URI as one SVG path, with its quiet zone. -#}
+{% macro qr_code(qr) -%}
+{%- if qr.size > 0 %}
+{%- set side = qr.size + 8 %}
+<div class="qr-box">
+  <svg class="qr" viewBox="-4 -4 {{ side }} {{ side }}" role="img" aria-label="{{ t("totp_setup.qr_label") }}" shape-rendering="crispEdges" focusable="false"><rect class="qr-bg" x="-4" y="-4" width="{{ side }}" height="{{ side }}"/><path class="qr-fg" d="{{ qr.path }}"/></svg>
+</div>
+{%- endif %}
+{%- endmacro %}
+
+{#- Setting up an authenticator app: scan, or type the key; then the first
+    code. Posts to the sign-in or the account route. -#}
+{% macro totp_setup_body(page) -%}
+<ol class="setup-steps">
+  <li>
+    <span class="step-number" aria-hidden="true">1</span>
+    <div class="step-main">
+      <p class="step-title">{{ t("totp_setup.step_scan") }}</p>
+      <p class="step-text">{{ t("totp_setup.step_scan_lead") }}</p>
+      {{ qr_code(page.qr) }}
+      <details class="manual-key"{% if page.qr.size == 0 %} open{% endif %}>
+        <summary>{{ t("totp_setup.cant_scan") }}</summary>
+        <p class="step-text">{{ t("totp_setup.key_lead") }}</p>
+        <div class="secret-key">
+          <code id="totp-key">{{ page.secret }}</code>
+          <button type="button" class="btn btn-ghost btn-sm" data-copy="totp-key" data-copied="{{ t("copy.done") }}" hidden>{{ ui.icon("copy") }}<span>{{ t("copy.key") }}</span></button>
+        </div>
+      </details>
+    </div>
+  </li>
+  <li>
+    <span class="step-number" aria-hidden="true">2</span>
+    <div class="step-main">
+      <p class="step-title">{{ t("totp_setup.step_code") }}</p>
+      <p class="step-text">{{ t("totp_setup.step_code_lead") }}</p>
+      <form method="post" action="{{ prefix }}{{ "/account/two-step/totp/confirm" if page.in_account else "/mfa/enroll/totp/confirm" }}" class="stack">
+        {{ ui.hidden(with_ar=not page.in_account) }}
+        <input type="hidden" name="setup" value="{{ page.setup }}">
+        {{ ui.code_field(t("field.totp_code"), autosubmit=false) }}
+        {{ ui.submit(t("totp_setup.submit"), "btn-primary btn-block" if not page.in_account else "btn-primary") }}
+      </form>
+    </div>
+  </li>
+</ol>
+{%- endmacro %}
+
+{#- The recovery codes, shown once, with copy and download. -#}
+{% macro recovery_codes_body(page) -%}
+<div class="codes-box">
+  <ol class="codes" id="recovery-codes" aria-label="{{ t("codes.list_label") }}">
+    {% for code in page.codes %}
+    <li><code>{{ code }}</code></li>
+    {% endfor %}
+  </ol>
+  <div class="codes-actions">
+    <button type="button" class="btn btn-outline btn-sm" data-copy="recovery-codes" data-copied="{{ t("copy.done") }}" hidden>{{ ui.icon("copy") }}<span>{{ t("codes.copy") }}</span></button>
+    <a class="btn btn-outline btn-sm" href="{{ page.download }}" download="{{ t("codes.filename") }}">{{ ui.icon("download") }}<span>{{ t("codes.download") }}</span></a>
+  </div>
+</div>
+<ul class="tips">
+  <li>{{ ui.icon("check") }}<span>{{ t("codes.tip_once") }}</span></li>
+  <li>{{ ui.icon("check") }}<span>{{ t("codes.tip_store") }}</span></li>
+  <li>{{ ui.icon("check") }}<span>{{ t("codes.tip_shown_once") }}</span></li>
+</ul>
+{%- endmacro %}

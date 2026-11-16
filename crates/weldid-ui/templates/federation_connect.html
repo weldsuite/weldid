@@ -1,0 +1,32 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("connect.title") }}{% endblock %}
+{% block card %}
+<div class="card-head">
+  <h1>{{ t("connect.title") }}</h1>
+  <p class="lead">{{ tb("connect.lead", provider=page.provider_name) }}</p>
+</div>
+<div class="identity">
+  <span class="avatar" aria-hidden="true">{{ page.email[:1]|upper }}</span>
+  <span class="identity-email">{{ page.email }}</span>
+</div>
+{{ ui.errors(page.errors) }}
+<form method="post" action="{{ prefix }}/login/password" class="stack">
+  {{ ui.hidden(flow=page.flow) }}
+  {{ ui.username(page.email) }}
+  {{ ui.field("password", t("field.password"), type="password", autocomplete="current-password", icon_name="lock", toggle=true, aside_href=href("/forgot"), aside_label=t("methods.forgot")) }}
+  {{ ui.submit(t("connect.submit", provider=page.provider_name)) }}
+</form>
+<div class="divider"><span>{{ t("common.or") }}</span></div>
+<form method="post" action="{{ prefix }}/login/code/send">
+  {{ ui.hidden(flow=page.flow) }}
+  {{ ui.submit(t("methods.email_code"), "btn-outline btn-block", "mail") }}
+</form>
+<p class="aside-note">{{ ui.icon("info") }}<span>{{ t("connect.note", provider=page.provider_name) }}</span></p>
+{% endblock %}
+{% block card_foot %}
+<div class="card-foot">
+  <span>{{ t("connect.not_you") }}</span>
+  <a class="link" href="{{ href("/login") }}">{{ t("connect.other_account") }}</a>
+</div>
+{% endblock %}

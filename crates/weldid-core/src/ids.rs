@@ -80,6 +80,12 @@ id_type!(CodeId, "cod");
 id_type!(RefreshTokenId, "rt");
 id_type!(RefreshFamilyId, "rtf");
 id_type!(KeyId, "key");
+// Second factors (phase 2): an authenticator app, a passkey, one recovery
+// code, and a passkey ceremony or authenticator-app setup in progress.
+id_type!(TotpCredentialId, "otp");
+id_type!(PasskeyId, "pk");
+id_type!(RecoveryCodeId, "rc");
+id_type!(CeremonyId, "cer");
 
 #[cfg(test)]
 mod tests {

@@ -16,7 +16,9 @@ use crate::render::RequestCtx;
 use crate::state::AppState;
 
 /// The audit kinds the page shows (`weldid_ui::SecurityEvent::kind`).
-pub const SHOWN_KINDS: [&str; 12] = [
+pub const SHOWN_KINDS: [&str; 17] = [
+    "identity_linked",
+    "identity_unlinked",
     "sign_in",
     "sign_in_failed",
     "sign_out",
@@ -29,6 +31,9 @@ pub const SHOWN_KINDS: [&str; 12] = [
     "profile_updated",
     "account_created",
     "locked_out",
+    "second_factor_added",
+    "second_factor_removed",
+    "recovery_code_used",
 ];
 /// How far back the page looks.
 pub const WINDOW: Duration = Duration::days(90);

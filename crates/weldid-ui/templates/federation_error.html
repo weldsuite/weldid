@@ -1,0 +1,13 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t(page.title, provider=page.provider_name) }}{% endblock %}
+{% block card %}
+<div class="status-icon status-icon-danger">{{ ui.icon("triangle-alert") }}</div>
+<div class="card-head">
+  <h1>{{ t(page.title, provider=page.provider_name) }}</h1>
+  <p class="lead">{{ t(page.message, provider=page.provider_name) }}</p>
+</div>
+{% if page.action %}
+<a class="btn btn-primary btn-block" href="{{ page.action.href }}">{{ t(page.action.label) }}</a>
+{% endif %}
+{% endblock %}

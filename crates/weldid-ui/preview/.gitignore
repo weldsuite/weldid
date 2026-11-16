@@ -2,7 +2,7 @@
 # regenerated locally:
 #   cargo run -p weldid-ui --example preview -- <pages_dir>
 #   node crates/weldid-ui/tools/screenshots.cjs <pages_dir> crates/weldid-ui/preview
-# Only this representative set (~1.4 MB) is committed.
+# Only this representative set (~2.6 MB) is committed.
 *.png
 !login_email.en.light.png
 !login_email.nl.dark.png
@@ -23,3 +23,16 @@
 !login_methods-brand.en.light.png
 !login_methods.en.phone.png
 !account_sessions.en.phone.png
+!account_linked.en.light.png
+!federation_connect.en.light.png
+!federation_verify.nl.dark.png
+!federation_error.en.dark.png
+!mfa_challenge.en.light.png
+!mfa_challenge-passkey.nl.dark.png
+!mfa_enroll.en.light.png
+!totp_setup.en.light.png
+!totp_setup.en.phone.png
+!recovery_codes.en.dark.png
+!account_two_step.en.light.png
+!account_two_step-required.nl.dark.png
+!account_two_step.en.phone.png

@@ -291,8 +291,8 @@ pub async fn password(
 }
 
 /// True when one of the user's last sign-ins came from this IP and user
-/// agent.
-async fn is_known_device(
+/// agent (also for social sign-in, `federation`).
+pub(crate) async fn is_known_device(
     state: &AppState,
     user: &User,
     ctx: &RequestCtx,

@@ -5,6 +5,7 @@
 use serde::Serialize;
 
 use crate::links;
+use crate::two_step::{AccountTwoStep, MfaChallenge, MfaEnroll, RecoveryCodes, TotpSetup};
 
 /// One field's error: the input's `name` and the message key.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -278,6 +279,77 @@ pub struct AccountSecurity {
     pub events: Vec<SecurityEvent>,
 }
 
+/// A social sign-in provider: its id (`google`, `microsoft`, `apple`; the
+/// brand icon and the route) and its brand name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SocialOption {
+    pub id: String,
+    pub name: String,
+}
+
+/// One outside account linked to the signed-in account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LinkedIdentityItem {
+    /// The id posted to unlink it (`fid_…`).
+    pub id: String,
+    /// `google`, `microsoft` or `apple`.
+    pub provider: String,
+    pub provider_name: String,
+    /// The email the provider gave last.
+    pub email: Option<String>,
+    /// Unix seconds.
+    pub linked_at: i64,
+    /// Unix seconds.
+    pub last_used_at: Option<i64>,
+}
+
+/// `P/account/linked`: the outside accounts the person signs in with, and
+/// the enabled providers they can still connect.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AccountLinked {
+    /// Unix seconds; relative times are measured from it.
+    pub now: i64,
+    pub linked: Vec<LinkedIdentityItem>,
+    pub available: Vec<SocialOption>,
+    pub notice: Option<String>,
+    pub errors: Errors,
+}
+
+/// A provider vouched for an email that already has an account: sign in to
+/// that account (password or code, then any second factor) to connect the
+/// provider. Never linked by email alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct FederationConnect {
+    /// The `sign_in` flow of that address (posted to `P/login/password` and
+    /// `P/login/code/send`).
+    pub flow: String,
+    pub email: String,
+    pub provider_name: String,
+    pub errors: Errors,
+}
+
+/// The code that proves an address a provider didn't verify. Worded so it
+/// doesn't say whether the address has an account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct FederationVerify {
+    pub flow: String,
+    pub email: String,
+    pub provider_name: String,
+    pub notice: Option<String>,
+    pub errors: Errors,
+}
+
+/// A sign-in with a provider that didn't work. `title` and `message` are
+/// message keys whose text names the provider (`{provider}`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct FederationError {
+    pub title: String,
+    pub message: String,
+    pub provider_name: String,
+    /// A local path only.
+    pub action: Option<ErrorAction>,
+}
+
 /// Every page WeldID renders, with its context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
@@ -297,6 +369,15 @@ pub enum Page {
     AccountEmailVerify(AccountEmailVerify),
     AccountSessions(AccountSessions),
     AccountSecurity(AccountSecurity),
+    AccountLinked(AccountLinked),
+    FederationConnect(FederationConnect),
+    FederationVerify(FederationVerify),
+    FederationError(FederationError),
+    MfaChallenge(MfaChallenge),
+    MfaEnroll(MfaEnroll),
+    TotpSetup(TotpSetup),
+    RecoveryCodes(RecoveryCodes),
+    AccountTwoStep(AccountTwoStep),
 }
 
 impl Page {
@@ -318,6 +399,15 @@ impl Page {
             Page::AccountEmailVerify(_) => "account_email_verify",
             Page::AccountSessions(_) => "account_sessions",
             Page::AccountSecurity(_) => "account_security",
+            Page::AccountLinked(_) => "account_linked",
+            Page::FederationConnect(_) => "federation_connect",
+            Page::FederationVerify(_) => "federation_verify",
+            Page::FederationError(_) => "federation_error",
+            Page::MfaChallenge(_) => "mfa_challenge",
+            Page::MfaEnroll(_) => "mfa_enroll",
+            Page::TotpSetup(_) => "totp_setup",
+            Page::RecoveryCodes(_) => "recovery_codes",
+            Page::AccountTwoStep(_) => "account_two_step",
         }
     }
 
@@ -332,6 +422,10 @@ impl Page {
             Page::AccountPassword(_) => Some("password"),
             Page::AccountSessions(_) => Some("sessions"),
             Page::AccountSecurity(_) => Some("security"),
+            Page::AccountLinked(_) => Some("linked"),
+            Page::AccountTwoStep(_) => Some("two_step"),
+            Page::TotpSetup(page) if page.in_account => Some("two_step"),
+            Page::RecoveryCodes(page) if page.in_account => Some("two_step"),
             _ => None,
         }
     }
@@ -340,6 +434,8 @@ impl Page {
         match self {
             Page::AccountSessions(page) => page.now,
             Page::AccountSecurity(page) => page.now,
+            Page::AccountLinked(page) => page.now,
+            Page::AccountTwoStep(page) => page.now,
             _ => 0,
         }
     }
@@ -357,10 +453,19 @@ impl Page {
             Page::AccountPassword(page) => Some(&page.errors),
             Page::AccountEmailVerify(page) => Some(&page.errors),
             Page::AccountSessions(page) => Some(&page.errors),
+            Page::AccountLinked(page) => Some(&page.errors),
+            Page::FederationConnect(page) => Some(&page.errors),
+            Page::FederationVerify(page) => Some(&page.errors),
+            Page::MfaChallenge(page) => Some(&page.errors),
+            Page::MfaEnroll(page) => Some(&page.errors),
+            Page::TotpSetup(page) => Some(&page.errors),
+            Page::AccountTwoStep(page) => Some(&page.errors),
             Page::CheckEmail(_)
             | Page::LogoutConfirm(_)
             | Page::Error(_)
-            | Page::AccountSecurity(_) => None,
+            | Page::AccountSecurity(_)
+            | Page::FederationError(_)
+            | Page::RecoveryCodes(_) => None,
         }
     }
 
@@ -373,14 +478,17 @@ impl Page {
         }
         let first = match self {
             Page::LoginEmail(_) | Page::Forgot(_) => "email",
-            Page::LoginMethods(_) => "password",
+            Page::LoginMethods(_) | Page::FederationConnect(_) => "password",
             Page::LoginCode(_)
+            | Page::FederationVerify(_)
             | Page::VerifyEmail(_)
             | Page::Reset(_)
-            | Page::AccountEmailVerify(_) => "code",
+            | Page::AccountEmailVerify(_)
+            | Page::TotpSetup(_) => "code",
             Page::Signup(_) => "given_name",
             Page::AccountPassword(page) if page.has_password => "current_password",
             Page::AccountPassword(_) => "new_password",
+            Page::MfaChallenge(page) if page.method != "passkey" => "code",
             _ => return None,
         };
         Some(first.to_owned())
@@ -401,10 +509,22 @@ impl Page {
             Page::AccountPassword(page) => page.notice.as_deref(),
             Page::AccountEmailVerify(page) => page.notice.as_deref(),
             Page::AccountSessions(page) => page.notice.as_deref(),
+            Page::AccountLinked(page) => page.notice.as_deref(),
+            Page::FederationVerify(page) => page.notice.as_deref(),
+            Page::MfaChallenge(page) => page.notice.as_deref(),
+            Page::RecoveryCodes(page) => page.notice.as_deref(),
+            Page::AccountTwoStep(page) => page.notice.as_deref(),
             _ => None,
         };
         keys.extend(notice);
         if let Page::Error(page) = self {
+            keys.push(&page.title);
+            keys.push(&page.message);
+            if let Some(action) = &page.action {
+                keys.push(&action.label);
+            }
+        }
+        if let Page::FederationError(page) = self {
             keys.push(&page.title);
             keys.push(&page.message);
             if let Some(action) = &page.action {
@@ -459,6 +579,24 @@ impl Page {
                 {
                     page.retry_path = None;
                 }
+            }
+            Page::FederationError(page) => {
+                if page
+                    .action
+                    .as_ref()
+                    .is_some_and(|action| !links::is_local_path(&action.href))
+                {
+                    page.action = None;
+                }
+            }
+            Page::TotpSetup(page) => {
+                if !page.qr.is_well_formed() {
+                    page.qr = crate::two_step::QrCode::default();
+                }
+            }
+            // Always the codes as a text file, never a URL from elsewhere.
+            Page::RecoveryCodes(page) => {
+                page.download = crate::two_step::RecoveryCodes::download_href(&page.codes);
             }
             _ => {}
         }

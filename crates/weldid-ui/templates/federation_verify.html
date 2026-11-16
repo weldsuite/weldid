@@ -1,0 +1,23 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("fed_verify.title") }}{% endblock %}
+{% block card %}
+<div class="card-head">
+  <h1>{{ t("fed_verify.title") }}</h1>
+  <p class="lead">{{ tb("fed_verify.lead", provider=page.provider_name, email=page.email) }}</p>
+</div>
+{{ ui.notice(page.notice) }}
+{{ ui.errors(page.errors) }}
+<form method="post" action="{{ prefix }}/federation/verify" class="stack">
+  {{ ui.hidden(flow=page.flow) }}
+  {{ ui.code_field(t("field.code")) }}
+  {{ ui.submit(t("verify.submit")) }}
+</form>
+{{ ui.resend(prefix ~ "/federation/verify/resend", page.flow) }}
+{% endblock %}
+{% block card_foot %}
+<div class="card-foot">
+  <span>{{ t("fed_verify.other_way") }}</span>
+  <a class="link" href="{{ href("/login") }}">{{ t("common.back_to_sign_in") }}</a>
+</div>
+{% endblock %}

@@ -14,6 +14,7 @@ pub mod admin;
 pub mod audit;
 pub mod clients;
 pub mod error;
+pub mod factors;
 pub mod jobs;
 pub mod keys;
 pub mod middleware;
@@ -82,7 +83,9 @@ fn issuer_routes(state: &AppState, issuer: Issuer, extra: Router<AppState>) -> R
         Router::new()
             .merge(oidc::routes(state))
             .merge(signin::routes())
+            .merge(signin::federation::routes())
             .merge(account::routes())
+            .merge(account::linked::routes())
             .route("/assets/{name}", get(render::asset))
             .merge(extra),
     )

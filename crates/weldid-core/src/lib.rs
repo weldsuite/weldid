@@ -15,6 +15,9 @@ pub mod ids;
 pub mod issuer;
 pub mod locale;
 pub mod password;
+pub mod recovery;
+pub mod social;
+pub mod totp;
 
 pub use error::{Error, Result};
 pub use issuer::Issuer;

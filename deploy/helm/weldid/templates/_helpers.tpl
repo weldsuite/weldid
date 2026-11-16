@@ -219,6 +219,15 @@ in a map are left out.
 {{- printf "WELDID_CLIENT_SECRET_%s" (regexReplaceAll "[^A-Z0-9]" (upper .id) "_") }}
 {{- end }}
 
+{{/*
+The environment variable a social provider's secret is read from:
+WELDID_SOCIAL_<ISSUER>_<PROVIDER>_SECRET (Google, Microsoft: the client
+secret), WELDID_SOCIAL_<ISSUER>_APPLE_KEY (Apple: the .p8 key).
+*/}}
+{{- define "weldid.socialSecretEnv" -}}
+{{- printf "WELDID_SOCIAL_%s_%s_%s" (upper (toString .issuer)) (upper (toString .provider)) (ternary "KEY" "SECRET" (eq (toString .provider) "apple")) }}
+{{- end }}
+
 {{/* Secret name of a `secrets` entry. Takes (list $ entry "name"). */}}
 {{- define "weldid.secretName" -}}
 {{- $root := index . 0 }}
@@ -266,6 +275,15 @@ extraEnv.
       name: {{ $ref.existingSecret | default $.Values.secrets.existingSecret | required (printf "clients %s: secret.existingSecret or secrets.existingSecret is required" .id) }}
       key: {{ $ref.key | default $env }}
 {{- end }}
+{{- end }}
+{{- range .Values.social }}
+{{- $env := include "weldid.socialSecretEnv" . }}
+{{- $ref := .secret | default dict }}
+- name: {{ $env }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $ref.existingSecret | default $.Values.secrets.existingSecret | required (printf "social %s/%s: secret.existingSecret or secrets.existingSecret is required" (toString .issuer) (toString .provider)) }}
+      key: {{ $ref.key | default $env }}
 {{- end }}
 - name: RUST_LOG
   value: {{ .Values.logLevel | quote }}

@@ -1,0 +1,26 @@
+{% extends "account.html" if page.in_account else "auth.html" %}
+{% import "macros.html" as ui %}
+{% import "two_step_macros.html" as ts %}
+{% block title %}{{ t("totp_setup.title") }}{% endblock %}
+{% block card %}
+<a class="back" href="{{ href("/mfa/enroll") }}">{{ ui.icon("chevron-left") }}<span>{{ t("code.back") }}</span></a>
+<div class="card-head">
+  <h1>{{ t("totp_setup.title") }}</h1>
+  <p class="lead">{{ t("totp_setup.lead") }}</p>
+</div>
+{{ ui.errors(page.errors) }}
+{{ ts.totp_setup_body(page) }}
+{% endblock %}
+{% block content %}
+<a class="back" href="{{ prefix }}/account/two-step">{{ ui.icon("chevron-left") }}<span>{{ t("two_step.back") }}</span></a>
+<div class="page-head">
+  <h1>{{ t("totp_setup.title") }}</h1>
+  <p>{{ t("totp_setup.lead") }}</p>
+</div>
+{{ ui.errors(page.errors) }}
+<section class="section">
+  <div class="section-body">
+    {{ ts.totp_setup_body(page) }}
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,31 @@
+{% extends "account.html" if page.in_account else "auth.html" %}
+{% import "macros.html" as ui %}
+{% import "two_step_macros.html" as ts %}
+{% block title %}{{ t("codes.title") }}{% endblock %}
+{% block card %}
+{{ ui.notice(page.notice) }}
+<div class="card-head">
+  <h1>{{ t("codes.title") }}</h1>
+  <p class="lead">{{ t("codes.lead") }}</p>
+</div>
+{{ ts.recovery_codes_body(page) }}
+<form method="post" action="{{ prefix }}/mfa/continue">
+  {{ ui.hidden(with_ar=true) }}
+  {{ ui.submit(t("codes.saved")) }}
+</form>
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ t("codes.title") }}</h1>
+  <p>{{ t("codes.lead") }}</p>
+</div>
+{{ ui.notice(page.notice) }}
+<section class="section">
+  <div class="section-body">
+    {{ ts.recovery_codes_body(page) }}
+  </div>
+  <div class="section-foot">
+    <a class="btn btn-primary btn-sm" href="{{ prefix }}/account/two-step">{{ t("codes.saved") }}</a>
+  </div>
+</section>
+{% endblock %}

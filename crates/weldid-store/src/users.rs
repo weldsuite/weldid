@@ -345,10 +345,10 @@ impl Store {
     }
 
     /// Deletes a user: anonymises the row (email `deleted+<id>@invalid`, no
-    /// name, password, picture, locale or metadata, status `deleted`) and
-    /// revokes every session and refresh token of the user, in one
-    /// transaction. The id stays, so audit events keep pointing at it. False
-    /// when there is no live user.
+    /// name, password, picture, locale or metadata, status `deleted`),
+    /// revokes every session and refresh token of the user and unlinks its
+    /// outside identities, in one transaction. The id stays, so audit events
+    /// keep pointing at it. False when there is no live user.
     pub async fn soft_delete_user<'a>(
         &self,
         db: impl Acquire<'a, Database = Postgres>,
@@ -376,6 +376,11 @@ impl Store {
             return Ok(false);
         }
         crate::sessions::revoke_user_sessions_in(&mut tx, issuer, id, None, now).await?;
+        // Linked outside identities go too (they hold the provider's email).
+        self.delete_user_linked_identities(&mut *tx, issuer, id)
+            .await?;
+        // So do second factors (sealed TOTP secrets, passkeys, recovery codes).
+        crate::second_factors::delete_second_factors_in(&mut tx, issuer, id).await?;
         tx.commit().await?;
         Ok(true)
     }

@@ -1,0 +1,47 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% import "two_step_macros.html" as ts %}
+{% block title %}{{ t("enroll.title") }}{% endblock %}
+{% block card %}
+<div class="status-icon">{{ ui.icon("shield-check") }}</div>
+<div class="card-head">
+  <h1>{{ t("enroll.title") }}</h1>
+  {% if page.asked_by_app and client_name %}
+  <p class="lead">{{ tb("enroll.lead_client", client=client_name) }}</p>
+  {% elif page.asked_by_app %}
+  <p class="lead">{{ t("enroll.lead_app") }}</p>
+  {% else %}
+  <p class="lead">{{ t("enroll.lead_required") }}</p>
+  {% endif %}
+</div>
+{{ ui.errors(page.errors) }}
+<div class="choices">
+  <form method="post" action="{{ prefix }}/mfa/enroll/totp">
+    {{ ui.hidden(with_ar=true) }}
+    <button type="submit" class="choice">
+      <span class="row-icon">{{ ui.icon("smartphone") }}</span>
+      <span class="row-main">
+        <span class="row-title">{{ t("two_step.totp_title") }}</span>
+        <span class="row-meta">{{ t("enroll.totp_lead") }}</span>
+      </span>
+      {{ ui.spinner() }}{{ ui.icon("chevron-right", "row-chevron") }}
+    </button>
+  </form>
+  {% call ts.passkey_form("/mfa/enroll/passkey", "/mfa/enroll/passkey/options", "create", with_name=true) %}
+    <button type="submit" class="choice">
+      <span class="row-icon">{{ ui.icon("fingerprint") }}</span>
+      <span class="row-main">
+        <span class="row-title">{{ t("enroll.passkey_title") }}</span>
+        <span class="row-meta">{{ t("enroll.passkey_lead") }}</span>
+      </span>
+      {{ ui.spinner() }}{{ ui.icon("chevron-right", "row-chevron") }}
+    </button>
+  {% endcall %}
+</div>
+<p class="fine-print enroll-note">{{ t("enroll.note") }}</p>
+{% endblock %}
+{% block card_foot %}
+<div class="card-foot">
+  <a class="link" href="{{ href("/login") }}">{{ t("mfa.other_account") }}</a>
+</div>
+{% endblock %}

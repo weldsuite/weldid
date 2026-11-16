@@ -16,4 +16,6 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 aws-lc-rs.workspace = true
+# The authenticator-app QR code, drawn as an SVG path (no image, no inline style).
+qrcodegen = "1.8.0"
 time.workspace = true

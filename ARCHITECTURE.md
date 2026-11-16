@@ -17,6 +17,7 @@ as the code that changes the contract.
 | `weldid-store` | Postgres schema (`migrations/`), typed repositories, the test database harness | core |
 | `weldid-mail` | `Mailer` trait, SMTP and in-memory mailers, the auth email catalog and its rendering (en, nl) | core |
 | `weldid-ui` | Page templates, the stylesheet, small TS modules, i18n catalogs (en, nl), `render(page, ctx)` | core |
+| `weldid-federation` | WeldID as an OpenID Connect client of outside identity providers (Google, Microsoft, Apple; later enterprise OIDC): discovery, the authorization request (state, nonce, PKCE), the token request, ID token validation (rule 7), and the one outbound HTTP client (rule 11). Keeps no state but caches; its crate documentation is the contract for what the server stores and checks | core |
 | `weldid-server` | HTTP: OIDC endpoints, sign-in flows, account pages, admin API, middleware, signing keys, token minting, rate limiting, `AppState` | all of the above |
 | `weldid` (bin) | CLI (clap): `serve`, `migrate`, `check-config` (every problem, exit 1), `keys rotate [--issuer]`, `admin user create\|disable\|enable\|revoke-sessions`, `admin staff add --email --name [--roles a,b]` (no password: the person sets one at `/staff/forgot`); `--config` or `WELDID_CONFIG`; JSON logs on stderr (`--log-format text`), `RUST_LOG`; exit codes 0 done, 1 configuration, 2 arguments, 3 runtime failure, 4 no such user, 5 email taken | server |
 
@@ -105,13 +106,38 @@ jwks = { keys = [] }                        # public keys for private_key_jwt (i
 grant_types = ["client_credentials"]
 scopes = ["weldid:users.read", "weldid:users.write", "weldid:sessions", "weldid:events.read"]
 audience = ["weldid-admin"]
+
+# Social sign-in (see "Federation"): one table per enabled provider and issuer.
+# Listed = enabled; none by default (OPS-012: the operator decides whether an
+# install offers these US providers).
+[[social]]
+issuer = "platform"
+provider = "google"                         # google | microsoft | apple
+client_id = "123.apps.googleusercontent.com"
+
+[[social]]
+issuer = "platform"
+provider = "microsoft"
+client_id = "6731de76-14a6-49ae-97bc-6eba6914391e"
+tenant = "common"                           # common (default) | organizations | consumers | a tenant id
+
+[[social]]
+issuer = "platform"
+provider = "apple"
+client_id = "com.example.weldid"            # the Services ID
+team_id = "ABCDE12345"
+key_id = "KEY1234567"
 ```
 
 Secrets (environment): `WELDID_DATABASE_URL`, `WELDID_MASTER_KEY` (32 bytes,
 base64), `WELDID_SMTP_URL`, `WELDID_VALKEY_URL` (optional; without it rate
 limits are per replica), and `WELDID_CLIENT_SECRET_<CLIENT_ID>` for
 `client_secret_basic` clients (stored as an Argon2id hash in memory at start;
-never logged).
+never logged). Per social provider: `WELDID_SOCIAL_<ISSUER>_<PROVIDER>_SECRET`
+(Google, Microsoft: WeldID's client secret there) or
+`WELDID_SOCIAL_<ISSUER>_APPLE_KEY` (Apple: the `.p8` key, a PKCS#8 PEM, from
+which WeldID signs Apple's client secret per token request); a listed provider
+without its secret, or an Apple key that doesn't parse, fails the config.
 
 Switches (environment, not secrets): `WELDID_DEV_PREVIEW=1` serves
 `/dev/preview` (every page in every state; never in production), and
@@ -121,8 +147,10 @@ other than the one it recorded (see "Instance settings").
 ## Ids
 
 Random, never reused, `prefix_` + 26 Crockford base32 characters (128 bits):
-`usr_`, `ses_`, `ar_`, `flw_`, `cod_`, `rt_`, `rtf_` (refresh family), `key_`;
-and, never stored as rows, `at_` (an access token's `jti`) and `err_` (the
+`usr_`, `ses_`, `ar_`, `flw_`, `cod_`, `rt_`, `rtf_` (refresh family), `key_`,
+`fst_` (a started outside sign-in), `fid_` (a linked outside identity),
+`otp_` (an authenticator app), `pk_` (a passkey), `rc_` (one recovery code),
+`cer_` (a passkey ceremony in progress); and, never stored as rows, `at_` (an access token's `jti`) and `err_` (the
 reference an internal error shows and logs). Ids are not secrets. Anything
 that grants access (session cookie, authorization codes, refresh tokens) is a
 separate 256-bit random token, and only its SHA-256 is stored; one-time codes
@@ -135,11 +163,26 @@ See `crates/weldid-store/migrations/`. Tables: `users`, `sessions`,
 `signing_keys`, `client_assertions` (jti replay cache), `audit_events`
 (append-only: a trigger refuses UPDATE; DELETE only by the retention job),
 `outbox_events` (the admin event feed), `instance_settings` (install-wide
-values the server records; the one table without `issuer`).
+values the server records; the one table without `issuer`),
+`federated_identities` (an outside identity linked to a user: unique on
+issuer, provider, the provider's `iss` and `sub`; the email the provider gave
+last, shown and never matched on) and `federation_states` (one row per
+started outside sign-in; see "Federation"). Second factors (see "Second
+factors"): `totp_credentials` (an authenticator app: the secret sealed, a
+setup bound to the session that started it until a code confirms it,
+`last_used_step`; at most one confirmed per user), `webauthn_credentials`
+(passkeys: credential id unique per issuer, the user handle, webauthn-rs's
+`Passkey` as JSON, the name, counter and backup flags), `recovery_codes`
+(keyed HMAC per code, `used_at`) and `passkey_ceremonies` (the sealed state
+of a WebAuthn ceremony, bound to its session).
 
 Retention (the background jobs): expired auth requests, flows, codes and
 assertion ids, and dead sessions and refresh tokens (`Store::purge_expired`,
-every 10 minutes); audit events after 365 days and outbox events after 30
+every 10 minutes), and expired federation states with any identity they held
+(`Store::purge_federation_states`, at the same time), and expired passkey
+ceremonies and authenticator-app setups (`Store::purge_second_factor_leftovers`,
+at the same time); a deleted user's linked identities and second factors go
+with the deletion; audit events after 365 days and outbox events after 30
 days (every 6 hours). A feed consumer that is down longer than 30 days
 resyncs from the admin API.
 
@@ -178,6 +221,13 @@ value instead (with a warning).
   returns `Satisfied { amr, acr, auth_time }`, `Refused` (inactive user),
   `NeedFirstFactor`, `NeedEmailVerification`, `NeedSecondFactor { allowed }`,
   `NeedEnrollment` (MFA required, nothing enrolled) or `NeedReauth`.
+  `user` is read fresh for every call (`AppState::user_state`), the second
+  factors the user has set up included (`Store::enrolled_second_factors`: a
+  confirmed app, passkeys, unused recovery codes), so a factor enrolled or
+  removed a moment ago counts at once on every path: the sign-in steps
+  (`finish`), authorize, the token endpoint, refresh and the account pages
+  (`SignedIn`). Having a second factor makes MFA required for that user even
+  where the issuer's policy is optional.
 - `Requirement` comes from the request: `max_age`, `prompt=login` (a factor
   proven after the auth request was created), `acr_values` (`mfa`), and
   "recent" (a factor within 10 minutes) for sensitive account actions.
@@ -200,6 +250,160 @@ a 6-digit code is reversed from a database dump in milliseconds).
 Enumeration rule: known and unknown emails get the same pages, the same
 status codes and similar timing (unknown users still run a dummy Argon2id
 verify; "send a code" to an unknown email sends nothing but answers the same).
+
+## Second factors
+
+Three kinds, in `weldid-core` (`totp`, `recovery`), `weldid-store`
+(migration `0003_second_factors.sql`) and `weldid-server::factors` (shared by
+the sign-in step, enrolment and the account page):
+
+- **Authenticator app (TOTP, RFC 6238)**: HMAC-SHA-1, 6 digits, 30-second
+  steps, one step of skew either way. The secret is 160 random bits, shown
+  once as a QR code (an SVG path drawn by `qrcodegen`, no image, no inline
+  style) and as the base32 key, and stored sealed with the master key (AAD
+  `weldid:totp:{issuer}:{user}:{id}`). A setup starts with a POST, is bound to
+  the session that started it, lives 15 minutes and is confirmed by a code
+  from the app. A code is accepted only for a time step later than the last
+  accepted one (`use_totp_step`, one UPDATE), so a code works once even when
+  two requests race.
+- **Passkeys (WebAuthn, `webauthn-rs` 0.6, no OpenSSL)**: RP ID
+  `passkeys.rp_id` (the public host or a registrable parent of it; checked by
+  `weldid check-config`, recorded at first start), the only accepted origin
+  `public_url`, user verification required, discoverable credentials
+  preferred. A passkey is a first factor ("Sign in with a passkey", and in the
+  email field's autofill: `autocomplete="username webauthn"` with conditional
+  mediation) and a second factor. Ceremony state lives on the server only:
+  serialised, sealed with the master key (AAD names the issuer, ceremony,
+  session and purpose), stored in `passkey_ceremonies` bound to the session,
+  taken with `DELETE … RETURNING` (single use), 5 minutes, one per session and
+  purpose. A signature counter that doesn't move forward is refused and
+  audited (`passkey_counter_regressed`). Each ceremony has two requests: the
+  page's script POSTs JSON to `…/options` with the session's CSRF token in
+  `X-CSRF-Token` (`CsrfJson`: `Origin` checked, `application/json` only) and
+  gets the options; it runs `navigator.credentials.create/get` and posts the
+  answer as the `credential` field of an ordinary form, which the server
+  answers with a page or a redirect. An options request the step doesn't allow
+  gets `403` JSON; the script then posts the form as it is and the server
+  says where to go.
+- **Recovery codes**: 10 per set, `xxxxx-xxxxx` from 30 unambiguous
+  characters (49 bits), stored as HMAC-SHA-256 under a key derived from the
+  master key over user id and the normalised code. The first app or passkey
+  of an account comes with a set, shown once (a list, a copy button, a
+  `data:text/plain` download); a new set replaces the old one; removing the
+  last app or passkey removes them. A code is used with one UPDATE, so it
+  works once even when two requests race. Unused codes count as an enrolled
+  second factor (they exist only beside an app or a passkey).
+
+Every change of a user's factors runs in one transaction that first locks
+the user's row (`lock_second_factors`), appends its audit event
+(`second_factor_added`, `second_factor_removed`) and `user.updated` to the
+outbox, and emails the user afterwards (`SecondFactorAdded`,
+`SecondFactorRemoved`). Setting up or changing a factor needs
+`assessment::may_enroll`: a factor proven in the last 10 minutes and, when
+the user already has a second factor, that factor proven (the sensitive
+action requirement); the one exception is forced enrolment
+(`NeedEnrollment`), where a recent first factor lets the person set up their
+first second factor. An identify-only session never qualifies. When the
+issuer requires MFA, the last app or passkey can't be removed. Every second
+factor check (TOTP, recovery code, passkey) counts against the sign-in limits
+per account and per IP before it runs.
+
+## Federation (social sign-in)
+
+"Continue with Google / Microsoft / Apple" (`[[social]]`; enterprise OIDC and
+SAML come in phase 5). `weldid-federation` speaks the protocol;
+`weldid-server::signin::federation` follows the contract in that crate's
+documentation step by step. Rules 6, 7 and 11.
+
+**Start** (`POST P/federation/{provider}/start`, CSRF token; the provider must
+be enabled on the route's issuer, else 404): a sign-in for an auth request
+(`ar`), or linking (`purpose=link`: a signed-in user with a factor proven in
+the last 10 minutes, else through `P/login` first). `Federation::begin` makes
+`state`, `nonce` and a PKCE verifier (256 random bits each). The server stores
+a `federation_states` row: `state_hash` (SHA-256; the state itself is never
+stored), issuer, the browser's session, `binding_hash`, the provider, the
+purpose (and the auth request, or the user being linked), the pending
+authorization sealed with the master key (AAD
+`weldid:federation-state:{id}`), and an expiry 10 minutes out. The browser
+gets a 303 to the provider and the binding cookie `__Host-weldid_fed` (a fresh
+256-bit token, only its SHA-256 stored; `HttpOnly; Secure; Path=/;
+Max-Age=600`, `SameSite=Lax`, or `None` for Apple's cross-site `form_post`).
+The pages with provider buttons add the providers' authorization endpoints to
+`form-action`.
+
+**Callback** (`GET P/federation/{provider}/callback`; Apple:
+`POST`), in this order, any failure being the error page (400), never a
+redirect: (1) the row by `state_hash` and issuer; (2) consumed in one
+conditional `UPDATE` (not consumed, not expired) before anything else, even
+when the provider answered `error=` (a state works once); (3) the route's
+provider is the row's and still enabled; (4) the binding cookie's SHA-256
+equals `binding_hash` (constant time), and for a GET the session is the row's;
+(5) the response mode is the one asked for, the pending authorization opens,
+and `Federation::complete` redeems the code and validates the ID token. The
+binding cookie is cleared on every callback response. The identity
+(provider, the provider's `iss` and `sub`, email, `email_verified`, profile)
+stays on the server: when it has to wait for a later request it is sealed on
+the row (AAD `weldid:federation-identity:{id}`) with what it waits for
+(`awaiting`), and that request uses it once (`used_at`), in the same session.
+The pages after a callback never repeat its code or state (their language
+links point at the sign-in page).
+
+**Apple** posts its callback cross-site (`form_post`): no session cookie, no
+CSRF token, Apple's `Origin`. That one route takes no `CsrfForm`; the state
+row and the binding cookie (`SameSite=None`) do the job. It runs steps 1 to 5,
+stores the identity (`awaiting = finish`) and answers 303 to
+`GET P/federation/apple/finish?s={row id}`, a same-site request with the
+session cookie, which uses the row only for the session that started it.
+Apple's unsigned `user` field (the name, first sign-in only) prefills the
+name, nothing more.
+
+**Outcomes** of a sign-in, looked up by (issuer, provider, `iss`, `sub`),
+**never by email**:
+
+- Linked to an active user: `last_used_at` and the email as last seen are
+  updated, the session is bound (`bind_user`, `Federated`, amr `fed`), the
+  "new sign-in" email goes out as for a password, and `finish` decides the
+  rest (second factor, verification, the code). A disabled user gets the
+  "account disabled" page.
+- Not linked, the provider vouches for the email (`email_verified`; Google's
+  and Apple's flag, never Microsoft's) and no account has it: with
+  self-registration, a new account (address verified, names from the
+  provider, no password) and the link, in one transaction (`account_created`,
+  `identity_linked`, `user.created`), then bound and finished.
+- Not linked, vouched-for email of an existing account: nothing is linked.
+  The identity waits on the row (`awaiting = link`, the account's id) and the
+  "you already have an account" page asks the person to sign in to it
+  (password or code, `P/login/password`, `P/login/code/send`, with a
+  `sign_in` flow). When that sign-in is complete, second factor included,
+  `finish` links the identity (`link_pending`), provided a first factor was
+  proven in this session after the identity was stored. If another user's
+  sign-in replaces the session, the waiting identity moves to the new session
+  with the pending auth requests; it only ever links to the account it waits
+  for.
+- Not linked, email not vouched for: the address is proven by a code first
+  (`P/federation/verify`), and the page is the same whether it has an account
+  (rule 15). No account: a verification code, and the code creates the account
+  (verified) and links. An active account: a sign-in code, and the code signs
+  in to that account (`email`, as on the sign-in page) with the identity
+  waiting as above. A disabled account or closed registration: a code that
+  never matches.
+- No email at all: the error page; nothing is created.
+
+**Linked accounts** (`P/account/linked`): the user's identities (provider,
+email as last seen, when linked and last used) and the enabled providers not
+yet linked. Connecting starts a sign-in with `purpose=link`; its callback
+links to the signed-in user who started it, in that session, or answers that
+the identity is linked to another account (never moved). Disconnecting
+(`P/account/linked/unlink`, recent factor) is refused when it would leave no
+way to sign in: no password, no passkey and no other linked identity (an
+email code doesn't count: a mailbox is a recovery channel, and an Apple relay
+address stops forwarding once Apple is gone). Linking and unlinking append
+`identity_linked` / `identity_unlinked` and `user.updated`. Refused callbacks
+are audited `federation_failed` with a reason, never a secret.
+
+A provider removed from the config is refused at once: its button goes, start
+and callback answer as for any unknown provider, and a waiting identity of it
+is never linked.
 
 ## HTTP surface
 
@@ -289,9 +493,21 @@ only (RFC 8252 7.3).
 | GET, POST | `P/forgot` | `email`, `ar` | `reset_password` flow; code to an active account, a decoy otherwise; the reset page either way |
 | GET | `P/reset` | `?flow=` | The reset page of a flow of this session |
 | POST | `P/reset`, `P/reset/resend` | `flow`, `code`, `password` | The password is checked first (a refused one costs no attempt), then the code. Success: new password, every session and refresh token of the user revoked, `password_reset` audit, "password changed" email, a fresh session bound (`email`), `finish` |
-| GET, POST | `P/mfa` | | Second factors arrive in phase 2: "two-step verification needed, not available yet" (403). Staff (MFA required) can't sign in until then |
+| POST | `P/passkey/login/options`, `P/passkey/login` | JSON; `credential`, `ar` | Sign in with a passkey (discoverable; the button and the email field's autofill). Options rate-limited per IP like authorization requests; the answer per IP, then per account once the credential names one. Success binds the session (`Passkey`: possession and user verification, so MFA), "new sign-in" email, `finish`. A failure shows the email step with a message |
+| GET | `P/mfa` | `?ar=`, `?method=totp\|passkey\|recovery` | For `NeedSecondFactor`: the challenge with the chosen (else the first) of the account's methods and links to the others. `NeedEnrollment` → `P/mfa/enroll`; anything else → `finish` decides. Without a signed-in session → `P/login` |
+| POST | `P/mfa`, `P/mfa/recovery` | `code`, `ar` | An authenticator code (a time step once) or a recovery code (once). Rate-limited per account and IP before the check; success adds the factor to the session (`mfa_verified` audit; `recovery_code_used` with the codes left) and `finish` |
+| POST | `P/mfa/passkey/options`, `P/mfa/passkey` | JSON; `credential`, `ar` | A passkey of the signed-in user as the second step (`allowCredentials` = the user's passkeys); rate-limited like codes |
+| GET | `P/mfa/enroll` | `?ar=` | For `NeedEnrollment` (the issuer or `acr_values=mfa` needs a second factor and the account has none) with a first factor proven in the last 10 minutes (`may_enroll`; else `P/login`): choose an authenticator app or a passkey |
+| POST | `P/mfa/enroll/totp`, `P/mfa/enroll/totp/confirm` | `ar`; `setup`, `code` | Starts a setup (a POST; a GET never does) and shows the QR code and key; the first code confirms it (rate-limited), proves it in the session and shows the recovery codes once |
+| POST | `P/mfa/enroll/passkey/options`, `P/mfa/enroll/passkey` | JSON; `credential`, `name`, `ar` | Registers a passkey, proves it in the session, shows the recovery codes once |
+| POST | `P/mfa/continue` | `ar` | After the recovery codes: `finish` |
 | GET | `P/logout` | | Sign-out confirmation (GET signs nobody out) |
 | POST | `P/logout` | | Revokes the session and its refresh tokens, clears the cookie, `session.revoked`, → `P/login` |
+| POST | `P/federation/{provider}/start` | `ar`, or `purpose=link` | An enabled provider of this issuer (else 404); rate-limited like authorization requests. Stores the state row, sets the binding cookie, 303 to the provider (see "Federation") |
+| GET | `P/federation/{provider}/callback` | `state`, `code` or `error` | Google, Microsoft: the callback checks (state row, consumed first, provider, binding cookie and session), then the outcome |
+| POST | `P/federation/{provider}/callback` | `state`, `code`, `user` | Apple's `form_post`: **no CSRF token** (cross-site); state row and binding cookie instead. Stores the identity, 303 to the finish step |
+| GET | `P/federation/{provider}/finish` | `?s=` | Apple's second step, same-site with the session: uses the stored identity once, for the session that started the sign-in |
+| POST | `P/federation/verify`, `P/federation/verify/resend` | `flow`, `code` | The code to an address the provider didn't vouch for: creates the account and links, or signs in to the existing account and links once that sign-in is complete |
 | GET | `P/account` | | Profile (signed in, assessed on every request) |
 | POST | `P/account/profile` | `given_name`, `family_name` | `user.updated`, `profile_updated` |
 | POST | `P/account/email` | `new_email` | Recent factor. `change_email` flow, code to the **new** address |
@@ -300,9 +516,17 @@ only (RFC 8252 7.3).
 | GET | `P/account/sessions` | | The user's active sessions with a device label |
 | POST | `P/account/sessions/revoke`, `P/account/sessions/revoke-others` | `session_id` | Recent factor; only the user's own sessions; `session.revoked` |
 | GET | `P/account/security` | | The user's audit events of the last 90 days, user-facing kinds only |
+| GET | `P/account/linked` | `?done=` | Linked accounts: the user's outside identities, and the enabled providers to connect (`P/federation/{provider}/start`, `purpose=link`) |
+| POST | `P/account/linked/unlink` | `identity` | Recent factor; only the user's own; refused when it is the last way to sign in; `identity_unlinked`, `user.updated` |
+| GET | `P/account/two-step` | | The authenticator app, the passkeys (name, added, last used, synced) and the recovery codes left |
+| POST | `P/account/two-step/totp`, `…/totp/confirm`, `…/totp/remove` | `setup`, `code` | Recent factor (and the account's existing second factor, through the assessment). Set up an app (as during sign-in; the recovery codes when it is the first factor) or remove it |
+| POST | `P/account/two-step/passkey/options`, `…/passkey` | JSON; `credential`, `name` | Recent factor (options: `403 {"error":"reauth_required"}` otherwise). Add a passkey |
+| POST | `P/account/two-step/passkey/rename`, `…/passkey/remove` | `passkey`, `name` | Recent factor; only the user's own passkeys (every query names the user) |
+| POST | `P/account/two-step/recovery-codes` | | Recent factor; a new set, shown once; the old codes stop working |
 | GET | `P/assets/*` | | Hashed static files (CSS, JS), long cache |
 
-Every form also posts `csrf`. "Recent factor": a factor proven in the last 10
+Every form also posts `csrf`; the passkey options requests (JSON) send it in
+`X-CSRF-Token`. "Recent factor": a factor proven in the last 10
 minutes (`Requirement::sensitive_action`); a stale session is sent through
 `P/login` and lands back on `P/account`. Emails go out in the background, so
 no response waits for the mail relay only when an account exists. Sign-in,
@@ -317,9 +541,12 @@ request>; frame-ancestors 'none'; base-uri 'none'` with a fresh nonce, plus
 `X-Frame-Options: DENY`, HSTS on an https install, and `Cache-Control:
 no-store` unless the route sets its own (hashed assets: a year, immutable;
 discovery and JWKS: five minutes). The `form-action` target is the origin of
-an https redirect URI or of a loopback one, or `scheme:` for a custom scheme.
+an https redirect URI or of a loopback one, or `scheme:` for a custom scheme;
+the sign-in, sign-up and linked-accounts pages add the authorization
+endpoints' origins of the issuer's social providers.
 Every POST checks the CSRF token (constant time) and, when present, that
-`Origin` is `public_url`'s origin (`null` refused).
+`Origin` is `public_url`'s origin (`null` refused). The one exception is
+Apple's `form_post` callback (see "Federation").
 
 Errors: browser routes get the error page (in the request's language, with
 a reference `err_…` for internal errors); the token and revocation endpoints
@@ -388,7 +615,9 @@ open with the master key stops the server from starting.
 ## Rate limits
 
 `Limiter` trait (Valkey implementation, in-memory fallback). Rules: sign-in
-attempts per account (10 per 15 min) and per IP (50 per 15 min), code sends
+attempts per account (10 per 15 min) and per IP (50 per 15 min), counted for
+every factor (password, email code, authenticator code, recovery code,
+passkey, and the first code of an authenticator-app setup), code sends
 per email (5 per hour), code checks per flow (the code's own 5 attempts),
 sign-ups per IP (10 per hour), token endpoint per client (600 per minute,
 counted before the client authenticates), new anonymous sessions per IP (600
@@ -406,8 +635,9 @@ src/
   lib.rs          build_app(AppState) -> Router (public listener) = with_middleware(routes(&state), state);
                   routes_with (extra routes per issuer, for tests), for_issuer; build_ops_app; serve(Config)
   state.rs        AppState (Clone): config, store, ui, mailer, keys (KeyManager), limiter, clock, passwords
-                  (PasswordHasher), sealer, clients (ClientRegistry), codes (CodeHasher), mail_branding;
-                  AppOptions (Argon2id cost, dev preview, RSA key source); helpers rate_limit, verify_password
+                  (PasswordHasher), sealer, clients (ClientRegistry), codes (CodeHasher), mail_branding,
+                  social (signin::federation::SocialRuntime);
+                  AppOptions (Argon2id cost, dev preview, RSA key source, a test federation client); helpers rate_limit, verify_password
                   and hash_password (blocking pool), send_auth_email, user_state
   error.rs        AppError -> HTML error page (IntoResponse + the error-page middleware), OAuthError (token,
                   revoke), BearerError (userinfo), AdminError (admin): fixed codes and messages, err_ references
@@ -427,9 +657,16 @@ src/
                   logout, cors (allowed origins, preflights), params (query or form, duplicates refused)
   signin/         complete (finish, next_step, requirement_for); mod (flow steps, codes and decoy codes,
                   rate limits, background emails, sign_in = consume flow + bind_user + finish); login,
-                  signup, verify, mfa, reset, logout
-  account/        profile, email, password, sessions, security (behind SignedIn; require_recent for
-                  sensitive actions), device (user agent → "Firefox on Windows")
+                  signup, verify, mfa (the second step and forced enrolment), passkey (passkey
+                  sign-in, the passkey second step and enrolment), reset, logout; federation (social
+                  sign-in: SocialRuntime, the providers per issuer and the one Federation client; start,
+                  callbacks, Apple's finish step, the code for an unvouched email, link_pending, which
+                  finish calls)
+  factors.rs      second factors shared by signin and account: may_enroll, TOTP setups and checks,
+                  recovery codes, removal (the last factor rule), WebAuthn (the relying party, sealed
+                  ceremonies, registration, assertions, counter checks), CsrfJson (the script's JSON POSTs)
+  account/        profile, email, password, sessions, security, linked, two_step (behind SignedIn;
+                  require_recent for sensitive actions), device (user agent → "Firefox on Windows")
   admin/          AdminAuth (bearer, audience, client token, scope per route), users, sessions, events;
                   cli (what the `weldid admin …` and `check-config` commands do)
   ops.rs, audit.rs (Audit builder), jobs.rs (key check, purge, retention), startup.rs (passkey RP ID guard)

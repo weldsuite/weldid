@@ -243,13 +243,68 @@ first_party = true
 
     /// As [`TestApp::with_toml`], with `/dev/preview` on or off.
     pub async fn with_toml_and_options(toml: &str, dev_preview: bool) -> TestApp {
-        let env = TestApp::test_env();
+        TestApp::build(toml, &[], dev_preview, None).await
+    }
+
+    /// As [`TestApp::with_toml`], with extra environment variables (the
+    /// `WELDID_SOCIAL_*` secrets of the config's `[[social]]` providers) and
+    /// Google, Microsoft and Apple at `origins`: a mock identity provider,
+    /// reached through the federation client's test HTTP client (http and
+    /// loopback allowed; every other internal address still refused).
+    pub async fn with_social(
+        toml: &str,
+        env: &[(&str, &str)],
+        origins: weldid_federation::WellKnownOrigins,
+    ) -> TestApp {
+        TestApp::build(toml, env, false, Some((origins, true))).await
+    }
+
+    /// As [`TestApp::with_social`], but with the production outbound client
+    /// (https and public addresses only), which refuses the mock: rule 11.
+    pub async fn with_social_production_client(
+        toml: &str,
+        env: &[(&str, &str)],
+        origins: weldid_federation::WellKnownOrigins,
+    ) -> TestApp {
+        TestApp::build(toml, env, false, Some((origins, false))).await
+    }
+
+    async fn build(
+        toml: &str,
+        extra_env: &[(&str, &str)],
+        dev_preview: bool,
+        // The mock's origins, and whether the test HTTP client (http and
+        // loopback allowed) reaches them instead of the production one.
+        origins: Option<(weldid_federation::WellKnownOrigins, bool)>,
+    ) -> TestApp {
+        let mut env = TestApp::test_env();
+        env.extend(
+            extra_env
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+        );
         let config = Config::from_toml_str(toml, &|name| env.get(name).cloned())
             .unwrap_or_else(|error| panic!("test config: {error}"));
         let db = TestDb::new().await;
         let mailer = Arc::new(MemoryMailer::new());
         let clock = Arc::new(FixedClock::default());
         let limiter = Arc::new(MemoryLimiter::new(clock.clone()));
+        let federation = origins.map(|(origins, insecure)| {
+            let client = if insecure {
+                weldid_federation::SafeHttpClient::insecure_for_tests()
+            } else {
+                weldid_federation::SafeHttpClient::new()
+            }
+            .expect("test HTTP client");
+            let federation_clock: Arc<dyn Clock> = clock.clone();
+            crate::signin::federation::FederationOverride {
+                federation: Arc::new(
+                    weldid_federation::Federation::new(client, federation_clock)
+                        .with_origins(origins.clone()),
+                ),
+                origins,
+            }
+        });
         let options = AppOptions {
             // Cheap Argon2id: tests hash many passwords.
             password_params: PasswordParams {
@@ -258,6 +313,7 @@ first_party = true
                 parallelism: 1,
             },
             dev_preview,
+            federation,
             rsa_key_generator: Some(pooled_rsa_generator()),
         };
         let state = AppState::with_options(

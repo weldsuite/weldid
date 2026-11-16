@@ -21,6 +21,7 @@
   {{ ui.field("password", t("field.password"), type="password", autocomplete="new-password", icon_name="lock", toggle=true, min_length=page.password_min_length) }}
   {{ ui.submit(t("signup.submit")) }}
 </form>
+{{ ui.social_buttons() }}
 {% endblock %}
 {% block card_foot %}
 <div class="card-foot">

@@ -1,0 +1,74 @@
+{% extends "account.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("linked.title") }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ t("linked.title") }}</h1>
+  <p>{{ t("linked.lead") }}</p>
+</div>
+{{ ui.notice(page.notice) }}
+{{ ui.errors(page.errors) }}
+<div class="sections">
+<section class="section" aria-labelledby="linked-title">
+  <div class="section-head">
+    <div>
+      <h2 id="linked-title">{{ t("linked.list_title") }}</h2>
+      <p>{{ t("linked.list_lead") }}</p>
+    </div>
+  </div>
+  {% if page.linked %}
+  <ul class="rows">
+    {% for l in page.linked %}
+    <li class="row">
+      <span class="row-icon row-icon-brand">{{ ui.brand_icon(l.provider) }}</span>
+      <span class="row-main">
+        <span class="row-title">{{ l.provider_name }}</span>
+        <span class="row-meta">
+          {% if l.email %}<span>{{ l.email }}</span><span class="sep" aria-hidden="true"></span>{% endif %}
+          <span>{{ t("linked.connected") }} {{ ui.time_ago(l.linked_at) }}</span>
+          {% if l.last_used_at %}
+          <span class="sep" aria-hidden="true"></span>
+          <span>{{ t("linked.last_used") }} {{ ui.time_ago(l.last_used_at) }}</span>
+          {% endif %}
+        </span>
+      </span>
+      <form method="post" action="{{ prefix }}/account/linked/unlink" class="row-action">
+        {{ ui.hidden() }}
+        <input type="hidden" name="identity" value="{{ l.id }}">
+        <button type="submit" class="btn btn-outline btn-sm" aria-label="{{ t("linked.disconnect_label", provider=l.provider_name) }}">{{ ui.spinner() }}<span>{{ t("linked.disconnect") }}</span></button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="empty">{{ ui.icon("link") }}<p>{{ t("linked.empty") }}</p></div>
+  {% endif %}
+</section>
+{% if page.available %}
+<section class="section" aria-labelledby="available-title">
+  <div class="section-head">
+    <div>
+      <h2 id="available-title">{{ t("linked.available_title") }}</h2>
+      <p>{{ t("linked.available_lead") }}</p>
+    </div>
+  </div>
+  <ul class="rows">
+    {% for p in page.available %}
+    <li class="row">
+      <span class="row-icon row-icon-brand">{{ ui.brand_icon(p.id) }}</span>
+      <span class="row-main">
+        <span class="row-title">{{ p.name }}</span>
+      </span>
+      <form method="post" action="{{ prefix }}/federation/{{ p.id }}/start" class="row-action">
+        {{ ui.hidden() }}
+        <input type="hidden" name="purpose" value="link">
+        <button type="submit" class="btn btn-outline btn-sm" aria-label="{{ t("linked.connect_label", provider=p.name) }}">{{ ui.spinner() }}<span>{{ t("linked.connect") }}</span></button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+</div>
+<p class="aside-note">{{ ui.icon("info") }}<span>{{ t("linked.note") }}</span></p>
+{% endblock %}

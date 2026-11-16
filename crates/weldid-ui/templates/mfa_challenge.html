@@ -1,0 +1,66 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% import "two_step_macros.html" as ts %}
+{% block title %}{{ t("mfa.title") }}{% endblock %}
+{% block card %}
+<div class="status-icon">{{ ui.icon("fingerprint" if page.method == "passkey" else ("life-buoy" if page.method == "recovery" else "shield-check")) }}</div>
+<div class="card-head">
+  <h1>{{ t("mfa.title") }}</h1>
+  {% if page.method == "passkey" %}
+  <p class="lead">{{ t("mfa.lead_passkey") }}</p>
+  {% elif page.method == "recovery" %}
+  <p class="lead">{{ t("mfa.lead_recovery") }}</p>
+  {% else %}
+  <p class="lead">{{ t("mfa.lead_totp") }}</p>
+  {% endif %}
+</div>
+{{ ui.notice(page.notice) }}
+{{ ui.errors(page.errors) }}
+{% if page.method == "passkey" %}
+{% call ts.passkey_form("/mfa/passkey", "/mfa/passkey/options", "get", fallback=true) %}
+{{ ui.submit(t("mfa.use_passkey"), "btn-primary btn-block", "fingerprint") }}
+{% endcall %}
+{% elif page.method == "recovery" %}
+{%- set err = field_error("code") %}
+<form method="post" action="{{ prefix }}/mfa/recovery" class="stack">
+  {{ ui.hidden(with_ar=true) }}
+  <div class="field{% if err %} has-error{% endif %}">
+    <label for="f-code">{{ t("field.recovery_code") }}</label>
+    <input class="input input-recovery" id="f-code" name="code" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="{{ t("codes.placeholder") }}" required
+      {%- if focus == "code" %} autofocus{% endif %}
+      {%- if err %} aria-invalid="true" aria-describedby="f-code-error"{% endif %}>
+    {% if err %}<p class="field-error" id="f-code-error">{{ ui.icon("circle-alert") }}<span>{{ t(err) }}</span></p>{% endif %}
+  </div>
+  {{ ui.submit(t("mfa.verify")) }}
+</form>
+{% else %}
+<form method="post" action="{{ prefix }}/mfa" class="stack">
+  {{ ui.hidden(with_ar=true) }}
+  {{ ui.code_field(t("field.totp_code")) }}
+  {{ ui.submit(t("mfa.verify")) }}
+</form>
+{% endif %}
+{% if page.methods|length > 1 %}
+<div class="divider"><span>{{ t("mfa.other_ways") }}</span></div>
+<div class="stack stack-tight">
+  {% for m in page.methods %}
+  {% if m != page.method %}
+  {% if m == "passkey" %}
+  {% call ts.passkey_form("/mfa/passkey", "/mfa/passkey/options", "get") %}
+  {{ ui.submit(t("mfa.use_passkey"), "btn-outline btn-block", "fingerprint") }}
+  {% endcall %}
+  {% elif m == "totp" %}
+  <a class="btn btn-outline btn-block" href="{{ href("/mfa?method=totp") }}">{{ ui.icon("smartphone") }}<span>{{ t("mfa.use_totp") }}</span></a>
+  {% else %}
+  <a class="btn btn-outline btn-block" href="{{ href("/mfa?method=recovery") }}">{{ ui.icon("life-buoy") }}<span>{{ t("mfa.use_recovery") }}</span></a>
+  {% endif %}
+  {% endif %}
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}
+{% block card_foot %}
+<div class="card-foot">
+  <a class="link" href="{{ href("/login") }}">{{ t("mfa.other_account") }}</a>
+</div>
+{% endblock %}

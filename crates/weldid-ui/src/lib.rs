@@ -33,6 +33,29 @@
 //! | `account_email_verify` | verify / resend | `P/account/email/verify`, `P/account/email/resend` | `flow`, `code` |
 //! | `account_password` | change | `P/account/password` | `current_password`, `new_password` |
 //! | `account_sessions` | revoke one / others | `P/account/sessions/revoke`, `P/account/sessions/revoke-others` | `session_id` |
+//! | `login_email`, `signup` | continue with a provider | `P/federation/{provider}/start` | (`ar`) |
+//! | `account_linked` | connect / disconnect | `P/federation/{provider}/start`, `P/account/linked/unlink` | `purpose=link`; `identity` |
+//! | `federation_connect` | password / send code | `P/login/password`, `P/login/code/send` | `flow`, `password` |
+//! | `federation_verify` | verify / resend | `P/federation/verify`, `P/federation/verify/resend` | `flow`, `code` |
+//!
+//! The provider buttons show for the providers [`Ui::with_social`] enabled
+//! on the page's issuer.
+//!
+//! Two-step verification (`two_step`):
+//!
+//! | Page | Form | POST | Fields |
+//! |---|---|---|---|
+//! | `login_email` | sign in with a passkey | `P/passkey/login` | `credential` (`ar`) |
+//! | `mfa_challenge` | authenticator code / recovery code | `P/mfa`, `P/mfa/recovery` | `code` (`ar`) |
+//! | `mfa_challenge` | passkey | `P/mfa/passkey` | `credential` (`ar`) |
+//! | `mfa_enroll` | authenticator app / passkey | `P/mfa/enroll/totp`, `P/mfa/enroll/passkey` | (`ar`); `credential`, `name` |
+//! | `totp_setup` | confirm | `P/mfa/enroll/totp/confirm`, `P/account/two-step/totp/confirm` | `setup`, `code` (`ar`) |
+//! | `recovery_codes` | continue | `P/mfa/continue` (sign-in only) | (`ar`) |
+//! | `account_two_step` | add, rename, remove, new codes | `P/account/two-step/{totp,totp/remove,passkey,passkey/rename,passkey/remove,recovery-codes}` | `credential`, `name`, `passkey` |
+//!
+//! A passkey form (`data-passkey`) is completed by the script: it asks
+//! `data-options` (JSON, `X-CSRF-Token`) for the WebAuthn options, runs the
+//! browser's ceremony and posts the result in `credential` (JSON).
 //!
 //! Links: `P/login`, `P/signup`, `P/forgot` (carrying `ar`), `P/account`,
 //! `P/account/password`, `P/account/sessions`, `P/account/security`, and the
@@ -46,6 +69,7 @@ mod pages;
 pub mod preview;
 #[cfg(test)]
 mod tests;
+mod two_step;
 
 use std::sync::Arc;
 
@@ -62,6 +86,14 @@ pub use pages::{
     CheckEmail, ErrorAction, ErrorPage, Errors, FieldError, Forgot, HiddenField, LoginCode,
     LoginEmail, LoginMethods, LogoutConfirm, Page, Reset, SecurityEvent, SessionItem, Signup,
     VerifyEmail,
+};
+pub use pages::{
+    AccountLinked, FederationConnect, FederationError, FederationVerify, LinkedIdentityItem,
+    SocialOption,
+};
+pub use two_step::{
+    AccountTwoStep, MfaChallenge, MfaEnroll, PasskeyItem, QrCode, RecoveryCodes, TotpItem,
+    TotpSetup,
 };
 
 use crate::assets::AssetNames;
@@ -141,6 +173,9 @@ pub struct Ui {
     names: AssetNames,
     brand_css: String,
     product_name: String,
+    /// The social sign-in providers enabled per issuer prefix
+    /// ([`Ui::with_social`]).
+    social: Vec<(String, Vec<&'static str>)>,
 }
 
 impl std::fmt::Debug for Ui {
@@ -209,6 +244,46 @@ pub(crate) const TEMPLATES: &[(&str, &str)] = &[
         "account_security.html",
         include_str!("../templates/account_security.html"),
     ),
+    (
+        "account_linked.html",
+        include_str!("../templates/account_linked.html"),
+    ),
+    (
+        "federation_connect.html",
+        include_str!("../templates/federation_connect.html"),
+    ),
+    (
+        "federation_verify.html",
+        include_str!("../templates/federation_verify.html"),
+    ),
+    (
+        "federation_error.html",
+        include_str!("../templates/federation_error.html"),
+    ),
+    (
+        "mfa_challenge.html",
+        include_str!("../templates/mfa_challenge.html"),
+    ),
+    (
+        "mfa_enroll.html",
+        include_str!("../templates/mfa_enroll.html"),
+    ),
+    (
+        "totp_setup.html",
+        include_str!("../templates/totp_setup.html"),
+    ),
+    (
+        "recovery_codes.html",
+        include_str!("../templates/recovery_codes.html"),
+    ),
+    (
+        "account_two_step.html",
+        include_str!("../templates/account_two_step.html"),
+    ),
+    (
+        "two_step_macros.html",
+        include_str!("../templates/two_step_macros.html"),
+    ),
 ];
 
 /// Security event kinds with their own label and icon.
@@ -225,6 +300,11 @@ const EVENT_KINDS: &[(&str, &str)] = &[
     ("profile_updated", "user"),
     ("account_created", "user"),
     ("locked_out", "shield-alert"),
+    ("identity_linked", "link"),
+    ("identity_unlinked", "unlink"),
+    ("second_factor_added", "shield-check"),
+    ("second_factor_removed", "shield-alert"),
+    ("recovery_code_used", "life-buoy"),
 ];
 
 /// URLs of the assets, as the templates see them.
@@ -257,6 +337,8 @@ struct RenderContext<'a> {
     now: i64,
     assets: AssetUrls,
     languages: Vec<LangLink>,
+    /// Provider ids of the social sign-in buttons (`google`, …).
+    social: Vec<&'static str>,
 }
 
 fn locale_of(state: &State<'_, '_>) -> Locale {
@@ -288,7 +370,38 @@ impl Ui {
             names,
             brand_css,
             product_name: branding.product_name,
+            social: Vec::new(),
         })
+    }
+
+    /// Shows "Continue with …" buttons (sign-in, sign-up) and the linked
+    /// accounts page for `providers` on the issuer with path prefix
+    /// `issuer_prefix` (`""` or `"/staff"`), in that order. Replaces what
+    /// was set for that prefix.
+    pub fn with_social(
+        mut self,
+        issuer_prefix: &str,
+        providers: &[weldid_core::social::SocialProvider],
+    ) -> Result<Ui> {
+        if !links::is_valid_prefix(issuer_prefix) {
+            return Err(Error::InvalidPrefix);
+        }
+        self.social.retain(|(prefix, _)| prefix != issuer_prefix);
+        if !providers.is_empty() {
+            self.social.push((
+                issuer_prefix.to_owned(),
+                providers.iter().map(|provider| provider.as_str()).collect(),
+            ));
+        }
+        Ok(self)
+    }
+
+    fn social_of(&self, issuer_prefix: &str) -> Vec<&'static str> {
+        self.social
+            .iter()
+            .find(|(prefix, _)| prefix == issuer_prefix)
+            .map(|(_, providers)| providers.clone())
+            .unwrap_or_default()
     }
 
     /// The static files; serve each at `{prefix}/assets/{path}`.
@@ -353,6 +466,7 @@ impl Ui {
                 logo: self.names.logo.as_deref().map(url),
             },
             languages: links::language_links(common.current_path_and_query, prefix, locale),
+            social: self.social_of(prefix),
             page,
         };
         Ok(template.render(Serde(&context))?)

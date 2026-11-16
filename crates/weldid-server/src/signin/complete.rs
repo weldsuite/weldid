@@ -126,6 +126,12 @@ async fn finish_inner(
     };
     let requirement = auth_request.map(requirement_for).unwrap_or_default();
     let assessment = assess_session(state, issuer, &session.row, &user, &requirement).await?;
+    if assessment.is_satisfied() {
+        // An outside identity waiting for this user's sign-in (the
+        // "connect your account" page) is linked once the sign-in is
+        // complete, second factor included (rule 6).
+        crate::signin::federation::link_pending(state, session, &user).await?;
+    }
     match (assessment, auth_request) {
         (
             Assessment::Satisfied {

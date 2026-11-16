@@ -21,7 +21,9 @@
     <p class="account-nav-title">{{ t("account.title") }}</p>
     {{ ui.nav_item("/account", "user", t("account.nav.profile"), section == "profile") }}
     {{ ui.nav_item("/account/password", "key-round", t("account.nav.password"), section == "password") }}
+    {{ ui.nav_item("/account/two-step", "shield-check", t("account.nav.two_step"), section == "two_step") }}
     {{ ui.nav_item("/account/sessions", "laptop", t("account.nav.sessions"), section == "sessions") }}
+    {% if social %}{{ ui.nav_item("/account/linked", "link", t("account.nav.linked"), section == "linked") }}{% endif %}
     {{ ui.nav_item("/account/security", "history", t("account.nav.security"), section == "security") }}
   </nav>
   <main class="account-main" id="main">

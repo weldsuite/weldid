@@ -41,6 +41,9 @@ pub struct Config {
     pub tokens: TokensConfig,
     pub issuers: IssuersConfig,
     pub clients: Vec<ClientConfig>,
+    /// `[[social]]`: the social sign-in providers enabled per issuer, with
+    /// their secrets (see [`crate::social`]).
+    pub social: Vec<crate::social::SocialConfig>,
     pub secrets: Secrets,
     /// `host[:port]` of `public_url`, as it appears in a `Host` header.
     public_host: String,
@@ -431,6 +434,10 @@ impl Config {
         let issuers = resolve_issuers(raw.issuers, &mut problems);
         let clients = validate_clients(raw.clients, &mut problems);
         let secrets = load_secrets(&clients, env, &mut problems);
+        let (social, social_problems) = crate::social::resolve(raw.social, env);
+        for problem in social_problems {
+            problems.push(problem);
+        }
 
         problems.into_result()?;
         let secrets =
@@ -447,6 +454,7 @@ impl Config {
             tokens: raw.tokens,
             issuers,
             clients,
+            social,
             secrets,
             public_host,
         })
@@ -483,6 +491,13 @@ impl Config {
     pub fn issuer_policy(&self, issuer: Issuer) -> &IssuerPolicy {
         self.issuers.get(issuer)
     }
+
+    /// The social sign-in providers enabled for `issuer`, in config order.
+    pub fn social_of(&self, issuer: Issuer) -> impl Iterator<Item = &crate::social::SocialConfig> {
+        self.social
+            .iter()
+            .filter(move |provider| provider.issuer == issuer)
+    }
 }
 
 // ---- Raw TOML ----------------------------------------------------------------
@@ -510,6 +525,8 @@ struct RawConfig {
     issuers: RawIssuers,
     #[serde(default)]
     clients: Vec<RawClient>,
+    #[serde(default)]
+    social: Vec<crate::social::RawSocial>,
 }
 
 fn default_listen() -> SocketAddr {
@@ -751,11 +768,21 @@ fn validate_passkeys(
         };
     };
     // WebAuthn: the RP id must be the origin's host or a registrable suffix
-    // of it; anything else makes every passkey ceremony fail.
+    // of it; anything else makes every passkey ceremony fail. A parent must
+    // keep at least two labels (`example.com`, never `com`): browsers refuse
+    // a public suffix, and one would let every site under it ask for
+    // assertions. An IP address has no parent.
+    let host_is_ip = public_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .is_ok();
     let suffix_ok = public_host == rp_id
-        || public_host
-            .strip_suffix(rp_id.as_str())
-            .is_some_and(|prefix| prefix.ends_with('.'));
+        || (!host_is_ip
+            && rp_id.contains('.')
+            && public_host
+                .strip_suffix(rp_id.as_str())
+                .is_some_and(|prefix| prefix.ends_with('.')));
     let well_formed = !rp_id.is_empty()
         && !rp_id.starts_with('.')
         && !rp_id.ends_with('.')
@@ -2057,6 +2084,14 @@ audience = ["weldid-admin"]
             ),
             (
                 format!("{MINIMAL}\n[passkeys]\nrp_id = \"Example.com\"\n"),
+                "rp_id",
+            ),
+            // A bare top-level domain is a public suffix, never registrable.
+            (format!("{MINIMAL}\n[passkeys]\nrp_id = \"com\"\n"), "rp_id"),
+            // An IP address has no parent domain.
+            (
+                MINIMAL.replace("auth.example.com", "10.0.0.1")
+                    + "\n[passkeys]\nrp_id = \"0.0.1\"\n",
                 "rp_id",
             ),
             (

@@ -36,9 +36,17 @@ enum Needs {
     /// The ops listener (health, readiness, metrics): no Host check, not
     /// exposed publicly.
     Ops,
+    /// The return from an outside identity provider (social sign-in): no
+    /// CSRF token (Apple posts its `form_post` cross-site); a single-use
+    /// state row and the binding cookie instead, and for a GET the session
+    /// that started the sign-in. Without them: the error page, never a
+    /// redirect (rule 6).
+    FederationReturn,
 }
 
-use Needs::{Bearer, BearerAdmin, ClientAuth, OAuthRequest, Ops, Public, Session, SignedIn};
+use Needs::{
+    Bearer, BearerAdmin, ClientAuth, FederationReturn, OAuthRequest, Ops, Public, Session, SignedIn,
+};
 
 /// Routes of one issuer, without its prefix.
 const ISSUER_ROUTES: &[(&str, &str, Needs)] = &[
@@ -71,6 +79,17 @@ const ISSUER_ROUTES: &[(&str, &str, Needs)] = &[
     ("POST", "/verify/resend", Session),
     ("GET", "/mfa", Session),
     ("POST", "/mfa", Session),
+    ("POST", "/mfa/recovery", Session),
+    ("POST", "/mfa/passkey/options", Session),
+    ("POST", "/mfa/passkey", Session),
+    ("GET", "/mfa/enroll", Session),
+    ("POST", "/mfa/enroll/totp", Session),
+    ("POST", "/mfa/enroll/totp/confirm", Session),
+    ("POST", "/mfa/enroll/passkey/options", Session),
+    ("POST", "/mfa/enroll/passkey", Session),
+    ("POST", "/mfa/continue", Session),
+    ("POST", "/passkey/login/options", Session),
+    ("POST", "/passkey/login", Session),
     ("GET", "/forgot", Session),
     ("POST", "/forgot", Session),
     ("GET", "/reset", Session),
@@ -78,6 +97,12 @@ const ISSUER_ROUTES: &[(&str, &str, Needs)] = &[
     ("POST", "/reset/resend", Session),
     ("GET", "/logout", Session),
     ("POST", "/logout", Session),
+    ("POST", "/federation/{provider}/start", Session),
+    ("GET", "/federation/{provider}/callback", FederationReturn),
+    ("POST", "/federation/{provider}/callback", FederationReturn),
+    ("GET", "/federation/{provider}/finish", FederationReturn),
+    ("POST", "/federation/verify", Session),
+    ("POST", "/federation/verify/resend", Session),
     ("GET", "/account", SignedIn),
     ("POST", "/account/profile", SignedIn),
     ("POST", "/account/email", SignedIn),
@@ -89,6 +114,17 @@ const ISSUER_ROUTES: &[(&str, &str, Needs)] = &[
     ("POST", "/account/sessions/revoke", SignedIn),
     ("POST", "/account/sessions/revoke-others", SignedIn),
     ("GET", "/account/security", SignedIn),
+    ("GET", "/account/linked", SignedIn),
+    ("POST", "/account/linked/unlink", SignedIn),
+    ("GET", "/account/two-step", SignedIn),
+    ("POST", "/account/two-step/totp", SignedIn),
+    ("POST", "/account/two-step/totp/confirm", SignedIn),
+    ("POST", "/account/two-step/totp/remove", SignedIn),
+    ("POST", "/account/two-step/passkey/options", SignedIn),
+    ("POST", "/account/two-step/passkey", SignedIn),
+    ("POST", "/account/two-step/passkey/rename", SignedIn),
+    ("POST", "/account/two-step/passkey/remove", SignedIn),
+    ("POST", "/account/two-step/recovery-codes", SignedIn),
     ("GET", "/assets/{name}", Public),
 ];
 
@@ -237,6 +273,7 @@ async fn route_inventory_matches_the_router() {
         let concrete = path
             .replace("{name}", "nothing.css")
             .replace("{id}", "usr_00000000000000000000000000")
+            .replace("{provider}", "google")
             .replace("{*rest}", "anything");
         let method = if method == "ANY" {
             "GET".to_owned()
@@ -334,6 +371,18 @@ async fn route_inventory_matches_the_router() {
                     "{what}: a public route starts no session"
                 );
             }
+            FederationReturn => {
+                let mut client = browser(&app);
+                let response = if method == "GET" {
+                    client.get(&concrete).await
+                } else {
+                    client
+                        .post_form_raw(&concrete, &[], &[("origin", "https://appleid.apple.com")])
+                        .await
+                };
+                assert_eq!(response.status, StatusCode::BAD_REQUEST, "{what}");
+                assert!(response.location().is_none(), "{what}: never a redirect");
+            }
             Public | OAuthRequest | Ops => {}
         }
     }
@@ -353,6 +402,7 @@ async fn state_changing_requests_need_csrf() {
         if *method != "POST" || !matches!(needs, Session | SignedIn) {
             continue;
         }
+        let path = &path.replace("{provider}", "google");
         let missing = client.post_form_raw(path, &[], &[]).await;
         assert_eq!(missing.status, StatusCode::FORBIDDEN, "{path}: no token");
         let wrong = client.post_form_raw(path, &[("csrf", "x")], &[]).await;

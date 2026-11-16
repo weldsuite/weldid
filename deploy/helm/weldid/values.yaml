@@ -133,6 +133,34 @@ issuers:
 #     extra: {}
 clients: []
 
+# Social sign-in ("Continue with Google / Microsoft / Apple"), one [[social]]
+# table each in weldid.toml. A provider listed is enabled on its issuer: its
+# button shows on that issuer's sign-in, sign-up and linked-accounts pages,
+# and its callback accepts sign-ins. Removing it turns it off at once,
+# sign-ins already under way included. None by default. Whether an install
+# offers these US providers at all is the operator's choice (ADR OPS-012):
+# list them, or leave this empty. They need networkPolicy.egress.internet.
+# Setting up each provider: docs/deploy.md ("Social sign-in").
+#
+#   - issuer: platform                 # platform | staff
+#     provider: google                 # google | microsoft | apple
+#     clientId: 123.apps.googleusercontent.com   # Apple: the Services ID
+#     # Microsoft only: common (default) | organizations | consumers | a
+#     # tenant id (GUID).
+#     tenant: common
+#     # Apple only: the team id and the Sign in with Apple key id.
+#     teamId: ABCDE12345
+#     keyId: KEY1234567
+#     # Google and Microsoft: the client secret; Apple: the .p8 key (the
+#     # whole PKCS#8 PEM). The server reads it from
+#     # WELDID_SOCIAL_<ISSUER>_<PROVIDER>_SECRET (Apple:
+#     # WELDID_SOCIAL_<ISSUER>_APPLE_KEY), which the chart fills from this
+#     # Secret key. Defaults: secrets.existingSecret, key = that variable name.
+#     secret:
+#       existingSecret: ""
+#       key: ""
+social: []
+
 # More tables for weldid.toml, appended verbatim after everything above (TOML
 # text): settings newer than this chart. Only whole tables the chart doesn't
 # render itself (a table can't be defined twice), and only ones the server

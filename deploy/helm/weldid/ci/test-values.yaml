@@ -1,6 +1,7 @@
 # Values `helm lint`, `helm template` and kubeconform run with in CI
 # (.github/workflows/helm.yml): every optional resource on, and one client of
-# each kind (public, private_key_jwt, client_secret_basic) on both issuers.
+# each kind (public, private_key_jwt, client_secret_basic) on both issuers,
+# and the three social sign-in providers.
 image:
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 publicUrl: https://auth.example.org
@@ -80,6 +81,22 @@ clients:
     # Render test only: the server refuses keys and tables it does not know.
     extra:
       future_setting: [1, 2.5, true, "s"]
+social:
+  - issuer: platform
+    provider: google
+    clientId: 123.apps.googleusercontent.com
+  - issuer: platform
+    provider: microsoft
+    clientId: 6731de76-14a6-49ae-97bc-6eba6914391e
+    tenant: common
+    secret:
+      existingSecret: weldid-social
+      key: microsoft-secret
+  - issuer: platform
+    provider: apple
+    clientId: org.example.weldid
+    teamId: ABCDE12345
+    keyId: KEY1234567
 extraConfig: |
   [future_table]
   enabled = true

@@ -42,6 +42,8 @@ and key.
 | `WELDID_SMTP_URL` | `smtp://user:password@host:587` (add `?tls=required` for STARTTLS) or `smtps://user:password@host:465` | yes |
 | `WELDID_VALKEY_URL` | `redis://default:<password>@host:6379`, with `secrets.valkeyUrl.enabled: true`. Without it each replica counts rate limits on its own | no |
 | `WELDID_CLIENT_SECRET_<ID>` | The secret of each `client_secret_basic` client. `<ID>` is the client id upper-cased with every character outside `A-Z0-9` as `_` (`weldsuite-admin` → `WELDID_CLIENT_SECRET_WELDSUITE_ADMIN`). At least 32 random characters (`openssl rand -hex 32`) | per client |
+| `WELDID_SOCIAL_<ISSUER>_<PROVIDER>_SECRET` | The client secret WeldID has at Google or Microsoft (`WELDID_SOCIAL_PLATFORM_GOOGLE_SECRET`), see [Social sign-in](#social-sign-in) | per Google or Microsoft provider |
+| `WELDID_SOCIAL_<ISSUER>_APPLE_KEY` | The Sign in with Apple key: the whole `.p8` file (a PKCS#8 PEM, `-----BEGIN PRIVATE KEY-----` …) | per Apple provider |
 
 `private_key_jwt` clients have no secret here: their public keys are in the
 values (`jwks`), and the private key stays with the client.
@@ -542,6 +544,73 @@ issuer (`plans/weldid-auth-server.md` in weldsuite-documentation, "Grafana"),
 which WeldID doesn't issue yet. Until it does, keep a `role_attribute_path` that
 falls back to `Viewer` (today's does), and use the break-glass admin for
 administration.
+
+## Social sign-in
+
+"Continue with Google", "Sign in with Microsoft" and "Continue with Apple" on
+an issuer's sign-in and sign-up pages, and its Linked accounts page
+(`P/account/linked`). Each provider is a `social` entry in the values (a
+`[[social]]` table in `weldid.toml`). **A provider listed is enabled** on its
+issuer; a provider left out is off, and removing one turns it off at once,
+sign-ins already under way included (their callbacks are refused). None are
+listed by default.
+
+Whether an install offers these US providers at all is the operator's choice
+(ADR OPS-012): an EU install that should not send anyone to Google, Microsoft or
+Apple lists none. They need HTTPS to the internet
+(`networkPolicy.egress.internet.enabled`, on by default; the chart refuses
+social providers with it off). WeldID calls their discovery, token and JWKS
+endpoints through its outbound client, which refuses private and internal
+addresses (rule 11).
+
+```yaml
+social:
+  - issuer: platform
+    provider: google
+    clientId: 123456789012-abc.apps.googleusercontent.com
+  - issuer: platform
+    provider: microsoft
+    clientId: 6731de76-14a6-49ae-97bc-6eba6914391e
+    tenant: common          # common | organizations | consumers | a tenant id
+  - issuer: platform
+    provider: apple
+    clientId: org.example.weldid   # the Services ID
+    teamId: ABCDE12345
+    keyId: KEY1234567
+```
+
+The secrets go into `weldid-env` (or the Secret and key each entry's `secret`
+names), see [Secrets](#secrets). The callback (redirect URI) to register at
+each provider is `<publicUrl>[/staff]/federation/<provider>/callback`, for
+example `https://auth.${DOMAIN}/federation/google/callback`.
+
+- **Google** (Google Cloud console, "Google Auth Platform"): an OAuth client
+  of type *Web application*, with the callback as an authorised redirect URI.
+  Scopes `openid email profile`. Its client id and secret go above.
+- **Microsoft** (Microsoft Entra admin center, "App registrations"): a *Web*
+  platform with the callback as redirect URI, and a client secret. Pick who
+  can sign in with `tenant`: `common` (work, school and personal accounts),
+  `organizations`, `consumers`, or one tenant's id. Microsoft never vouches for
+  an email address, so a first sign-in always proves the address with a code
+  WeldID emails.
+- **Apple** (Apple Developer, "Certificates, Identifiers & Profiles"): a
+  *Services ID* (the `clientId`) with Sign in with Apple on, the callback as a
+  return URL and `publicUrl`'s host as a domain; and a *Sign in with Apple
+  key*, whose id is `keyId` and whose `.p8` file is the secret. WeldID signs
+  Apple's client secret from it per request; nothing expires every six
+  months. Apple returns the sign-in by a cross-site POST (`form_post`), which
+  is why the binding cookie of an Apple sign-in is `SameSite=None`.
+
+`weldid check-config` (the migration Job runs it first) refuses a provider
+without its secret, an Apple key that isn't an EC P-256 PKCS#8 PEM, and a
+tenant or team id of the wrong shape.
+
+**Linking.** WeldID links an outside account to a user by the provider's own
+id of the person, never by email. Someone who signs in with a provider for an
+address that already has an account signs in to that account first (password
+or code, then any second factor), and the provider is connected after that;
+people connect and disconnect providers on their Linked accounts page. See
+ARCHITECTURE.md ("Federation") and THREAT-MODEL.md.
 
 ## Verifying a release
 

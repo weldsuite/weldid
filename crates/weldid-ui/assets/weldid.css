@@ -781,8 +781,32 @@ label {
   display: inline-block;
 }
 
-.btn[aria-busy="true"] .spinner ~ .icon {
+.btn[aria-busy="true"] .spinner ~ .icon,
+.btn[aria-busy="true"] .spinner ~ .brand-icon {
   display: none;
+}
+
+/* Sign-in providers' own marks (Google, Microsoft, Apple): their colours
+   come from the SVG; Apple's logo takes the text colour. */
+.brand-icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
+.brand-icon-apple {
+  width: 16px;
+  margin-top: -2px;
+}
+
+.social {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.btn-social {
+  gap: 10px;
 }
 
 @keyframes spin {
@@ -1305,6 +1329,11 @@ label {
   color: var(--danger);
 }
 
+.row-icon-brand {
+  background: var(--surface);
+  color: var(--text);
+}
+
 .row-main {
   display: flex;
   flex-direction: column;
@@ -1421,6 +1450,341 @@ label {
   flex-wrap: wrap;
   gap: 18px;
   margin-top: 10px;
+}
+
+/* —— Two-step verification ——————————————————————————————————————— */
+
+/* A passkey form: shown by the script when the browser has WebAuthn. */
+.passkey-box {
+  display: contents;
+}
+
+.passkey-error {
+  margin-top: 10px;
+}
+
+.passkey-unsupported {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--surface-muted);
+}
+
+.passkey-unsupported .icon {
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  flex: none;
+}
+
+.passkey-sign-in {
+  margin-top: 10px;
+}
+
+.input-recovery {
+  font-family: var(--mono);
+  font-size: 16px;
+  letter-spacing: 0.06em;
+}
+
+/* "Set up two-step verification": one row-like button per method. */
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.choices form {
+  margin: 0;
+}
+
+.choice {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 14px 14px 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--shadow-xs);
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.choice:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-muted);
+}
+
+.choice:focus-visible {
+  outline: none;
+  border-color: var(--input-border-focus);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+.choice:hover .row-chevron {
+  color: var(--text-muted);
+  transform: translateX(2px);
+}
+
+.choice[aria-busy="true"] .row-chevron {
+  display: none;
+}
+
+.choice .spinner {
+  flex: none;
+}
+
+.enroll-note {
+  margin-top: 22px;
+}
+
+/* Setting up an authenticator app: two numbered steps. */
+.setup-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.setup-steps > li {
+  display: flex;
+  gap: 14px;
+}
+
+.step-number {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--brand-soft, var(--avatar-bg));
+  color: var(--brand, var(--avatar-fg));
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.step-main {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.step-title {
+  margin-top: 2px;
+  font-weight: 600;
+}
+
+.step-text {
+  margin-top: -6px;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+/* The QR code: dark modules on white in both themes, so every camera reads it. */
+.qr-box {
+  align-self: flex-start;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.qr {
+  display: block;
+  width: 176px;
+  height: 176px;
+}
+
+.qr-bg {
+  fill: #fff;
+}
+
+.qr-fg {
+  fill: #0a0a0a;
+}
+
+.manual-key summary {
+  width: fit-content;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+
+.manual-key summary:hover {
+  text-decoration: underline;
+}
+
+.manual-key[open] summary {
+  margin-bottom: 14px;
+}
+
+.manual-key .step-text {
+  margin-top: 0;
+}
+
+.secret-key {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--surface-muted);
+}
+
+.secret-key code {
+  padding: 0;
+  background: none;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+}
+
+/* Recovery codes, shown once. */
+.codes-box {
+  margin-bottom: 24px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-muted);
+}
+
+.codes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 20px;
+  margin: 0;
+  padding: 18px 20px;
+  list-style: none;
+  counter-reset: code;
+}
+
+.codes li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  counter-increment: code;
+}
+
+.codes li::before {
+  content: counter(code);
+  min-width: 1.4em;
+  color: var(--text-subtle);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.codes code {
+  padding: 0;
+  background: none;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.codes-actions {
+  display: flex;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.codes-box + .tips {
+  margin-top: 0;
+}
+
+/* The account's two-step page. */
+.page-head h1 .badge {
+  margin-left: 8px;
+  vertical-align: 3px;
+}
+
+.badge-neutral {
+  border-color: var(--border);
+  background: var(--surface-muted);
+  color: var(--text-muted);
+}
+
+.row-actions {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.row-actions form {
+  margin: 0;
+}
+
+.rename {
+  position: relative;
+}
+
+.rename summary {
+  list-style: none;
+}
+
+.rename summary::-webkit-details-marker {
+  display: none;
+}
+
+.rename-form {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 10;
+  display: flex;
+  gap: 8px;
+  width: 300px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.rename-form .input {
+  height: 34px;
+}
+
+@media (max-width: 520px) {
+  .codes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .row-actions {
+    flex-wrap: wrap;
+  }
+
+  .rename-form {
+    left: 0;
+    right: auto;
+    width: min(300px, calc(100vw - 48px));
+  }
 }
 
 /* —— Small screens ———————————————————————————————————————————————— */

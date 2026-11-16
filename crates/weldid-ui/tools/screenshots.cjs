@@ -45,6 +45,12 @@ const TYPES = {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
   const file = path.join(pagesDir, decodeURIComponent(url.pathname));
+  // No backend behind the previews: the script's JSON calls (passkey options)
+  // get an empty answer and give up quietly, as when a ceremony is refused.
+  if (req.method === 'POST') {
+    res.writeHead(204).end();
+    return;
+  }
   if (!file.startsWith(path.resolve(pagesDir)) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
     res.writeHead(404).end();
     return;
@@ -102,7 +108,7 @@ const server = http.createServer((req, res) => {
     deviceScaleFactor: 1,
     colorScheme: 'light',
   });
-  for (const file of files.filter((name) => /^(login_methods|signup|account_sessions)\.en\.html$/.test(name))) {
+  for (const file of files.filter((name) => /^(login_methods|signup|account_sessions|account_two_step|recovery_codes|totp_setup)\.en\.html$/.test(name))) {
     const page = await phone.newPage();
     await page.goto(`http://127.0.0.1:${port}/${file}`, { waitUntil: 'networkidle' });
     await page.screenshot({ path: path.join(pngDir, `${file.replace(/\.html$/, '')}.phone.png`), fullPage: true });

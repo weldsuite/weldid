@@ -503,7 +503,7 @@ async fn password_reset_revokes_other_sessions() {
 }
 
 #[tokio::test]
-async fn staff_need_a_second_factor_that_is_not_available_yet() {
+async fn staff_must_set_up_a_second_factor() {
     let app = TestApp::new().await;
     app.create_user(S, "eve@example.com", TestApp::PASSWORD)
         .await;
@@ -511,14 +511,13 @@ async fn staff_need_a_second_factor_that_is_not_available_yet() {
     let done = password_login(&mut client, "/staff", "eve@example.com", TestApp::PASSWORD).await;
     assert_eq!(done.location(), Some("/staff/mfa"));
     assert!(client.cookie(STAFF_COOKIE).is_some());
+    // MFA is required and nothing is set up: the enrolment page.
     let mfa = client.get("/staff/mfa").await;
-    assert_eq!(mfa.status, StatusCode::FORBIDDEN);
-    assert!(
-        mfa.text().contains("two-step verification"),
-        "{}",
-        mfa.text()
-    );
-    assert!(mfa.text().contains("href=\"/staff/logout\""));
+    assert_eq!(mfa.status, StatusCode::SEE_OTHER);
+    assert_eq!(mfa.location(), Some("/staff/mfa/enroll"));
+    let enroll = client.get("/staff/mfa/enroll").await;
+    assert_eq!(enroll.status, StatusCode::OK, "{}", enroll.text());
+    assert!(enroll.text().contains("action=\"/staff/mfa/enroll/totp\""));
     // The account pages stay closed.
     assert_eq!(
         client.get("/staff/account").await.location(),

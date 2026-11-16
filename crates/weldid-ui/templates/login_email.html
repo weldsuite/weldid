@@ -1,5 +1,6 @@
 {% extends "auth.html" %}
 {% import "macros.html" as ui %}
+{% import "two_step_macros.html" as ts %}
 {% block title %}{{ t("login.title") }}{% endblock %}
 {% block card %}
 <div class="card-head">
@@ -14,9 +15,13 @@
 {{ ui.errors(page.errors) }}
 <form method="post" action="{{ prefix }}/login" class="stack">
   {{ ui.hidden(with_ar=true) }}
-  {{ ui.field("email", t("field.email"), type="email", value=page.email, autocomplete="username", icon_name="mail", placeholder=t("field.email_placeholder")) }}
+  {{ ui.field("email", t("field.email"), type="email", value=page.email, autocomplete="username webauthn", icon_name="mail", placeholder=t("field.email_placeholder")) }}
   {{ ui.submit(t("action.continue")) }}
 </form>
+{% call ts.passkey_form("/passkey/login", "/passkey/login/options", "get", conditional=true) %}
+{{ ui.submit(t("passkey.sign_in"), "btn-outline btn-block passkey-sign-in", "fingerprint") }}
+{% endcall %}
+{{ ui.social_buttons() }}
 {% endblock %}
 {% block card_foot %}
 {% if can_sign_up %}

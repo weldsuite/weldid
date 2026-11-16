@@ -37,17 +37,23 @@ pub mod authorization_codes;
 pub mod client_assertions;
 pub mod codes;
 mod error;
+pub mod federation;
 pub mod flows;
 pub mod instance_settings;
 pub mod maintenance;
 pub mod outbox;
+pub mod passkey_ceremonies;
+pub mod recovery_codes;
 pub mod refresh_tokens;
 mod row;
+pub mod second_factors;
 pub mod sessions;
 pub mod signing_keys;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod totp_credentials;
 pub mod users;
+pub mod webauthn_credentials;
 
 use std::time::Duration;
 
@@ -55,6 +61,9 @@ use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{Postgres, Transaction};
 
 pub use error::{Result, StoreError};
+/// The connection of a transaction ([`Store::begin`]), for server code that
+/// passes one transaction through several repository calls.
+pub use sqlx::PgConnection;
 pub use weldid_core::Issuer;
 
 /// The embedded migrations (`crates/weldid-store/migrations`).

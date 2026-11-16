@@ -16,13 +16,17 @@
 //! | `P/account/password` | [`password`] |
 //! | `P/account/sessions`, `…/revoke`, `…/revoke-others` | [`sessions`] |
 //! | `P/account/security` | [`security`] |
+//! | `P/account/linked`, `…/unlink` | [`linked`] |
+//! | `P/account/two-step`, `…/totp…`, `…/passkey…`, `…/recovery-codes` | [`two_step`] |
 
 pub mod device;
 pub mod email;
+pub mod linked;
 pub mod password;
 pub mod profile;
 pub mod security;
 pub mod sessions;
+pub mod two_step;
 
 use axum::Router;
 use axum::response::Response;
@@ -60,6 +64,30 @@ pub fn routes() -> Router<AppState> {
             post(sessions::revoke_others),
         )
         .route("/account/security", get(security::activity))
+        .route("/account/two-step", get(two_step::page))
+        .route("/account/two-step/totp", post(two_step::totp_start))
+        .route(
+            "/account/two-step/totp/confirm",
+            post(two_step::totp_confirm),
+        )
+        .route("/account/two-step/totp/remove", post(two_step::totp_remove))
+        .route(
+            "/account/two-step/passkey/options",
+            post(two_step::passkey_options),
+        )
+        .route("/account/two-step/passkey", post(two_step::passkey_add))
+        .route(
+            "/account/two-step/passkey/rename",
+            post(two_step::passkey_rename),
+        )
+        .route(
+            "/account/two-step/passkey/remove",
+            post(two_step::passkey_remove),
+        )
+        .route(
+            "/account/two-step/recovery-codes",
+            post(two_step::recovery_codes),
+        )
 }
 
 /// Renders an account page for the signed-in user (the session's CSRF

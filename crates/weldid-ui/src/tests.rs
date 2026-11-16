@@ -235,6 +235,15 @@ fn every_page_renders_in_every_locale() {
         "account_email_verify",
         "account_sessions",
         "account_security",
+        "account_linked",
+        "federation_connect",
+        "federation_verify",
+        "federation_error",
+        "mfa_challenge",
+        "mfa_enroll",
+        "totp_setup",
+        "recovery_codes",
+        "account_two_step",
     ];
     for variant in variants {
         assert!(names.contains(variant), "no preview of {variant}");

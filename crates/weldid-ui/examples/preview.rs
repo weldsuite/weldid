@@ -31,7 +31,7 @@ fn write_assets(ui: &Ui, out: &Path) -> std::io::Result<()> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(std::env::args().nth(1).ok_or("usage: preview <out_dir>")?);
     let ui = Ui::new(Branding::default())?;
-    let branded = Ui::new(Branding {
+    let branded = preview::preview_ui(Branding {
         accent: Some("#4f46e5".to_owned()),
         ..Branding::default()
     })?;
