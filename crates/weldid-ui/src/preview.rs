@@ -5,6 +5,7 @@
 
 mod apps;
 mod social;
+mod sso;
 mod two_step;
 
 use weldid_core::locale::Locale;
@@ -107,6 +108,7 @@ fn event(
 pub fn samples() -> Vec<Sample> {
     let mut samples = base_samples();
     samples.extend(social::samples());
+    samples.extend(sso::samples());
     samples.extend(two_step::samples());
     samples.extend(apps::samples());
     samples

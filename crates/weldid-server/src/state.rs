@@ -43,6 +43,9 @@ pub struct AppOptions {
     /// one (https and public addresses only) when the config turns
     /// metadata documents on. Tests point it at a mock.
     pub metadata_documents: Option<crate::registration::metadata::MetadataOverride>,
+    /// The DNS resolver of SSO domain proofs; `None` uses the system's.
+    /// Tests answer from a table (`crate::sso::dns::FakeDns`).
+    pub sso_dns: Option<Arc<dyn crate::sso::dns::TxtResolver>>,
 }
 
 impl Default for AppOptions {
@@ -52,6 +55,7 @@ impl Default for AppOptions {
             dev_preview: false,
             federation: None,
             metadata_documents: None,
+            sso_dns: None,
             rsa_key_generator: None,
         }
     }
@@ -129,6 +133,9 @@ pub struct AppState {
     pub social: Arc<crate::signin::federation::SocialRuntime>,
     /// Client ID metadata documents: the outbound client and the cache.
     pub metadata_documents: Arc<crate::registration::metadata::MetadataDocuments>,
+    /// Enterprise SSO: the outbound client of its sign-ins and the DNS
+    /// resolver of its domain proofs.
+    pub sso: Arc<crate::sso::SsoRuntime>,
     /// The key of consent tokens (derived from the master key).
     pub consent_key: Arc<crate::signin::consent::ConsentKey>,
     pub(crate) assets: Arc<HashMap<String, Asset>>,
@@ -206,6 +213,15 @@ impl AppState {
             options.metadata_documents.clone(),
         )
         .map_err(StartupError::Social)?;
+        let sso = crate::sso::SsoRuntime::new(
+            clock.clone(),
+            options
+                .federation
+                .as_ref()
+                .map(|overridden| overridden.federation.clone()),
+            options.sso_dns.clone(),
+        )
+        .map_err(StartupError::Social)?;
         let consent_key = crate::signin::consent::ConsentKey::new(&config.secrets.master_key);
         let mut ui = Ui::new(Branding {
             product_name: config.branding.product_name.clone(),
@@ -256,6 +272,7 @@ impl AppState {
             mail_branding: Arc::new(mail_branding),
             social: Arc::new(social),
             metadata_documents: Arc::new(metadata_documents),
+            sso: Arc::new(sso),
             consent_key: Arc::new(consent_key),
             assets: Arc::new(assets),
             dev_preview: options.dev_preview,
@@ -354,12 +371,16 @@ impl AppState {
             .kinds())
     }
 
-    /// What the assessment needs to know about `user`, read now.
+    /// What the assessment needs to know about `user`, read now: whether
+    /// the address must sign in through SSO included, so turning
+    /// enforcement on (or a domain's suspension) counts at the next token,
+    /// refresh or account request.
     pub async fn user_state(&self, issuer: Issuer, user: &User) -> Result<UserState, AppError> {
         Ok(UserState {
             active: user.status == UserStatus::Active && user.deleted_at.is_none(),
             email_verified: user.email_verified_at.is_some(),
             enrolled_second_factors: self.enrolled_second_factors(issuer, user).await?,
+            sso_required: crate::sso::is_enforced(self, issuer, &user.email_normalized).await?,
         })
     }
 

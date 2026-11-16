@@ -24,6 +24,7 @@ pub mod ratelimit;
 pub mod registration;
 pub mod render;
 pub mod signin;
+pub mod sso;
 pub mod startup;
 pub mod state;
 #[cfg(feature = "testing")]
@@ -79,17 +80,19 @@ pub fn for_issuer(issuer: Issuer, routes: Router<AppState>) -> Router<AppState> 
 
 /// The routes of one issuer plus `extra`, without its prefix.
 fn issuer_routes(state: &AppState, issuer: Issuer, extra: Router<AppState>) -> Router<AppState> {
-    for_issuer(
-        issuer,
-        Router::new()
-            .merge(oidc::routes(state))
-            .merge(signin::routes())
-            .merge(signin::federation::routes())
-            .merge(account::routes())
-            .merge(account::linked::routes())
-            .route("/assets/{name}", get(render::asset))
-            .merge(extra),
-    )
+    let mut routes = Router::new()
+        .merge(oidc::routes(state))
+        .merge(signin::routes())
+        .merge(signin::federation::routes())
+        .merge(account::routes())
+        .merge(account::linked::routes())
+        .route("/assets/{name}", get(render::asset));
+    // Enterprise SSO is the platform issuer's only: the staff issuer has
+    // no such routes at all.
+    if issuer == Issuer::Platform {
+        routes = routes.merge(sso::signin::routes());
+    }
+    for_issuer(issuer, routes.merge(extra))
 }
 
 /// Every route of the public listener: both issuers' routes (platform at

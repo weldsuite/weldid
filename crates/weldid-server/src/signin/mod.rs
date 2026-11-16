@@ -581,6 +581,7 @@ pub fn factor_name(factor: FactorKind) -> &'static str {
         FactorKind::Passkey => "passkey",
         FactorKind::RecoveryCode => "recovery_code",
         FactorKind::Federated => "federated",
+        FactorKind::Sso => "sso",
     }
 }
 

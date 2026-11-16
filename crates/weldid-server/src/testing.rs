@@ -2,7 +2,8 @@
 //! fresh database with an in-memory mailer, a fixed clock and in-memory rate
 //! limits; [`TestClient`], a browser with a cookie jar that sends the right
 //! `Host`; and helpers to set up users, sessions, auth requests and client
-//! assertions without going through the UI.
+//! assertions without going through the UI. SSO domain proofs are looked up
+//! in a fake DNS ([`TestApp::dns`]), never the real one.
 //!
 //! ```ignore
 //! let app = TestApp::new().await;
@@ -112,6 +113,7 @@ pub struct TestApp {
     pub router: Router,
     mailer: Arc<MemoryMailer>,
     clock: Arc<FixedClock>,
+    dns: Arc<crate::sso::dns::FakeDns>,
     _db: TestDb,
 }
 
@@ -185,7 +187,7 @@ kind = "confidential"
 auth_method = "private_key_jwt"
 jwks = '{jwks}'
 grant_types = ["client_credentials"]
-scopes = ["weldid:users.read", "weldid:users.write", "weldid:sessions", "weldid:events.read"]
+scopes = ["weldid:users.read", "weldid:users.write", "weldid:sessions", "weldid:events.read", "weldid:sso"]
 audience = ["weldid-admin"]
 
 [[clients]]
@@ -299,6 +301,7 @@ first_party = true
         let mailer = Arc::new(MemoryMailer::new());
         let clock = Arc::new(FixedClock::default());
         let limiter = Arc::new(MemoryLimiter::new(clock.clone()));
+        let dns = Arc::new(crate::sso::dns::FakeDns::new());
         let federation = origins.map(|(origins, insecure)| {
             let client = if insecure {
                 weldid_federation::SafeHttpClient::insecure_for_tests()
@@ -331,6 +334,7 @@ first_party = true
                     origins,
                 }
             }),
+            sso_dns: Some(dns.clone()),
             rsa_key_generator: Some(pooled_rsa_generator()),
         };
         let state = AppState::with_options(
@@ -353,6 +357,7 @@ first_party = true
             router,
             mailer,
             clock,
+            dns,
             _db: db,
         }
     }
@@ -391,6 +396,11 @@ first_party = true
 
     pub fn clock(&self) -> &FixedClock {
         &self.clock
+    }
+
+    /// The DNS that SSO domain proofs are looked up in.
+    pub fn dns(&self) -> &crate::sso::dns::FakeDns {
+        &self.dns
     }
 
     pub fn now(&self) -> OffsetDateTime {

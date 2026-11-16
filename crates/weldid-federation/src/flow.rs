@@ -253,6 +253,20 @@ impl Federation {
         })
     }
 
+    /// The provider's authorization endpoint, from its discovery document
+    /// (the cached one, else fetched): what a page whose form starts a
+    /// sign-in must allow in its CSP `form-action`, since the start answers
+    /// with a redirect there.
+    pub async fn authorization_endpoint(&self, provider: &ProviderConfig) -> Result<Url> {
+        provider.validate()?;
+        let authority = provider.authority(&self.origins)?;
+        let discovery = self
+            .discovery
+            .get(&self.http, &authority, self.clock.now())
+            .await?;
+        Ok(discovery.authorization_endpoint.clone())
+    }
+
     /// Finishes a sign-in: redeems `code` at the provider's token endpoint
     /// (with the PKCE verifier and the client authentication the provider
     /// needs), then validates the ID token (rule 7: see `id_token`) and

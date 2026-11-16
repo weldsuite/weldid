@@ -13,12 +13,12 @@ as the code that changes the contract.
 
 | Crate | Owns | Depends on |
 |---|---|---|
-| `weldid-core` | Ids, issuers, email normalisation, config model, crypto helpers (random, hashing, sealing), passwords (Argon2id), one-time codes, factors and the sign-in **assessment** (the one place that decides whether a session is good enough), errors, clock | — |
+| `weldid-core` | Ids, issuers, email normalisation, config model, crypto helpers (random, hashing, sealing), passwords (Argon2id), one-time codes, factors and the sign-in **assessment** (the one place that decides whether a session is good enough), the SSO domain rules (`sso`: claimed domains, the TXT proof), errors, clock | — |
 | `weldid-store` | Postgres schema (`migrations/`), typed repositories, the test database harness | core |
 | `weldid-mail` | `Mailer` trait, SMTP and in-memory mailers, the auth email catalog and its rendering (en, nl) | core |
 | `weldid-ui` | Page templates, the stylesheet, small TS modules, i18n catalogs (en, nl), `render(page, ctx)` | core |
-| `weldid-federation` | WeldID as an OpenID Connect client of outside identity providers (Google, Microsoft, Apple; later enterprise OIDC): discovery, the authorization request (state, nonce, PKCE), the token request, ID token validation (rule 7), and the one outbound HTTP client (rule 11), which also fetches client ID metadata documents (`SafeHttpClient::get_document`). Keeps no state but caches; its crate documentation is the contract for what the server stores and checks | core |
-| `weldid-server` | HTTP: OIDC endpoints, sign-in flows, account pages, admin API, middleware, signing keys, token minting, rate limiting, `AppState` | all of the above |
+| `weldid-federation` | WeldID as an OpenID Connect client of outside identity providers (Google, Microsoft, Apple; a workspace's enterprise OIDC connection as `GenericOidc`): discovery, the authorization request (state, nonce, PKCE), the token request, ID token validation (rule 7), and the one outbound HTTP client (rule 11), which also fetches client ID metadata documents (`SafeHttpClient::get_document`). Keeps no state but caches; its crate documentation is the contract for what the server stores and checks | core |
+| `weldid-server` | HTTP: OIDC endpoints, sign-in flows, enterprise SSO (routing, the DNS proof through hickory-resolver, the callback), account pages, admin API, middleware, signing keys, token minting, rate limiting, `AppState` | all of the above |
 | `weldid` (bin) | CLI (clap): `serve`, `migrate`, `check-config` (every problem, exit 1), `keys rotate [--issuer]`, `admin user create\|disable\|enable\|revoke-sessions`, `admin staff add --email --name [--roles a,b]` (no password: the person sets one at `/staff/forgot`); `--config` or `WELDID_CONFIG`; JSON logs on stderr (`--log-format text`), `RUST_LOG`; exit codes 0 done, 1 configuration, 2 arguments, 3 runtime failure, 4 no such user, 5 email taken | server |
 
 Rules for every crate: `#![forbid(unsafe_code)]` (workspace lint), no
@@ -104,7 +104,7 @@ kind = "confidential"
 auth_method = "private_key_jwt"             # private_key_jwt | client_secret_basic
 jwks = { keys = [] }                        # public keys for private_key_jwt (inline JSON)
 grant_types = ["client_credentials"]
-scopes = ["weldid:users.read", "weldid:users.write", "weldid:sessions", "weldid:events.read"]
+scopes = ["weldid:users.read", "weldid:users.write", "weldid:sessions", "weldid:events.read", "weldid:sso"]
 audience = ["weldid-admin"]
 
 # Social sign-in (see "Federation"): one table per enabled provider and issuer.
@@ -162,7 +162,8 @@ Random, never reused, `prefix_` + 26 Crockford base32 characters (128 bits):
 `fst_` (a started outside sign-in), `fid_` (a linked outside identity),
 `otp_` (an authenticator app), `pk_` (a passkey), `rc_` (one recovery code),
 `cer_` (a passkey ceremony in progress), `dcr_` (a registered client: its
-`client_id`), `grt_` (a person's grant to a client); and, never stored as rows, `at_` (an access token's `jti`) and `err_` (the
+`client_id`), `grt_` (a person's grant to a client), `ssc_` (an enterprise
+SSO connection), `ssd_` (one email domain of a connection); and, never stored as rows, `at_` (an access token's `jti`) and `err_` (the
 reference an internal error shows and logs). Ids are not secrets. Anything
 that grants access (session cookie, authorization codes, refresh tokens) is a
 separate 256-bit random token, and only its SHA-256 is stored; one-time codes
@@ -192,6 +193,17 @@ of a WebAuthn ceremony, bound to its session). Phase 4 (migration
 `last_used_at`) and `client_grants` (what a person allowed a client that isn't
 first-party: one row per issuer, user and client, the scopes allowed so far,
 the name and redirect host shown, first allowed, last allowed, last used).
+Phase 5 (migration `0006_sso_connections.sql`, platform only: a `check`
+refuses any other issuer): `sso_connections` (a workspace's identity
+provider: `tenant_ref` = WeldSuite's `workspaces.id`, opaque here; `protocol`
+`oidc`, with room for `saml`; the IdP's issuer, WeldID's client id there and
+its secret sealed with the master key, AAD `weldid:sso-client-secret:{id}`;
+extra scopes; `trust_emails`, `enabled`, `enforce_sso`; the display name) and
+`sso_domains` (per connection: the domain, its proof token, `status` pending,
+verified or suspended, the last check, `failing_since`, `next_check_at`; a
+partial unique index keeps a domain verified for one connection at a time
+across every workspace). A person who signs in through a connection has a
+`federated_identities` row whose `provider_id` is the connection id.
 
 Retention (the background jobs): expired auth requests, flows, codes and
 assertion ids, and dead sessions and refresh tokens (`Store::purge_expired`,
@@ -202,7 +214,8 @@ at the same time), and registered clients nobody used (nor registered) for
 `registration.platform.unused_days`, with their grants, their refresh tokens
 revoked (`Store::purge_unused_registered_clients`, at the same time, only while
 registration is on); a deleted user's linked identities, second factors and
-grants go with the deletion; audit events after 365 days and outbox events after 30
+grants go with the deletion; a deleted SSO connection takes its domains and
+the identities linked through it (the accounts stay); audit events after 365 days and outbox events after 30
 days (every 6 hours). A feed consumer that is down longer than 30 days
 resyncs from the admin API.
 
@@ -247,12 +260,17 @@ value instead (with a warning).
   removed a moment ago counts at once on every path: the sign-in steps
   (`finish`), authorize, the token endpoint, refresh and the account pages
   (`SignedIn`). Having a second factor makes MFA required for that user even
-  where the issuer's policy is optional.
+  where the issuer's policy is optional. `user_state` also says whether the
+  user's address is on a domain whose SSO connection enforces SSO
+  (`sso_required`, see "Enterprise SSO"): then only an SSO sign-in
+  (`FactorKind::Sso`) counts as the first factor, so turning enforcement on
+  stops existing password, code, passkey and social sessions at their next
+  token, refresh or account request.
 - `Requirement` comes from the request: `max_age`, `prompt=login` (a factor
   proven after the auth request was created), `acr_values` (`mfa`), and
   "recent" (a factor within 10 minutes) for sensitive account actions.
 - amr: password → `pwd`, email code → `email`, TOTP → `otp`, passkey →
-  `hwk` + `user`, recovery code → `rcv`, federated → `fed`; `mfa` is added when
+  `hwk` + `user`, recovery code → `rcv`, federated and SSO → `fed`; `mfa` is added when
   a second-factor kind (TOTP, recovery code) is proven together with a first
   factor, or a passkey with user verification is used. Password plus email
   code is not MFA. acr is `mfa` when `mfa` is in amr, else `1`.
@@ -330,8 +348,8 @@ per account and per IP before it runs.
 
 ## Federation (social sign-in)
 
-"Continue with Google / Microsoft / Apple" (`[[social]]`; enterprise OIDC and
-SAML come in phase 5). `weldid-federation` speaks the protocol;
+"Continue with Google / Microsoft / Apple" (`[[social]]`; enterprise OIDC is
+"Enterprise SSO" below, SAML comes later). `weldid-federation` speaks the protocol;
 `weldid-server::signin::federation` follows the contract in that crate's
 documentation step by step. Rules 6, 7 and 11.
 
@@ -424,6 +442,144 @@ are audited `federation_failed` with a reason, never a secret.
 A provider removed from the config is refused at once: its button goes, start
 and callback answer as for any unknown provider, and a waiting identity of it
 is never linked.
+
+## Enterprise SSO
+
+A workspace of WeldSuite signs its people in through its own identity
+provider (phase 5a: OpenID Connect; SAML is a later, separate piece).
+Platform issuer only: the staff issuer has no SSO routes, no connections (a
+database `check`) and never requires SSO. `weldid-core::sso` holds the domain
+rules, `weldid-server::sso` the rest (rules 6, 7, 11 and 13).
+
+**Connections** are managed by the WeldSuite backend through the admin API
+(`/admin/v1/tenants/{tenantRef}/sso/…`, scope `weldid:sso`; see "Admin
+API"). A connection belongs to one workspace (`tenant_ref`); every admin read
+and write names the workspace as well as the id, so another workspace's
+connection is a 404. The client secret is write-only (sealed, never returned;
+the answer says `hasClientSecret`). A new connection is disabled until
+`enabled` is set. Each connection has its own callback,
+`{public_url}/sso/{connection id}/callback` (`redirectUri` in the API), which
+the workspace registers at its IdP.
+
+**Domains and their proof.** A connection serves email domains. A claimed
+domain (`weldid_core::sso::normalize_domain`) is lowercase ASCII (IDNA), two
+or more labels, not an IP address, not a public suffix on its own (`co.uk`,
+the compiled-in Public Suffix List) and not a public mailbox provider's
+(`gmail.com`, `outlook.com`, … `PUBLIC_MAILBOX_DOMAINS`). Each domain gets a
+fresh 128-bit token; it is proven by a TXT record `_weldsuite-sso.<domain>` =
+`weldsuite-sso-verification=<token>` (ADR SEC-010's record), looked up through
+the system resolver (`sso::dns::SystemResolver`, hickory-resolver over
+`resolv.conf`; tests inject `FakeDns`) as a fully qualified name (no search
+domains). A check (`sso::domains::check_domain`) runs when the admin API asks
+(`…/verify`) and from the jobs loop for every domain whose `next_check_at` is
+due (`recheck_due`, every 5 minutes, 100 at a time): verified and suspended
+domains hourly, pending ones hourly for their first 7 days and daily after,
+a failed lookup again after 15 minutes. Found → verified (unless another
+connection holds the domain verified: the unique index refuses it, the
+domain stays as it was, the API answers 409 `domain_in_use`). Missing or
+another value: a pending domain stays pending; a verified one records
+`failing_since` and stays verified for a **72-hour grace period**, then is
+suspended (audited `sso_domain_suspended`); a suspended one stays suspended
+until the record is found again. A failed lookup (timeout, SERVFAIL) never
+counts against a domain. A suspended domain routes nowhere and enforces
+nothing, and another connection may verify it.
+
+**Routing** (`sso::route_for`): an address on a domain verified for an
+enabled connection. At `POST P/login` such an address gets the SSO page
+(`LoginSso`: "Continue with {display name}", the address's domain named,
+and, unless SSO is enforced, "Use a password or a code instead", which posts
+the email step again with `method=other`). The decision uses the domain
+only, so every address of the domain gets the same page whether or not it
+has an account (rule 15); the page names neither the workspace nor the IdP.
+It is a page with a button, not a redirect: the start is a POST (a GET never
+changes state), and the page's CSP `form-action` allows the connection's
+authorization endpoint (from its discovery document, cached an hour) and
+issuer, which the email page can't know in advance.
+
+**Start** (`POST P/sso/start`, `flow`, CSRF token): the `sign_in` flow of the
+address; the connection is looked up again from the flow's address (never
+taken from the form). As for social sign-in: rate-limited like authorization
+requests, `Federation::begin` with the address as `login_hint`, a
+`federation_states` row (`provider_id` = the connection id, purpose
+`sign_in`, the flow's auth request), the binding cookie, a 303 to the IdP.
+
+**Callback** (`GET P/sso/{connection}/callback`), in this order, any failure
+being the same SSO error page (400, `ErrorPageKind::SsoFailed`; the IdP's
+`error=` gives `SsoCancelled`), never a redirect and never the reason, which
+goes to the audit trail (`sso_failed` with `reason`): (1) the state row by
+`state_hash`; (2) consumed in one conditional `UPDATE`, first; (3) the row's
+`provider_id` is a connection id, the route names that same connection, the
+row's purpose is `sign_in`, and the connection is still enabled: a callback is
+only ever validated against the connection its state names (IdP confusion,
+Zitadel GHSA-x4c7-fpcx-w9q6), and a social state at an SSO route (or the other
+way round) is refused and spent; (4) the binding cookie and the session; (5)
+the pending authorization opens and `Federation::complete` redeems the code at
+that connection's IdP and validates the ID token against its issuer (exact),
+client id and the nonce (rule 7); (6) **the domain rule**: the ID token has an
+`email`, the IdP vouches for it (`email_verified` literally `true`, or the
+connection has `trust_emails`, for IdPs such as Entra ID that send none), and
+its domain is a verified domain of **this** connection. A workspace's IdP
+therefore never creates, links or signs in an address of another domain.
+
+**Outcome.** The account is found by the IdP's (`iss`, `sub`) under the
+connection's id first (`federated_identities`), so an address changed at the
+IdP keeps its link; a link to a disabled account is the "account disabled"
+page. Else by the address: an active account is **linked** (the domain proof is
+what allows linking here, unlike social sign-in; `identity_linked`,
+`user.updated`; an account whose address was never verified was never proven
+by its owner, so it is reset as it is claimed: the address marked verified,
+its password removed, its other sessions and refresh tokens revoked,
+`session.revoked` each), or a
+new account is **created** (verified, names from the IdP, no password,
+`account_created` + `identity_linked`, `user.created`; the issuer's
+self-registration switch doesn't apply, and no sign-up rate limit: the
+workspace provisions its people through its IdP). Then the session is bound
+(`bind_user` with `FactorKind::Sso`, amr `fed`), `sso.signed_in` goes to the
+outbox, the "new sign-in" email goes out for an unknown device of an existing
+account, and `finish` decides the rest: a second factor the account has or
+the issuer requires still applies.
+
+**Enforce** (`enforce_sso` on a connection): an address of its verified
+domains signs in through the IdP only (`sso::is_enforced`).
+
+- the SSO page offers no other way, and `method=other` is ignored;
+- `P/login/password`, `P/login/code/send`, `P/login/code`, `P/reset`,
+  `P/reset/resend` answer the SSO page (403) before looking at the password
+  or the code (`sso::signin::enforced_page`), and `P/forgot` and `P/signup`
+  answer it instead of sending a code or creating an account;
+- `bind_user` refuses every first factor but `Sso` for such an address
+  (`AppError::sso_required`, 403 "Sign in through your organization"),
+  whatever proved it: a passkey, a social account, a code started before
+  enforcement;
+- the assessment counts only an SSO sign-in as the first factor
+  (`UserState::sso_required`), so existing sessions and refresh tokens stop
+  at their next request (a passkey still counts as a second factor);
+- social accounts can't be connected, and the SSO sign-in can't be
+  disconnected on `P/account/linked` (`err.unlink_sso_enforced`).
+
+Recovery when the IdP breaks is an admin action: `PATCH …/connections/{id}`
+with `enforceSso: false` (or `enabled: false`). Accounts SSO created have no
+password and use "Forgot password" or an email code afterwards.
+
+**Linked accounts.** `P/account/linked` lists SSO sign-ins under the
+connection's display name with a "Single sign-on" badge; one whose
+connection enforces SSO for the user's address shows "Required by your
+organization" instead of "Disconnect". SSO identities are linked at sign-in
+only, never from this page. Deleting a connection deletes the identities
+linked through it, in the same transaction.
+
+**For WeldSuite** (the contract with its SSO settings and membership sync):
+
+- the admin API below;
+- the outbox event `sso.signed_in` on **every** successful SSO sign-in
+  (after the session is bound, before any second factor WeldID asks for: the
+  IdP's word on a proven domain is what membership rests on), `userId` the
+  account, `data` = `{ "userId", "email" (the account's address), "tenantRef",
+  "connectionId", "created" (the account was created by this sign-in),
+  "linked" (the IdP identity was linked by it: true when created) }`. For a
+  new account `user.created` comes first. WeldSuite adds the person to the
+  workspace `tenantRef` with the workspace's default role when they aren't a
+  member (idempotent: the event repeats every sign-in); WeldID knows no roles.
 
 ## Registered clients (MCP)
 
@@ -604,7 +760,7 @@ only (RFC 8252 7.3).
 | Method | Path | Fields | Page / effect |
 |---|---|---|---|
 | GET | `P/login` | `?ar=` | Email step (the auth request's `login_hint` prefilled). Never finishes a sign-in |
-| POST | `P/login` | `email`, `ar` | Starts a `sign_in` flow (the address is not looked up) → methods page |
+| POST | `P/login` | `email`, `ar`, `method` | Starts a `sign_in` flow (the address is not looked up) → methods page. Platform issuer: an address on a domain verified for an enabled SSO connection → the SSO page instead (by domain only); `method=other` → the methods, unless the connection enforces SSO. With SSO enforced, the password, code, reset and sign-up steps answer the SSO page before checking anything (see "Enterprise SSO") |
 | POST | `P/login/password` | `flow`, `password` | Rate-limited per account and IP; Argon2id verify (a dummy one without an active account with a password); "email or password is incorrect"; success binds the session (`pwd`), rehashes if needed, emails "new sign-in" for an IP + user agent not in the last 20 sign-ins, then `finish` |
 | POST | `P/login/code/send` | `flow` | 5 per address per hour; a code to an active account, a decoy code otherwise; the same code page either way |
 | POST | `P/login/code` | `flow`, `code` | Rate-limited like passwords; success verifies the address, binds the session (`email`), `finish` |
@@ -631,6 +787,8 @@ only (RFC 8252 7.3).
 | POST | `P/federation/{provider}/callback` | `state`, `code`, `user` | Apple's `form_post`: **no CSRF token** (cross-site); state row and binding cookie instead. Stores the identity, 303 to the finish step |
 | GET | `P/federation/{provider}/finish` | `?s=` | Apple's second step, same-site with the session: uses the stored identity once, for the session that started the sign-in |
 | POST | `P/federation/verify`, `P/federation/verify/resend` | `flow`, `code` | The code to an address the provider didn't vouch for: creates the account and links, or signs in to the existing account and links once that sign-in is complete |
+| POST | `/sso/start` | `flow` | Platform only. The `sign_in` flow of an address whose domain routes to an SSO connection (looked up again); rate-limited like authorization requests. Stores the state row, sets the binding cookie, 303 to the IdP (see "Enterprise SSO") |
+| GET | `/sso/{connection}/callback` | `state`, `code` or `error` | Platform only. The callback checks (state row, consumed first, the connection the state names and the route names, enabled; binding cookie and session; the ID token; the domain rule), then the account (linked, linked now, or created), `sso.signed_in`, `finish`. Every refusal: the SSO error page (400) |
 | GET | `P/account` | | Profile (signed in, assessed on every request) |
 | POST | `P/account/profile` | `given_name`, `family_name` | `user.updated`, `profile_updated` |
 | POST | `P/account/email` | `new_email` | Recent factor. `change_email` flow, code to the **new** address |
@@ -639,8 +797,8 @@ only (RFC 8252 7.3).
 | GET | `P/account/sessions` | | The user's active sessions with a device label |
 | POST | `P/account/sessions/revoke`, `P/account/sessions/revoke-others` | `session_id` | Recent factor; only the user's own sessions; `session.revoked` |
 | GET | `P/account/security` | | The user's audit events of the last 90 days, user-facing kinds only |
-| GET | `P/account/linked` | `?done=` | Linked accounts: the user's outside identities, and the enabled providers to connect (`P/federation/{provider}/start`, `purpose=link`) |
-| POST | `P/account/linked/unlink` | `identity` | Recent factor; only the user's own; refused when it is the last way to sign in; `identity_unlinked`, `user.updated` |
+| GET | `P/account/linked` | `?done=` | Linked accounts: the user's outside identities (SSO sign-ins under the connection's name), and the enabled providers to connect (`P/federation/{provider}/start`, `purpose=link`; none where SSO is enforced) |
+| POST | `P/account/linked/unlink` | `identity` | Recent factor; only the user's own; refused when it is the last way to sign in, or an SSO sign-in the user's connection enforces; `identity_unlinked`, `user.updated` |
 | GET | `P/account/apps` | `?done=` | Connected apps: the user's grants (name, redirect host, scopes, allowed, last used) |
 | POST | `P/account/apps/revoke` | `grant` | Only the user's own; deletes the grant and revokes that client's refresh tokens of the user; `app_disconnected` |
 | GET | `P/account/two-step` | | The authenticator app, the passkeys (name, added, last used, synced) and the recovery codes left |
@@ -668,7 +826,8 @@ no-store` unless the route sets its own (hashed assets: a year, immutable;
 discovery and JWKS: five minutes). The `form-action` target is the origin of
 an https redirect URI or of a loopback one, or `scheme:` for a custom scheme;
 the sign-in, sign-up and linked-accounts pages add the authorization
-endpoints' origins of the issuer's social providers.
+endpoints' origins of the issuer's social providers, and the SSO page those of
+its connection (its authorization endpoint and issuer).
 Every POST checks the CSRF token (constant time) and, when present, that
 `Origin` is `public_url`'s origin (`null` refused). The one exception is
 Apple's `form_post` callback (see "Federation").
@@ -699,6 +858,14 @@ need a token too, then answer 404.
 | GET | `/admin/v1/sessions/{id}` | `weldid:sessions` (any state: `active` false once revoked or expired) |
 | DELETE | `/admin/v1/sessions/{id}` | `weldid:sessions` (204, also when already revoked) |
 | GET | `/admin/v1/events?after={id}&limit={n}` | `weldid:events.read` (outbox, ascending id; `after` default 0, `limit` 1–500, default 100) |
+| GET | `/admin/v1/tenants/{tenantRef}/sso/connections` | `weldid:sso` (the workspace's connections with their domains; a list, no paging) |
+| POST | `/admin/v1/tenants/{tenantRef}/sso/connections` | `weldid:sso` (`displayName`, `issuer`, `clientId`, optional `clientSecret`, `scopes`, `trustEmails`, `enabled`, `enforceSso`, `protocol` = `oidc`; 201, disabled unless `enabled`) |
+| GET | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}` | `weldid:sso` |
+| PATCH | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}` | `weldid:sso` (the same fields, each optional; `clientSecret: null` removes the secret; also switches `enabled` and `enforceSso`) |
+| DELETE | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}` | `weldid:sso` (204; its domains and the identities linked through it go too) |
+| POST | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}/domains` | `weldid:sso` (`domain`; 201 pending, with the record to publish; 400 `invalid_domain`, `public_mailbox_domain`, `public_suffix`; 409 `domain_exists`) |
+| DELETE | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}/domains/{domainId}` | `weldid:sso` (204) |
+| POST | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}/domains/{domainId}/verify` | `weldid:sso` (looks the record up now: 200 with the domain; 409 `domain_in_use` when another connection holds it verified) |
 
 Bodies are JSON in camelCase. A user: `{id, email, emailVerified, name,
 givenName, familyName, picture, locale, status, metadata, createdAt,
@@ -706,14 +873,23 @@ updatedAt, deletedAt}`; a session: `{id, userId, active, factors, authTime,
 createdAt, lastSeenAt, idleExpiresAt, absoluteExpiresAt, revokedAt, ip,
 userAgent}`; an event: `{id, at, kind, userId, data}` (`id` a number;
 `pagination.cursor` the page's last id as a string, `null` for an empty
-page). Every write appends its audit and outbox events in its transaction.
+page); an SSO connection: `{id, tenantRef, protocol, displayName, issuer,
+clientId, hasClientSecret, scopes, trustEmails, enabled, enforceSso,
+redirectUri, domains, createdAt, updatedAt}` (never the secret); a domain:
+`{id, domain, status (pending | verified | suspended), recordName,
+recordValue, lastCheck (found | missing | mismatch | lookup_failed | null),
+checkedAt, verifiedAt, failingSince, createdAt}`. The SSO routes are scoped
+by `tenantRef` (WeldSuite's `workspaces.id`, 1 to 64 of `[A-Za-z0-9_-]`):
+another workspace's connection or domain is a 404. Every write appends its
+audit and outbox events in its transaction.
 
 Responses follow WeldSuite's shape: `{ "data": … }`, list `{ "data": [...],
 "pagination": { "hasMore", "cursor" } }`, error `{ "error": { "code",
 "message" } }`.
 
 Outbox kinds: `user.created`, `user.updated`, `user.email_changed`,
-`user.deleted`, `session.revoked`.
+`user.deleted`, `session.revoked`, `sso.signed_in` (see "Enterprise SSO":
+`data` = `{userId, email, tenantRef, connectionId, created, linked}`).
 
 ### Ops listener
 
@@ -797,9 +973,14 @@ src/
                   ceremonies, registration, assertions, counter checks), CsrfJson (the script's JSON POSTs)
   account/        profile, email, password, sessions, security, linked, two_step, apps (connected apps) (behind SignedIn;
                   require_recent for sensitive actions), device (user agent → "Firefox on Windows")
-  admin/          AdminAuth (bearer, audience, client token, scope per route), users, sessions, events;
+  admin/          AdminAuth (bearer, audience, client token, scope per route), users, sessions, events,
+                  sso (a workspace's SSO connections and domains, scoped by tenantRef);
                   cli (what the `weldid admin …` and `check-config` commands do)
-  ops.rs, audit.rs (Audit builder), jobs.rs (key check, purge, retention), startup.rs (passkey RP ID guard)
+  sso/            enterprise SSO: SsoRuntime (the outbound client, the DNS resolver), route_for, is_enforced,
+                  provider_config; dns (TxtResolver, SystemResolver on hickory-resolver, FakeDns); domains
+                  (check_domain, next_state, recheck_due); signin (the SSO page, P/sso/start, the callback)
+  ops.rs, audit.rs (Audit builder), jobs.rs (key check, purge, retention, SSO domain checks), startup.rs
+                  (passkey RP ID guard)
   testing.rs      (feature `testing`) TestApp, TestClient, TestResponse, pkce_pair
 tests/            End-to-end through the Router (tower::ServiceExt) with TestDb, MemoryMailer and FixedClock:
                   full authorization-code flows, refresh, logout, admin API, and the rules in docs/rules.md

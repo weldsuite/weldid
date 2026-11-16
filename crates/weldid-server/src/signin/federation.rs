@@ -308,7 +308,7 @@ fn callback_uri(state: &AppState, issuer: Issuer, provider: SocialProvider) -> S
     )
 }
 
-fn binding_cookie(token: &str, mode: ResponseMode) -> HeaderValue {
+pub(crate) fn binding_cookie(token: &str, mode: ResponseMode) -> HeaderValue {
     let same_site = match mode {
         ResponseMode::FormPost => "None",
         ResponseMode::Query => "Lax",
@@ -327,7 +327,7 @@ fn clear_binding_cookie() -> HeaderValue {
     )
 }
 
-fn pending_aad(id: &str) -> String {
+pub(crate) fn pending_aad(id: &str) -> String {
     format!("weldid:federation-state:{id}")
 }
 
@@ -412,6 +412,11 @@ pub async fn start(
         let Some(user) = user else {
             return Ok(redirect_to_step(issuer, LOGIN_PATH, None));
         };
+        // An address that must sign in through SSO gains nothing from a
+        // social account.
+        if crate::sso::is_enforced(&state, issuer, &user.email_normalized).await? {
+            return Err(AppError::sso_required(issuer));
+        }
         match assess_session(
             &state,
             issuer,
@@ -585,7 +590,7 @@ async fn record_refusal(
 }
 
 /// The reason recorded for a refusal of the federation client.
-fn provider_error_reason(error: &ProviderError) -> &'static str {
+pub(crate) fn provider_error_reason(error: &ProviderError) -> &'static str {
     match error {
         ProviderError::TokenRefused(_) => "token_refused",
         ProviderError::NonceMismatch => "nonce_mismatch",
@@ -691,14 +696,14 @@ pub async fn callback_form_post(
 /// and state (Apple's finish step the row id), which the pages' language
 /// links must not repeat. They point at the sign-in page (or the page to
 /// try again from) instead.
-fn at_path(ctx: &RequestCtx, path: String) -> RequestCtx {
+pub(crate) fn at_path(ctx: &RequestCtx, path: String) -> RequestCtx {
     let mut ctx = ctx.clone();
     ctx.path_and_query = path;
     ctx
 }
 
 /// The binding cookie is single use: every callback response clears it.
-fn with_binding_cleared(response: Result<Response, AppError>) -> Response {
+pub(crate) fn with_binding_cleared(response: Result<Response, AppError>) -> Response {
     let mut response = response.unwrap_or_else(IntoResponse::into_response);
     response
         .headers_mut()

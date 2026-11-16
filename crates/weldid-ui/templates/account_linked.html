@@ -20,9 +20,13 @@
   <ul class="rows">
     {% for l in page.linked %}
     <li class="row">
+      {% if l.sso %}
+      <span class="row-icon">{{ ui.icon("building-2") }}</span>
+      {% else %}
       <span class="row-icon row-icon-brand">{{ ui.brand_icon(l.provider) }}</span>
+      {% endif %}
       <span class="row-main">
-        <span class="row-title">{{ l.provider_name }}</span>
+        <span class="row-title">{{ l.provider_name }}{% if l.sso %} <span class="badge badge-neutral">{{ t("linked.sso") }}</span>{% endif %}</span>
         <span class="row-meta">
           {% if l.email %}<span>{{ l.email }}</span><span class="sep" aria-hidden="true"></span>{% endif %}
           <span>{{ t("linked.connected") }} {{ ui.time_ago(l.linked_at) }}</span>
@@ -32,11 +36,15 @@
           {% endif %}
         </span>
       </span>
+      {% if l.locked %}
+      <span class="row-action row-note">{{ ui.icon("lock") }}<span>{{ t("linked.sso_required") }}</span></span>
+      {% else %}
       <form method="post" action="{{ prefix }}/account/linked/unlink" class="row-action">
         {{ ui.hidden() }}
         <input type="hidden" name="identity" value="{{ l.id }}">
         <button type="submit" class="btn btn-outline btn-sm" aria-label="{{ t("linked.disconnect_label", provider=l.provider_name) }}">{{ ui.spinner() }}<span>{{ t("linked.disconnect") }}</span></button>
       </form>
+      {% endif %}
     </li>
     {% endfor %}
   </ul>

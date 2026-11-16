@@ -52,7 +52,8 @@ struct MockState {
 }
 
 /// The mock: Google at `{base}/google`, Microsoft at `{base}` (tenant in
-/// the path), Apple at `{base}/apple`.
+/// the path), Apple at `{base}/apple`, and any number of generic OpenID
+/// Connect providers (enterprise SSO) at `{base}/sso-{name}`.
 pub struct MockIdp {
     pub base: String,
     state: Arc<Mutex<MockState>>,
@@ -112,6 +113,7 @@ impl MockIdp {
             "google" => format!("{}/google", self.base),
             "microsoft" => format!("{}/{MS_TENANT}/v2.0", self.base),
             "apple" => format!("{}/apple", self.base),
+            generic if generic.starts_with("sso-") => format!("{}/{generic}", self.base),
             other => panic!("no provider {other}"),
         }
     }
@@ -178,6 +180,7 @@ async fn handle(
     if let Some(prefix) = path.strip_suffix("/.well-known/openid-configuration") {
         let issuer = match prefix {
             "/google" | "/apple" => format!("{base}{prefix}"),
+            generic if generic.starts_with("/sso-") => format!("{base}{generic}"),
             // Microsoft's multi-tenant documents publish a template.
             "/common/v2.0" | "/organizations/v2.0" => format!("{base}/{{tenantid}}/v2.0"),
             _ => return StatusCode::NOT_FOUND.into_response(),

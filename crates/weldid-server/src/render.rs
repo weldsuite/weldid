@@ -119,6 +119,9 @@ pub struct PageCtx<'a> {
     pub user_email: Option<&'a str>,
     pub client_name: Option<&'a str>,
     pub status: StatusCode,
+    /// More `form-action` sources (where a form on the page ends up after
+    /// a redirect: an SSO connection's authorization endpoint).
+    pub form_action: &'a [String],
 }
 
 impl<'a> PageCtx<'a> {
@@ -130,6 +133,7 @@ impl<'a> PageCtx<'a> {
             user_email: None,
             client_name: None,
             status: StatusCode::OK,
+            form_action: &[],
         }
     }
 
@@ -160,6 +164,12 @@ impl<'a> PageCtx<'a> {
     #[must_use]
     pub fn status(mut self, status: StatusCode) -> PageCtx<'a> {
         self.status = status;
+        self
+    }
+
+    #[must_use]
+    pub fn form_action(mut self, sources: &'a [String]) -> PageCtx<'a> {
+        self.form_action = sources;
         self
     }
 }
@@ -206,6 +216,7 @@ pub fn render_page(state: &AppState, ctx: PageCtx<'_>, page: Page) -> Response {
             if starts_social {
                 sources.extend(state.social.form_action_sources(issuer));
             }
+            sources.extend(ctx.form_action.iter().cloned());
             if !sources.is_empty() {
                 response.extensions_mut().insert(FormActionSources(sources));
             }

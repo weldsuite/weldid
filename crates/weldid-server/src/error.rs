@@ -42,6 +42,13 @@ pub enum ErrorPageKind {
     RateLimited,
     Server,
     SignupDisabled,
+    /// An SSO callback that was refused (any reason: the page never says
+    /// which).
+    SsoFailed,
+    /// The person stopped at their organisation's identity provider.
+    SsoCancelled,
+    /// The address must sign in through its organisation (enforced SSO).
+    SsoRequired,
 }
 
 impl ErrorPageKind {
@@ -63,6 +70,13 @@ impl ErrorPageKind {
                 "error.signup_disabled.title",
                 "error.signup_disabled.message",
             ),
+            ErrorPageKind::SsoFailed => ("error.sso_failed.title", "error.sso_failed.message"),
+            ErrorPageKind::SsoCancelled => {
+                ("error.sso_cancelled.title", "error.sso_cancelled.message")
+            }
+            ErrorPageKind::SsoRequired => {
+                ("error.sso_required.title", "error.sso_required.message")
+            }
         }
     }
 }
@@ -268,6 +282,52 @@ impl AppError {
             "signup_disabled",
             "Self-registration is off.",
             ErrorPageKind::SignupDisabled,
+        )
+    }
+
+    /// 400 "Single sign-on didn't work": a refused SSO callback. The page
+    /// never says why (the reason is in the audit trail); its button starts
+    /// over at `P/login`.
+    pub fn sso_failed(issuer: weldid_core::Issuer) -> AppError {
+        AppError::new(
+            StatusCode::BAD_REQUEST,
+            "sso_failed",
+            "The single sign-on could not be completed.",
+            ErrorPageKind::SsoFailed,
+        )
+        .with_action(
+            format!("{}/login", issuer.path_prefix()),
+            "action.try_again",
+        )
+    }
+
+    /// 400 "Single sign-on was cancelled": the IdP answered with an error.
+    pub fn sso_cancelled(issuer: weldid_core::Issuer) -> AppError {
+        AppError::new(
+            StatusCode::BAD_REQUEST,
+            "sso_cancelled",
+            "The single sign-on was cancelled.",
+            ErrorPageKind::SsoCancelled,
+        )
+        .with_action(
+            format!("{}/login", issuer.path_prefix()),
+            "action.try_again",
+        )
+    }
+
+    /// 403 "Sign in through your organization": a first factor other than
+    /// SSO for an address whose connection enforces SSO (rule 2: checked
+    /// where the session is bound).
+    pub fn sso_required(issuer: weldid_core::Issuer) -> AppError {
+        AppError::new(
+            StatusCode::FORBIDDEN,
+            "sso_required",
+            "This address signs in through its organization's identity provider.",
+            ErrorPageKind::SsoRequired,
+        )
+        .with_action(
+            format!("{}/login", issuer.path_prefix()),
+            "action.go_to_sign_in",
         )
     }
 

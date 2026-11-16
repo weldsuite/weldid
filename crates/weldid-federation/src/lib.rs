@@ -63,6 +63,17 @@
 //!    links from there. `email_verified` (always false for Microsoft) may
 //!    decide whether to offer that, never to skip it.
 //!
+//! ## Enterprise SSO
+//!
+//! A workspace's connection is a [`ProviderKind::GenericOidc`] whose `id` is
+//! the connection id, so `provider_id` on the state row names the
+//! connection, and step 3 checks the callback against that connection only
+//! (each has its own callback route). Step 6 differs in one way: an SSO
+//! connection may link by email, but only an email the IdP vouches for
+//! (`email_verified`, or the connection trusts its IdP) whose domain the
+//! workspace proved for this very connection. That rule is the server's
+//! (`weldid-server::sso`).
+//!
 //! ## Apple and `form_post`
 //!
 //! With the name or email scope, Apple returns the code by a cross-site

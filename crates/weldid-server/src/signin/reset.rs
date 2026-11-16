@@ -149,6 +149,21 @@ pub async fn forgot(
             ));
         }
     };
+    // An address that must sign in through SSO has no password to reset
+    // here: the SSO page, and no code.
+    if let Some(sso) = crate::sso::signin::route_page(
+        &state,
+        &ctx,
+        &session,
+        ar.as_ref(),
+        &email,
+        true,
+        StatusCode::OK,
+    )
+    .await?
+    {
+        return Ok(sso);
+    }
     if let Err(error) = limit_code_send(&state, issuer, &email.normalized).await {
         if is_rate_limited(&error) {
             return Ok(show(
@@ -236,6 +251,9 @@ pub async fn submit(
 ) -> Result<Response, AppError> {
     let issuer = session.issuer;
     let step = load_step(&state, &session, &form.flow, &[FlowKind::ResetPassword]).await?;
+    if let Some(sso) = crate::sso::signin::enforced_page(&state, &ctx, &session, &step).await? {
+        return Ok(sso);
+    }
     let page = |status, errors| reset_page(&state, &ctx, &session, &step, status, None, errors);
 
     // The password first: a refused one costs no code attempt.
@@ -410,6 +428,9 @@ pub async fn resend(
 ) -> Result<Response, AppError> {
     let issuer = session.issuer;
     let step = load_step(&state, &session, &form.flow, &[FlowKind::ResetPassword]).await?;
+    if let Some(sso) = crate::sso::signin::enforced_page(&state, &ctx, &session, &step).await? {
+        return Ok(sso);
+    }
     if let Err(error) = limit_code_send(&state, issuer, step.email_normalized()).await {
         if is_rate_limited(&error) {
             return Ok(reset_page(

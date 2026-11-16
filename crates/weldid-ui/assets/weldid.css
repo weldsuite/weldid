@@ -1386,6 +1386,24 @@ label {
   margin: 0;
 }
 
+/* In place of an action the row doesn't offer (an SSO sign-in the
+   organisation requires). */
+.row-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 14rem;
+  color: var(--text-muted);
+  font-size: 13px;
+  text-align: right;
+}
+
+.row-note .icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
 .empty {
   display: flex;
   flex-direction: column;
@@ -1978,6 +1996,11 @@ label {
   .row-action {
     width: 100%;
     padding-left: 54px;
+  }
+
+  .row-note {
+    max-width: none;
+    text-align: left;
   }
 
   .row-meta {

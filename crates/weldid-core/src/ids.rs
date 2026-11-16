@@ -90,6 +90,10 @@ id_type!(CeremonyId, "cer");
 // `client_id`) and what a person allowed a client (consent).
 id_type!(RegisteredClientId, "dcr");
 id_type!(GrantId, "grt");
+// Phase 5: an enterprise SSO connection of a workspace, and one email domain
+// it serves.
+id_type!(SsoConnectionId, "ssc");
+id_type!(SsoDomainId, "ssd");
 
 #[cfg(test)]
 mod tests {

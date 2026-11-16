@@ -6,6 +6,11 @@
 //! account. Email codes don't count: a mailbox is a recovery channel, and
 //! an Apple relay address stops forwarding once Apple is gone. Rules 3, 6
 //! and 13: only the signed-in user's identities are listed or removed.
+//!
+//! Sign-ins through a workspace's identity provider (enterprise SSO) are
+//! listed too, under the connection's name. They are linked at sign-in
+//! only (never from here), and one whose connection enforces SSO for the
+//! user's address can't be disconnected: the organisation requires it.
 
 use axum::Router;
 use axum::extract::{RawQuery, State};
@@ -15,6 +20,7 @@ use http::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
 use weldid_core::factor::FactorKind;
+use weldid_core::ids::SsoConnectionId;
 use weldid_core::social::SocialProvider;
 use weldid_store::StoreError;
 use weldid_ui::{AccountLinked, Errors, LinkedIdentityItem, Page, SocialOption};
@@ -56,24 +62,41 @@ async fn linked_page(
         .list_linked_identities(issuer, &signed_in.user.id)
         .await?;
     let enabled = state.social.providers(issuer);
-    let linked: Vec<LinkedIdentityItem> = identities
-        .iter()
-        .filter_map(|identity| {
-            let provider = SocialProvider::parse(&identity.provider_id)?;
-            Some(LinkedIdentityItem {
-                id: identity.id.clone(),
-                provider: provider.as_str().to_owned(),
-                provider_name: provider.display_name().to_owned(),
-                email: identity.email.clone(),
-                linked_at: identity.created_at.unix_timestamp(),
-                last_used_at: identity
-                    .last_used_at
-                    .map(time::OffsetDateTime::unix_timestamp),
-            })
-        })
-        .collect();
+    let enforcing = enforcing_connection(state, signed_in).await?;
+    let mut linked: Vec<LinkedIdentityItem> = Vec::new();
+    for identity in &identities {
+        let (provider, provider_name, sso) =
+            if let Some(provider) = SocialProvider::parse(&identity.provider_id) {
+                (
+                    provider.as_str().to_owned(),
+                    provider.display_name().to_owned(),
+                    false,
+                )
+            } else if let Some(id) = SsoConnectionId::parse(&identity.provider_id) {
+                match state.store.find_sso_connection_by_id(issuer, &id).await? {
+                    Some(connection) => ("sso".to_owned(), connection.display_name, true),
+                    None => continue,
+                }
+            } else {
+                continue;
+            };
+        linked.push(LinkedIdentityItem {
+            id: identity.id.clone(),
+            provider,
+            provider_name,
+            sso,
+            locked: enforcing.as_deref() == Some(identity.provider_id.as_str()),
+            email: identity.email.clone(),
+            linked_at: identity.created_at.unix_timestamp(),
+            last_used_at: identity
+                .last_used_at
+                .map(time::OffsetDateTime::unix_timestamp),
+        });
+    }
+    // With SSO enforced, a social account is no way in: none is offered.
     let available = enabled
         .into_iter()
+        .filter(|_| enforcing.is_none())
         .filter(|provider| !linked.iter().any(|item| item.provider == provider.as_str()))
         .map(|provider| SocialOption {
             id: provider.as_str().to_owned(),
@@ -93,6 +116,22 @@ async fn linked_page(
             errors,
         }),
     ))
+}
+
+/// The id of the SSO connection that enforces SSO for the user's address,
+/// if one does: its identities can't be disconnected.
+async fn enforcing_connection(
+    state: &AppState,
+    signed_in: &SignedIn,
+) -> Result<Option<String>, AppError> {
+    Ok(crate::sso::route_for(
+        state,
+        signed_in.session.issuer,
+        &signed_in.user.email_normalized,
+    )
+    .await?
+    .filter(|connection| connection.enforce_sso)
+    .map(|connection| connection.id.into_string()))
 }
 
 /// `GET P/account/linked` (`?done=linked|already|taken` after a link).
@@ -139,6 +178,19 @@ pub async fn unlink(
         )
         .await;
     };
+    if enforcing_connection(&state, &signed_in).await?.as_deref()
+        == Some(target.provider_id.as_str())
+    {
+        return linked_page(
+            &state,
+            &ctx,
+            &signed_in,
+            StatusCode::BAD_REQUEST,
+            None,
+            Errors::form("err.unlink_sso_enforced"),
+        )
+        .await;
+    }
     let has_passkey = state
         .user_state(issuer, user)
         .await?

@@ -39,13 +39,16 @@ const KNOWN_DEVICE_EVENTS: i64 = 20;
 /// The longest `login_hint` prefilled.
 const MAX_HINT_CHARS: usize = 254;
 
-/// The email step's form.
+/// The email step's form. `method=other` (from the SSO page of a domain
+/// that doesn't enforce SSO) asks for the password and code methods.
 #[derive(Debug, Deserialize)]
 pub struct EmailForm {
     #[serde(default)]
     pub email: String,
     #[serde(default)]
     pub ar: Option<String>,
+    #[serde(default)]
+    pub method: Option<String>,
 }
 
 /// The password step's form.
@@ -116,7 +119,9 @@ pub async fn page(
 }
 
 /// `POST P/login`: starts a `sign_in` flow for the address and shows the
-/// methods. The address is not looked up.
+/// methods. The address is not looked up: only its domain, which on the
+/// platform issuer may route to an SSO connection (the SSO page instead;
+/// the same for every address of the domain).
 pub async fn email(
     State(state): State<AppState>,
     ctx: RequestCtx,
@@ -141,6 +146,20 @@ pub async fn email(
             ));
         }
     };
+    let other_method = form.method.as_deref() == Some("other");
+    if let Some(sso) = crate::sso::signin::route_page(
+        &state,
+        &ctx,
+        &session,
+        ar.as_ref(),
+        &email,
+        other_method,
+        StatusCode::OK,
+    )
+    .await?
+    {
+        return Ok(sso);
+    }
     let flow = create_flow(
         &state,
         &session,
@@ -224,6 +243,11 @@ pub async fn password(
 ) -> Result<Response, AppError> {
     let issuer = session.issuer;
     let step = load_step(&state, &session, &form.flow, &[FlowKind::SignIn]).await?;
+    // An address that must sign in through SSO: the SSO page, before the
+    // password is looked at.
+    if let Some(sso) = crate::sso::signin::enforced_page(&state, &ctx, &session, &step).await? {
+        return Ok(sso);
+    }
     let methods = |status, errors| methods_page(&state, &ctx, &session, &step, status, errors);
     if form.password.is_empty() {
         return Ok(methods(
@@ -323,6 +347,9 @@ pub async fn send_code(
 ) -> Result<Response, AppError> {
     let issuer = session.issuer;
     let step = load_step(&state, &session, &form.flow, &[FlowKind::SignIn]).await?;
+    if let Some(sso) = crate::sso::signin::enforced_page(&state, &ctx, &session, &step).await? {
+        return Ok(sso);
+    }
     let resend = state
         .store
         .has_usable_code(issuer, &step.flow.id, purpose::SIGN_IN, state.now())
@@ -377,6 +404,9 @@ pub async fn check_code(
 ) -> Result<Response, AppError> {
     let issuer = session.issuer;
     let step = load_step(&state, &session, &form.flow, &[FlowKind::SignIn]).await?;
+    if let Some(sso) = crate::sso::signin::enforced_page(&state, &ctx, &session, &step).await? {
+        return Ok(sso);
+    }
     let page = |status, errors| code_page(&state, &ctx, &session, &step, status, None, errors);
     if weldid_core::codes::normalize_input(&form.code).is_empty() {
         return Ok(page(StatusCode::BAD_REQUEST, code_errors(None)));

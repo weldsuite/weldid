@@ -84,7 +84,7 @@ pub struct UpdateUser {
 
 /// A field that was sent (`Some`), possibly as `null` (`Some(None)`).
 #[allow(clippy::option_option, reason = "see UpdateUser")]
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+pub(crate) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<T>>, D::Error> {
     Option::<T>::deserialize(deserializer).map(Some)

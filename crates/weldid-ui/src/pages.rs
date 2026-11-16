@@ -92,6 +92,24 @@ pub struct LoginMethods {
     pub errors: Errors,
 }
 
+/// The second step for an address whose domain signs in through an
+/// organisation's identity provider (enterprise SSO): "Continue with
+/// {connection}". Decided by the domain alone, so every address of the
+/// domain gets this page, whether or not it has an account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LoginSso {
+    /// The `sign_in` flow of the address (posted to `P/sso/start`).
+    pub flow: String,
+    pub email: String,
+    /// The address's domain, as the page names it.
+    pub domain: String,
+    /// The connection's display name ("Acme SSO").
+    pub connection_name: String,
+    /// The connection enforces SSO: no other way to sign in is offered.
+    pub enforced: bool,
+    pub errors: Errors,
+}
+
 /// Enter the emailed sign-in code.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct LoginCode {
@@ -293,9 +311,17 @@ pub struct SocialOption {
 pub struct LinkedIdentityItem {
     /// The id posted to unlink it (`fid_…`).
     pub id: String,
-    /// `google`, `microsoft` or `apple`.
+    /// `google`, `microsoft` or `apple`; `sso` for an organisation's
+    /// identity provider.
     pub provider: String,
+    /// The brand name, or the SSO connection's display name.
     pub provider_name: String,
+    /// Signed in through an organisation's identity provider (enterprise
+    /// SSO).
+    pub sso: bool,
+    /// The organisation requires this sign-in (its connection enforces SSO):
+    /// no "Disconnect".
+    pub locked: bool,
     /// The email the provider gave last.
     pub email: Option<String>,
     /// Unix seconds.
@@ -357,6 +383,7 @@ pub struct FederationError {
 pub enum Page {
     LoginEmail(LoginEmail),
     LoginMethods(LoginMethods),
+    LoginSso(LoginSso),
     LoginCode(LoginCode),
     Signup(Signup),
     VerifyEmail(VerifyEmail),
@@ -389,6 +416,7 @@ impl Page {
         match self {
             Page::LoginEmail(_) => "login_email",
             Page::LoginMethods(_) => "login_methods",
+            Page::LoginSso(_) => "login_sso",
             Page::LoginCode(_) => "login_code",
             Page::Signup(_) => "signup",
             Page::VerifyEmail(_) => "verify_email",
@@ -451,6 +479,7 @@ impl Page {
         match self {
             Page::LoginEmail(page) => Some(&page.errors),
             Page::LoginMethods(page) => Some(&page.errors),
+            Page::LoginSso(page) => Some(&page.errors),
             Page::LoginCode(page) => Some(&page.errors),
             Page::Signup(page) => Some(&page.errors),
             Page::VerifyEmail(page) => Some(&page.errors),

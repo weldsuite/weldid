@@ -33,7 +33,7 @@ async fn client_credentials_with_private_key_jwt() {
     let body = response.json();
     assert_eq!(
         body["scope"],
-        "weldid:users.read weldid:users.write weldid:sessions weldid:events.read"
+        "weldid:users.read weldid:users.write weldid:sessions weldid:events.read weldid:sso"
     );
     assert!(body.get("refresh_token").is_none());
     assert!(body.get("id_token").is_none());

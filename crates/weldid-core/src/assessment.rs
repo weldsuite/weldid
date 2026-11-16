@@ -21,6 +21,9 @@ pub struct UserState {
     /// Second factors the user has set up (TOTP, passkeys, recovery codes).
     /// Other kinds in this list are ignored.
     pub enrolled_second_factors: Vec<FactorKind>,
+    /// The user's address is on a domain whose enterprise SSO connection
+    /// enforces SSO: only [`FactorKind::Sso`] counts as a first factor.
+    pub sso_required: bool,
 }
 
 /// Whether an issuer requires a second factor of everyone.
@@ -89,7 +92,8 @@ pub enum Assessment {
     /// The user is deactivated. Nothing the session proves changes this.
     Refused,
     /// No factor that identifies the user (password, email code, passkey,
-    /// federated) has been proven.
+    /// federated, SSO) has been proven; for a user who must sign in through
+    /// SSO, no SSO sign-in.
     NeedFirstFactor,
     /// The issuer requires a verified email and this one isn't.
     NeedEmailVerification,
@@ -120,9 +124,11 @@ pub const MAX_CLOCK_SKEW: Duration = Duration::seconds(60);
 /// the first that fails is the answer:
 ///
 /// 1. the user is active (else `Refused`);
-/// 2. a first factor is proven: password, email code, passkey or federated
-///    (else `NeedFirstFactor`). TOTP and recovery codes never sign anyone in
-///    on their own;
+/// 2. a first factor is proven: password, email code, passkey, federated or
+///    SSO (else `NeedFirstFactor`). TOTP and recovery codes never sign anyone
+///    in on their own. For a user whose address is on a domain whose SSO
+///    connection enforces SSO (`sso_required`), only an SSO sign-in counts
+///    as the first factor; a passkey still counts as a second factor;
 /// 3. the email is verified, if the policy requires it, unless the session
 ///    proved an email code, which proves control of the address (else
 ///    `NeedEmailVerification`);
@@ -164,7 +170,10 @@ pub fn assess(
         .collect();
     let proven = |kind: FactorKind| latest.iter().any(|&(k, _)| k == kind);
 
-    if !latest.iter().any(|&(kind, _)| kind.is_first_factor()) {
+    let counts_as_first = |kind: FactorKind| {
+        kind.is_first_factor() && (!user.sso_required || kind == FactorKind::Sso)
+    };
+    if !latest.iter().any(|&(kind, _)| counts_as_first(kind)) {
         return Assessment::NeedFirstFactor;
     }
 
@@ -266,7 +275,7 @@ pub fn may_enroll(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use FactorKind::{EmailCode, Federated, Passkey, Password, RecoveryCode, Totp};
+    use FactorKind::{EmailCode, Federated, Passkey, Password, RecoveryCode, Sso, Totp};
 
     const NOW: OffsetDateTime = time::macros::datetime!(2026-06-01 12:00:00 UTC);
     const SECOND_KINDS: [FactorKind; 3] = [Totp, Passkey, RecoveryCode];
@@ -287,6 +296,7 @@ mod tests {
             active: true,
             email_verified: true,
             enrolled_second_factors: enrolled.to_vec(),
+            sso_required: false,
         }
     }
 
@@ -807,6 +817,72 @@ mod tests {
         assert_eq!(amr_of(&result), ["fed"]);
     }
 
+    #[test]
+    fn only_an_sso_sign_in_counts_where_sso_is_enforced() {
+        let enforced = UserState {
+            sso_required: true,
+            ..user(&[])
+        };
+        // Every other first factor, also a passkey on its own, is not one.
+        for kind in [Password, EmailCode, Passkey, Federated] {
+            assert_eq!(
+                assess(
+                    &enforced,
+                    &[proof(kind, 1)],
+                    &OPTIONAL,
+                    &Requirement::default(),
+                    NOW
+                ),
+                Assessment::NeedFirstFactor,
+                "{kind:?}"
+            );
+        }
+        let sso = assess(
+            &enforced,
+            &[proof(Sso, 1)],
+            &OPTIONAL,
+            &Requirement::default(),
+            NOW,
+        );
+        assert_eq!(amr_of(&sso), ["fed"]);
+        // A second factor still applies on top, and a passkey is one.
+        let with_app = UserState {
+            sso_required: true,
+            ..user(&[Totp, Passkey])
+        };
+        assert_eq!(
+            assess(
+                &with_app,
+                &[proof(Sso, 1)],
+                &OPTIONAL,
+                &Requirement::default(),
+                NOW
+            ),
+            Assessment::NeedSecondFactor {
+                allowed: vec![Passkey, Totp]
+            }
+        );
+        let both = assess(
+            &with_app,
+            &[proof(Sso, 2), proof(Passkey, 1)],
+            &OPTIONAL,
+            &Requirement::default(),
+            NOW,
+        );
+        assert_eq!(amr_of(&both), ["hwk", "user", "fed", "mfa"]);
+        // Without enforcement an SSO sign-in is one first factor among others.
+        assert!(
+            assess(
+                &user(&[]),
+                &[proof(Password, 1)],
+                &OPTIONAL,
+                &Requirement::default(),
+                NOW
+            )
+            .is_satisfied()
+        );
+    }
+
     // ---- Enrolment (rule 3) -----------------------------------------------
 
     #[test]
@@ -971,11 +1047,14 @@ mod tests {
         for active in [true, false] {
             for email_verified in [true, false] {
                 for enrolled in subsets(&SECOND_KINDS) {
-                    users.push(UserState {
-                        active,
-                        email_verified,
-                        enrolled_second_factors: enrolled,
-                    });
+                    for sso_required in [false, true] {
+                        users.push(UserState {
+                            active,
+                            email_verified,
+                            enrolled_second_factors: enrolled.clone(),
+                            sso_required,
+                        });
+                    }
                 }
             }
         }
@@ -1040,7 +1119,11 @@ mod tests {
         result: &Assessment,
     ) {
         let has = |kind: FactorKind| kinds.contains(&kind);
-        let has_first = kinds.iter().any(|k| k.is_first_factor());
+        // For a user who must sign in through SSO, only an SSO sign-in is a
+        // first factor.
+        let has_first = kinds
+            .iter()
+            .any(|k| k.is_first_factor() && (!user.sso_required || *k == Sso));
         let has_second = kinds.iter().any(|k| k.is_second_factor());
         let enrolled_any = user
             .enrolled_second_factors
@@ -1076,7 +1159,7 @@ mod tests {
             assert!(has_first, "satisfied without a first factor: {}", context());
             if mfa_needed {
                 assert!(
-                    has(Passkey) || (has_second && has_first),
+                    (has(Passkey) && !user.sso_required) || (has_second && has_first),
                     "MFA bypass: {}",
                     context()
                 );
@@ -1157,7 +1240,9 @@ mod tests {
                 }
             }
         }
-        assert_eq!(checked, 259 * 32 * 4 * 2);
+        // 400 factor lists (length 0 to 3 over 7 kinds), 64 users, 4 policies,
+        // 2 requirements.
+        assert_eq!(checked, 400 * 64 * 4 * 2);
         assert!(satisfied > 1_000, "{satisfied}");
     }
 
@@ -1202,6 +1287,7 @@ mod tests {
                         active: true,
                         email_verified: true,
                         enrolled_second_factors: enrolled,
+                        sso_required: false,
                     };
                     let base = assess(&user, &factors, &policy, &Requirement::default(), NOW);
                     for requirement in &requirements {

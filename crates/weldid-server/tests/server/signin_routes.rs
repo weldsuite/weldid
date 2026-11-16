@@ -39,11 +39,11 @@ enum Needs {
     /// RFC 7591 client registration: JSON, no session, rate-limited per IP;
     /// only on the platform issuer where enabled, a JSON 404 everywhere else.
     Registration,
-    /// The return from an outside identity provider (social sign-in): no
-    /// CSRF token (Apple posts its `form_post` cross-site); a single-use
-    /// state row and the binding cookie instead, and for a GET the session
-    /// that started the sign-in. Without them: the error page, never a
-    /// redirect (rule 6).
+    /// The return from an outside identity provider (social sign-in, an
+    /// SSO connection): no CSRF token (Apple posts its `form_post`
+    /// cross-site); a single-use state row and the binding cookie instead,
+    /// and for a GET the session that started the sign-in. Without them:
+    /// the error page, never a redirect (rule 6).
     FederationReturn,
 }
 
@@ -137,6 +137,13 @@ const ISSUER_ROUTES: &[(&str, &str, Needs)] = &[
     ("GET", "/assets/{name}", Public),
 ];
 
+/// Routes of the platform issuer only (enterprise SSO): the staff issuer
+/// has none of them.
+const PLATFORM_ROUTES: &[(&str, &str, Needs)] = &[
+    ("POST", "/sso/start", Session),
+    ("GET", "/sso/{connection}/callback", FederationReturn),
+];
+
 /// Routes outside the issuers (full paths).
 const OTHER_ROUTES: &[(&str, &str, Needs)] = &[
     // RFC 8414 3.1: the staff issuer's metadata, with the issuer's path
@@ -160,6 +167,46 @@ const OTHER_ROUTES: &[(&str, &str, Needs)] = &[
     ("GET", "/admin/v1/sessions/{id}", BearerAdmin),
     ("DELETE", "/admin/v1/sessions/{id}", BearerAdmin),
     ("GET", "/admin/v1/events", BearerAdmin),
+    (
+        "GET",
+        "/admin/v1/tenants/{tenant}/sso/connections",
+        BearerAdmin,
+    ),
+    (
+        "POST",
+        "/admin/v1/tenants/{tenant}/sso/connections",
+        BearerAdmin,
+    ),
+    (
+        "GET",
+        "/admin/v1/tenants/{tenant}/sso/connections/{id}",
+        BearerAdmin,
+    ),
+    (
+        "PATCH",
+        "/admin/v1/tenants/{tenant}/sso/connections/{id}",
+        BearerAdmin,
+    ),
+    (
+        "DELETE",
+        "/admin/v1/tenants/{tenant}/sso/connections/{id}",
+        BearerAdmin,
+    ),
+    (
+        "POST",
+        "/admin/v1/tenants/{tenant}/sso/connections/{id}/domains",
+        BearerAdmin,
+    ),
+    (
+        "DELETE",
+        "/admin/v1/tenants/{tenant}/sso/connections/{id}/domains/{domain}",
+        BearerAdmin,
+    ),
+    (
+        "POST",
+        "/admin/v1/tenants/{tenant}/sso/connections/{id}/domains/{domain}/verify",
+        BearerAdmin,
+    ),
     // Anything else under the prefix: a token, then 404.
     ("ANY", "/admin/v1", BearerAdmin),
     ("ANY", "/admin/v1/{*rest}", BearerAdmin),
@@ -243,6 +290,9 @@ fn listed() -> Vec<(String, String, Needs)> {
             all.push(((*method).to_owned(), format!("{prefix}{path}"), *needs));
         }
     }
+    for (method, path, needs) in PLATFORM_ROUTES {
+        all.push(((*method).to_owned(), (*path).to_owned(), *needs));
+    }
     for (method, path, needs) in OTHER_ROUTES {
         all.push(((*method).to_owned(), (*path).to_owned(), *needs));
     }
@@ -283,6 +333,9 @@ async fn route_inventory_matches_the_router() {
             .replace("{name}", "nothing.css")
             .replace("{id}", "usr_00000000000000000000000000")
             .replace("{provider}", "google")
+            .replace("{connection}", "ssc_00000000000000000000000000")
+            .replace("{tenant}", "ws_test")
+            .replace("{domain}", "ssd_00000000000000000000000000")
             .replace("{*rest}", "anything");
         let method = if method == "ANY" {
             "GET".to_owned()

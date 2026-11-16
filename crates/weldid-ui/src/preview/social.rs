@@ -19,6 +19,8 @@ fn linked(id: &str, provider: &str, name: &str, email: &str, ago: i64) -> Linked
         id: id.to_owned(),
         provider: provider.to_owned(),
         provider_name: name.to_owned(),
+        sso: false,
+        locked: false,
         email: Some(email.to_owned()),
         linked_at: NOW - ago,
         last_used_at: Some(NOW - 2 * HOUR),

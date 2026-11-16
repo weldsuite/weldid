@@ -50,6 +50,10 @@ zeroize = "1.9.1"
 # state is serialised only to be sealed with the master key and kept in the
 # database (passkey_ceremonies), never sent to the browser.
 webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation", "conditional-ui"] }
+# Enterprise SSO: the DNS TXT proof of a domain (`_weldsuite-sso.<domain>`)
+# through the system's resolver (resolv.conf). No TLS features: plain DNS to
+# the cluster's resolver, and no second TLS stack.
+hickory-resolver = { version = "0.26.3", default-features = false, features = ["system-config", "tokio"] }
 
 [dev-dependencies]
 weldid-server = { path = ".", features = ["testing"] }

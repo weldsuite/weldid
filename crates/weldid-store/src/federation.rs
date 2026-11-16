@@ -523,6 +523,23 @@ impl Store {
         Ok(done.rows_affected() == 1)
     }
 
+    /// Unlinks every identity of one provider (an SSO connection being
+    /// deleted: its id is the provider id of its identities).
+    pub async fn delete_linked_identities_of_provider<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        provider_id: &str,
+    ) -> Result<u64> {
+        let done =
+            sqlx::query("delete from federated_identities where issuer = $1 and provider_id = $2")
+                .bind(issuer.as_str())
+                .bind(provider_id)
+                .execute(ex)
+                .await?;
+        Ok(done.rows_affected())
+    }
+
     /// Unlinks every identity of a user (a deleted user, or a stale link to
     /// one).
     pub async fn delete_user_linked_identities<'e>(

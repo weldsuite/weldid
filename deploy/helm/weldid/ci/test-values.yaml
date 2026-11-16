@@ -63,7 +63,7 @@ clients:
           x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
           "y": x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
     grantTypes: [client_credentials]
-    scopes: [weldid:users.read, weldid:users.write, weldid:sessions, weldid:events.read]
+    scopes: [weldid:users.read, weldid:users.write, weldid:sessions, weldid:events.read, weldid:sso]
     audience: [weldid-admin]
   - id: weldsuite-admin
     issuer: staff

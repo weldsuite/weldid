@@ -13,17 +13,23 @@ pub enum FactorKind {
     /// A passkey (`WebAuthn` credential) used with user verification.
     Passkey,
     RecoveryCode,
-    /// Signed in through a social or enterprise identity provider.
+    /// Signed in through a social identity provider (Google, Microsoft,
+    /// Apple).
     Federated,
+    /// Signed in through a workspace's enterprise SSO connection, for an
+    /// address on one of its DNS-proven domains. The only first factor that
+    /// counts for an address whose connection enforces SSO.
+    Sso,
 }
 
 impl FactorKind {
     /// Every kind, in the order `amr` lists them.
-    pub const ALL: [FactorKind; 6] = [
+    pub const ALL: [FactorKind; 7] = [
         FactorKind::Password,
         FactorKind::EmailCode,
         FactorKind::Passkey,
         FactorKind::Federated,
+        FactorKind::Sso,
         FactorKind::Totp,
         FactorKind::RecoveryCode,
     ];
@@ -38,6 +44,7 @@ impl FactorKind {
                 | FactorKind::EmailCode
                 | FactorKind::Passkey
                 | FactorKind::Federated
+                | FactorKind::Sso
         )
     }
 
@@ -49,7 +56,7 @@ impl FactorKind {
             FactorKind::Totp => &["otp"],
             FactorKind::Passkey => &["hwk", "user"],
             FactorKind::RecoveryCode => &["rcv"],
-            FactorKind::Federated => &["fed"],
+            FactorKind::Federated | FactorKind::Sso => &["fed"],
         }
     }
 

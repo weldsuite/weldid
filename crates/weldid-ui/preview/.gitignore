@@ -41,3 +41,10 @@
 !consent.en.phone.png
 !account_apps.en.light.png
 !account_apps-empty.nl.dark.png
+!login_sso.en.light.png
+!login_sso-enforced.nl.dark.png
+!login_sso.en.phone.png
+!sso_error.en.dark.png
+!sso_required.nl.light.png
+!account_linked-sso.en.light.png
+!account_linked-sso.en.phone.png

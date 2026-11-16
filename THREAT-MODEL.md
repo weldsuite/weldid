@@ -37,6 +37,7 @@ flowchart LR
   W -.optional.-> VK[(Valkey)]
   W --> MTA[SMTP: the install's MTA]
   W -- phase 3 and 5 --> IDP[Google, Microsoft, Apple,<br>customer IdPs]
+  W -- phase 5 --> DNS[The cluster's DNS resolver:<br>SSO domain proofs]
 ```
 
 ## Assets
@@ -54,7 +55,8 @@ flowchart LR
 | Passkey credentials | `webauthn_credentials`: public keys, counters, flags | Bound to the RP ID (`passkeys.rp_id`) and the origin `public_url`; a counter that goes backwards is refused and audited |
 | Passkey ceremony state | `passkey_ceremonies`, sealed | Never sent to the browser. Sealed with the master key (AAD: issuer, ceremony, session, purpose), bound to the session, single use, 5 minutes |
 | Recovery codes | `recovery_codes`: HMAC-SHA-256 under a key derived from the master key, bound to the user | 10 one-time codes of 49 bits, shown once; each used with one UPDATE |
-| Federation secrets (phase 3 and 5) | Social providers' client secrets and Apple's `.p8` key: environment (`WELDID_SOCIAL_*`); phase 5 connections: sealed in the database | Never logged or shown. Apple's client secret is signed per request from the `.p8` key and lives five minutes |
+| Federation secrets (phase 3 and 5) | Social providers' client secrets and Apple's `.p8` key: environment (`WELDID_SOCIAL_*`); SSO connections' client secrets: `sso_connections`, sealed | Never logged or shown. Apple's client secret is signed per request from the `.p8` key and lives five minutes. An SSO secret is sealed with the master key (AAD `weldid:sso-client-secret:{connection}`: a row copied to another connection doesn't open) and write-only through the admin API (`hasClientSecret`, never the value; the audit trail names the field only) |
+| SSO domain proofs (phase 5) | `sso_domains`: the domain, its status and token | The token is public (it is in the DNS); what matters is that a domain is verified for one connection at a time (a unique index) and only after the TXT record was found |
 | Started outside sign-ins | `federation_states`: SHA-256 of the state and of the binding cookie; the nonce and PKCE verifier, and a verified identity waiting for its next step, sealed | Sealed with the master key, AAD bound to the row (`weldid:federation-state:{id}`, `weldid:federation-identity:{id}`). 10 minutes, consumed once; the browser holds only the `__Host-weldid_fed` binding cookie |
 | Linked identities | `federated_identities`: provider, the provider's `iss` and `sub`, the email it gave last | The key of a link is the provider's id of the person, never the email. Removed with the user |
 | Client credentials | `client_secret_basic`: environment, hashed with Argon2id in memory at start. `private_key_jwt`: public keys in the config | Secrets never logged. Assertion `jti` replay cache in `client_assertions` |
@@ -74,7 +76,8 @@ flowchart LR
 | Malicious relying party | Act as a registered client: send any authorize request, redeem codes, call userinfo and revoke. From phase 4, where an install turns it on, anyone can register a client (RFC 7591) or name one by a metadata document URL, with any name | Get tokens for another client, redirect users to its own site, read more claims than its scopes allow, use a code or token issued to another client; phish consent by posing as the install's own app ("WeldSuite"); make WeldID fetch internal URLs; fill the database with registrations |
 | Compromised WeldSuite backend credential | Hold the `private_key_jwt` key of the backend's admin client | Read and change users, revoke sessions, read the event feed. It cannot read passwords, codes, sealed secrets or sign tokens |
 | Operator | Run the cluster: read and write the database, read the master key, change the config and the image | Trusted. The threats here are mistakes (a wrong RP ID, a lost master key, an exposed ops port) and the audit trail as evidence |
-| Outside identity provider (phase 3 and 5) | Return any token or SAML response to the callback; a customer IdP is configured by a workspace admin and may be hostile | Sign in as a user of another connection or provider, or reach WeldID's internal network through discovery URLs |
+| Outside identity provider (phase 3 and 5) | Return any token or SAML response to the callback; a customer IdP is configured by a workspace admin and may be hostile, and controls the claims (`email`, `email_verified`, names) of everyone it signs in | Sign in as a user of another connection, provider or domain; take over accounts of another company by asserting their addresses; reach WeldID's internal network through discovery URLs |
+| Workspace admin (phase 5, through WeldSuite) | Create SSO connections for their workspace with any issuer, client and display name, add any domain, ask for verification, enable and enforce | Route another company's people to their IdP (claim a domain they don't own), lock people out by enforcing a broken IdP, phish with a display name |
 | Attacker with a foothold on a sibling host | Run script on another subdomain of the install's domain (an XSS in some app) | Set or read WeldID cookies, fix a session, ask for a passkey assertion for the shared RP ID |
 
 ## Trust boundaries
@@ -116,6 +119,11 @@ flowchart LR
    chosen by the client, so fetching it is the same outbound boundary as the
    IdPs' (6): one SSRF-safe client, public addresses only after DNS, no
    redirects, 8 KiB, short timeouts, a short cache, a per-IP fetch limit.
+11. **WeldID to DNS (phase 5).** The TXT record that proves an SSO domain is
+   read through the pod's resolver (the cluster DNS) with a fully qualified
+   name, so a search domain never answers. WeldID trusts the answer it gets;
+   it does not validate DNSSEC itself. A failed lookup never counts against a
+   domain, and a verified domain is re-checked hourly.
 
 ## Threats by component (STRIDE)
 
@@ -192,7 +200,9 @@ ARCHITECTURE § Admin API. Platform issuer only.
 | T | The backend's credential is used to change what it should not (mark an email verified, set a password) | PATCH accepts only name fields, locale, picture and metadata; no route sets credentials or factors (rule 14) |
 | R | Who changed or deleted a user | Every admin call is in the audit trail with the client id |
 | I | Bulk export of users, totals, other issuers' users | Lookup by id or exact email only, platform issuer only, scope per route, no totals (rule 13) |
-| I | The event feed leaks more than the backend needs | Outbox kinds are fixed (`user.created`, `user.updated`, `user.email_changed`, `user.deleted`, `session.revoked`) and carry ids and profile fields, no credentials |
+| I | The event feed leaks more than the backend needs | Outbox kinds are fixed (`user.created`, `user.updated`, `user.email_changed`, `user.deleted`, `session.revoked`, `sso.signed_in`) and carry ids and profile fields, no credentials |
+| E | One workspace reads or changes another's SSO connection (Zitadel GHSA-cpf4-pmr4-w6cx, GHSA-wr6r-59xg-4pj2) | Every SSO route names the workspace (`tenantRef`) and every query filters on it as well as the id: another workspace's connection or domain is a 404, as an unknown one is (rule 13) |
+| I | An SSO connection's client secret is read back | Write-only: sealed at once, never in a response (`hasClientSecret`), the audit trail names the field only |
 | D | A runaway backend job hammers the API | Per-client rate limit on the token endpoint; page size limit on lists and the feed |
 | E | A token without the right scope, or for another audience, reaches a route | Scope checked per route; route inventory test (rule 12) |
 
@@ -203,26 +213,34 @@ off.
 
 ### Federation (phase 3 social, phase 5 enterprise SSO)
 
-ARCHITECTURE § Federation. Social sign-in (Google, Microsoft, Apple) is built;
-enterprise SSO (OIDC, SAML) is phase 5 and its rows below are design.
+ARCHITECTURE § Federation, § Enterprise SSO. Social sign-in (Google,
+Microsoft, Apple) and enterprise SSO over OpenID Connect are built; SAML is
+not, and its rows below are design.
 
 | | Threat | Counter |
 |---|---|---|
 | S | An attacker's IdP identity is linked to a victim's account by email (Zitadel GHSA-992q-9gwp-7r79), including through an IdP that doesn't verify emails (Microsoft's `email` claim) | Never linked by email: the link is (provider, `iss`, `sub`). A vouched-for email of an existing account gets the "sign in to connect" page, and the identity links only after that account's sign-in completes in the same session, second factor included, with a first factor proven after the identity arrived. An email the provider doesn't vouch for is proven by a code to the mailbox before anything is created or linked. Exception (phase 5): an SSO connection on its DNS-proven domain (rule 6) |
-| S | Pre-account takeover: an attacker creates an account (or a link) for a victim's address before the victim signs up | A provider's email becomes an account only when the provider vouches for it (Google, Apple) or the mailbox answered a code. A later sign-up with a password for that address finds it taken and goes through sign-in |
+| S | Pre-account takeover: an attacker creates an account (or a link) for a victim's address before the victim signs up | A provider's email becomes an account only when the provider vouches for it (Google, Apple) or the mailbox answered a code. A later sign-up with a password for that address finds it taken and goes through sign-in. An SSO sign-in that claims an account whose address was never verified removes that account's password and revokes its other sessions and refresh tokens as it verifies the address |
 | S | A callback started in the attacker's browser is finished in the victim's (login CSRF, Zitadel GHSA-fphg-99ff-7qrp), or replayed (GHSA-g4r8-mp7g-85fq) | The state row is consumed first, in one conditional `UPDATE`, lives 10 minutes, and is bound to the provider, the binding cookie (only its hash stored) and, for a GET, the session. Every refusal is the error page, never a redirect (rule 6) |
 | S | An identity linked on an identify-only session, or to someone who only typed an email (Zitadel GHSA-g8gj-gq47-xgf4, GHSA-738m-7888-jfv8) | Linking from the account page needs a signed-in user with a factor proven in the last 10 minutes; its callback links only to that user in that session. There is no "external account not found, register it" step a request can forge: the identity never leaves the server |
 | S | A forged or replayed proof of an outside sign-in (Zitadel GHSA-jh3m-cr2x-qp88) | The browser never carries one: the identity stays sealed on the state row (AEAD, AAD bound to the row) and is used once, by the session that started the sign-in. Apple's cross-site `form_post` stores it and hands over to a same-site `GET` that checks the session; a finish URL in another browser is refused |
 | S | A provider the operator turned off still signs people in or links them (Zitadel GHSA-j4g7-v4m4-77px) | The provider is read from the config at every start, callback, finish, code check and pending link; a removed one is refused at once |
-| S | An ID token or SAML assertion from one IdP is accepted for another connection | Issuer, audience and signing key bound to the provider or connection the sign-in started with; the route's provider must be the state's (rule 7) |
+| S | An ID token or SAML assertion from one IdP is accepted for another connection (IdP confusion, Zitadel GHSA-x4c7-fpcx-w9q6) | A callback is only ever validated against the connection its state row names: the route must name the same connection, and the ID token is checked against that connection's issuer (exact), client id and the row's nonce, with the keys of that issuer's JWKS. A social state at an SSO route or the other way round is refused and spent (rule 7) |
+| S | A workspace's IdP (hostile, or merely misconfigured) asserts an address of another company and takes over that account, or creates one in its name | The domain rule: the asserted `email` must be vouched for (`email_verified` literally `true`, or the connection explicitly trusts its IdP's emails) **and** its domain must be a verified domain of this very connection. Anything else is refused before an account is looked up; a subdomain is another domain. Within its own proven domains a workspace's IdP does speak for the people there: that is the point of SSO (residual below) |
+| S | DNS spoofing: a forged TXT answer proves a domain for someone who doesn't own it | The record is read with a fully qualified name (no search domains) through the cluster's resolver; the operator points that at a DNSSEC-validating resolver (docs/deploy.md). A proven domain is re-checked hourly, so a one-off forged answer lapses within the grace period once the real zone answers again. A domain verified for one connection can't be verified for another until it is suspended there. Residual below |
 | T | Apple's unsigned `user` field names someone else | Read only to prefill a new account's name, never to identify anyone |
 | E | A person locks themselves out by disconnecting their only way in | Unlinking needs a recent factor and is refused when no password, passkey or other linked identity is left |
 | T | A token without `exp`, `iat` or `aud`, or a SAML response with two assertions | Missing claims are rejected; exactly one signed assertion; exact audience and destination; replay cache; fuzzed parsers (rule 7) |
-| R | A workspace admin denies changing an SSO connection | Audit trail of connection changes made through the admin API |
+| R | A workspace admin denies changing an SSO connection | Every connection and domain change through the admin API is audited with the client, the workspace, the connection and the fields changed; domain status changes and refused SSO sign-ins (`sso_failed` with a reason) too |
 | I | A hostile customer IdP's discovery URL, or the endpoints a provider's discovery document names, point into the cluster | One outbound client (`weldid-federation::SafeHttpClient`) that resolves names itself and refuses private, loopback, link-local, CGNAT and other internal addresses after DNS, follows no redirects, https only; no request parameter names a URL, except a client ID metadata document's `client_id` where an install turns those on, which gets the same client, a canonical-URL check and a per-IP limit; NetworkPolicy egress limits (rule 11) |
 | I | The callback URL (code, state) leaks through a page | Pages after a callback never repeat its code or state; the state is spent anyway, and the code is useless without the PKCE verifier on the server |
 | D | A slow or huge IdP response ties up workers | Timeouts and response size limits on the outbound client |
-| E | A workspace claims a domain it does not own and takes over its users | Domain proven by DNS TXT record before the connection is used for routing or linking |
+| E | A workspace claims a domain it does not own and takes over its users | Domain proven by DNS TXT record (`_weldsuite-sso.<domain>` with a fresh 128-bit token per claim) before the connection is used for routing, linking or enforcing; public mailbox domains and public suffixes can't be claimed at all; one connection at a time holds a domain verified (a unique index) |
+| E | A domain that changed hands (sold, expired, moved to another workspace) keeps routing its people to the old owner's IdP | Verified domains are re-checked hourly; a record missing for 72 hours suspends the domain, which then routes and enforces nothing and may be proven by its new owner. A failed lookup (timeout, SERVFAIL) never counts, so a resolver outage doesn't suspend anyone |
+| D | Enforce lockout: a workspace enforces SSO and its IdP breaks (expired secret, deleted app), or enforces it before the IdP works | Enforcement is per connection and lifted through the admin API (`enforceSso: false` or `enabled: false`), which WeldSuite's staff can do for a locked-out workspace; nothing about the accounts changes, so passwords and codes work again at once. SSO-created accounts have no password and use "Forgot password" or a code. A domain whose record is gone stops enforcing after the grace period |
+| E | With SSO enforced, a person keeps signing in with a password, a code, a passkey or a social account (Zitadel GHSA-gx82-3gqq-j4h5, GHSA-25rw-g6ff-fmg8: a policy only on one path) | Checked by the handlers before any credential is looked at, by `bind_user` (the one place a session gets a user) for every other first factor, and by the assessment (`sso_required`), which runs at every token issuance, refresh and account request: existing sessions and refresh tokens stop too (rule 2) |
+| S | The SSO page tells an anonymous visitor which addresses have accounts, or which workspace or IdP a domain uses | The page depends on the domain only, the same for every address of it; it names the display name the workspace chose, not the workspace or the IdP (rule 15) |
+| S | A display name chosen to phish ("WeldSuite password reset") | One visible line of at most 64 characters (no control, zero-width or bidirectional characters), shown as the button's label only on the SSO step of an address of that workspace's own proven domain |
 
 ### Registered clients, metadata documents and consent (phase 4)
 
@@ -334,13 +352,32 @@ ARCHITECTURE § Signing keys, § Configuration.
   Microsoft never vouches for emails and Apple's relay addresses stop
   forwarding when the person removes WeldID at Apple: an account made that way
   is told to keep another way in (unlinking the last one is refused).
+- **A workspace's IdP speaks for its own domains.** Once a workspace has
+  proven a domain, its IdP can sign in (and link, and create) the account of
+  any address of that domain, existing accounts included, and so can whoever
+  controls that IdP. That is what SSO is for; the domain rule keeps it to the
+  proven domains, and WeldID's own second factor still applies on top where
+  the account has one or the issuer requires one.
+- **DNS is trusted.** WeldID doesn't validate DNSSEC itself; whoever can forge
+  the cluster resolver's answers (or the upstream path of an unsigned zone)
+  can prove a domain for a workspace they control. The counter is operational:
+  a DNSSEC-validating upstream, the hourly re-checks, and the audit trail of
+  every domain that becomes verified.
+- **`sso.signed_in` comes before WeldID's second factor.** WeldSuite adds the
+  person to the workspace when the IdP's answer is accepted, before a second
+  factor the account has is proven. Membership grants no tokens: the session
+  still has to pass the assessment.
+- **Enforced SSO depends on the IdP.** While it is broken, the people of its
+  domains can't sign in until a workspace admin (or WeldSuite staff) turns
+  enforcement off.
 - **The binding cookie of an Apple sign-in is `SameSite=None`.** Apple's
   `form_post` is cross-site, so that cookie is sent on cross-site requests for
   its 10 minutes. It grants nothing alone: it only matches one state row, and
   the finish step also needs the session cookie.
 - **Dependencies are trusted.** rustls on aws-lc-rs, RustCrypto `argon2`,
   `jsonwebtoken`, `sqlx`, `minijinja`, `webauthn-rs` (RustCrypto, no
-  OpenSSL), `totp-rs`, `qrcodegen`, and later `openidconnect` and `samael`. cargo-deny, a daily cargo-audit and Renovate
+  OpenSSL), `totp-rs`, `qrcodegen`, `hickory-resolver` (the SSO domain proofs) and `psl`
+  (the Public Suffix List), and later `samael`. cargo-deny, a daily cargo-audit and Renovate
   keep them current (rule 18).
 - **Not built yet.** Most of this document describes the design. Until the
   tests in docs/rules.md exist, a rule is a decision, not a guarantee.

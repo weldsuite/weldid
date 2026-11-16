@@ -6,7 +6,10 @@
 //!   (`Store::purge_expired`), and registered clients unused for
 //!   `registration.platform.unused_days`;
 //! - every 6 hours: audit retention ([`AUDIT_RETENTION`]) and outbox
-//!   retention ([`OUTBOX_RETENTION`]).
+//!   retention ([`OUTBOX_RETENTION`]);
+//! - every 5 minutes: the DNS proof of every SSO domain whose next check is
+//!   due ([`crate::sso::domains::recheck_due`]: verified domains hourly, a
+//!   missing record suspends one after the grace period).
 //!
 //! Every job is idempotent, so several replicas running it is harmless.
 
@@ -23,6 +26,7 @@ use crate::state::AppState;
 pub const KEY_CHECK_INTERVAL: Duration = Duration::from_hours(1);
 pub const PURGE_INTERVAL: Duration = Duration::from_mins(10);
 pub const RETENTION_INTERVAL: Duration = Duration::from_hours(6);
+pub const SSO_DOMAIN_INTERVAL: Duration = Duration::from_mins(5);
 
 /// Up to a tenth of `interval`, at random.
 fn jitter(interval: Duration) -> Duration {
@@ -153,6 +157,7 @@ pub fn spawn(state: &AppState, shutdown: &watch::Receiver<bool>) -> Vec<JoinHand
     let keys = state.clone();
     let purger = state.clone();
     let retainer = state.clone();
+    let checker = state.clone();
     vec![
         every("keys", KEY_CHECK_INTERVAL, shutdown.clone(), move || {
             let state = keys.clone();
@@ -169,6 +174,15 @@ pub fn spawn(state: &AppState, shutdown: &watch::Receiver<bool>) -> Vec<JoinHand
             move || {
                 let state = retainer.clone();
                 async move { retention(&state).await }
+            },
+        ),
+        every(
+            "sso-domains",
+            SSO_DOMAIN_INTERVAL,
+            shutdown.clone(),
+            move || {
+                let state = checker.clone();
+                async move { crate::sso::domains::recheck_due(&state).await }
             },
         ),
     ]

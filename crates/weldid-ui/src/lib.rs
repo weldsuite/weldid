@@ -23,6 +23,8 @@
 //! | `login_methods` | password | `P/login/password` | `flow`, `password` |
 //! | `login_methods`, `login_code` | send code | `P/login/code/send` | `flow` |
 //! | `login_code` | verify | `P/login/code` | `flow`, `code` |
+//! | `login_sso` | continue with the organisation's IdP | `P/sso/start` | `flow` |
+//! | `login_sso` | another way (when SSO isn't enforced) | `P/login` | `email`, `method=other` |
 //! | `signup` | create | `P/signup` | `given_name`, `family_name`, `email`, `password` |
 //! | `verify_email` | verify / resend | `P/verify`, `P/verify/resend` | `flow`, `code` |
 //! | `forgot` | send code | `P/forgot` | `email` |
@@ -88,8 +90,8 @@ pub use links::LANG_PARAM;
 pub use pages::{
     AccountEmailVerify, AccountOverview, AccountPassword, AccountSecurity, AccountSessions,
     CheckEmail, ErrorAction, ErrorPage, Errors, FieldError, Forgot, HiddenField, LoginCode,
-    LoginEmail, LoginMethods, LogoutConfirm, Page, Reset, SecurityEvent, SessionItem, Signup,
-    VerifyEmail,
+    LoginEmail, LoginMethods, LoginSso, LogoutConfirm, Page, Reset, SecurityEvent, SessionItem,
+    Signup, VerifyEmail,
 };
 pub use pages::{
     AccountLinked, FederationConnect, FederationError, FederationVerify, LinkedIdentityItem,
@@ -211,6 +213,10 @@ pub(crate) const TEMPLATES: &[(&str, &str)] = &[
     (
         "login_code.html",
         include_str!("../templates/login_code.html"),
+    ),
+    (
+        "login_sso.html",
+        include_str!("../templates/login_sso.html"),
     ),
     ("signup.html", include_str!("../templates/signup.html")),
     (

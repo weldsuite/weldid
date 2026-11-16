@@ -365,6 +365,15 @@ pub async fn bind_user(
     if !factor.is_first_factor() {
         return Err(AppError::internal(&"bind_user: not a first factor"));
     }
+    // Enforced SSO (rule 2, checked where the work is done): an address
+    // whose connection enforces SSO is bound by an SSO sign-in only,
+    // whichever page proved the other factor (a passkey, a social account,
+    // a code started before enforcement was turned on).
+    if factor != FactorKind::Sso
+        && crate::sso::is_enforced(state, issuer, &user.email_normalized).await?
+    {
+        return Err(AppError::sso_required(issuer));
+    }
     let now = state.now();
     let token = new_token();
     let binding = SessionBinding {

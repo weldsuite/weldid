@@ -128,6 +128,20 @@ pub async fn submit(
         Ok(valid) => valid,
         Err(errors) => return Ok(form_page(StatusCode::BAD_REQUEST, errors)),
     };
+    // An address that must sign in through SSO gets its account there.
+    if let Some(sso) = crate::sso::signin::route_page(
+        &state,
+        &ctx,
+        &session,
+        ar.as_ref(),
+        &valid.email,
+        true,
+        StatusCode::OK,
+    )
+    .await?
+    {
+        return Ok(sso);
+    }
     if let Err(error) = state
         .rate_limit(Rule::SignUpPerIp, issuer, &ip_key(&ctx))
         .await

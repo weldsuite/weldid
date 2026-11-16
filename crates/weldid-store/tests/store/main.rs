@@ -26,6 +26,7 @@ mod registered_clients;
 mod second_factors;
 mod sessions;
 mod signing_keys;
+mod sso;
 mod support;
 mod users;
 

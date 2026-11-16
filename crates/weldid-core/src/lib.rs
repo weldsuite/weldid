@@ -18,6 +18,7 @@ pub mod locale;
 pub mod password;
 pub mod recovery;
 pub mod social;
+pub mod sso;
 pub mod totp;
 
 pub use error::{Error, Result};

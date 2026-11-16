@@ -1,0 +1,31 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("sso.title") }}{% endblock %}
+{% block card %}
+<div class="status-icon">{{ ui.icon("building-2") }}</div>
+<div class="card-head">
+  <h1>{{ t("sso.title") }}</h1>
+  <p class="lead">{{ tb("sso.lead", domain=page.domain) }}</p>
+</div>
+<div class="identity">
+  <span class="avatar" aria-hidden="true">{{ page.email[:1]|upper }}</span>
+  <span class="identity-email">{{ page.email }}</span>
+  <a class="identity-switch" href="{{ href("/login") }}">{{ t("methods.not_you") }}</a>
+</div>
+{{ ui.errors(page.errors) }}
+<form method="post" action="{{ prefix }}/sso/start" class="stack">
+  {{ ui.hidden(flow=page.flow) }}
+  {{ ui.submit(t("sso.continue", provider=page.connection_name), "btn-primary btn-block", "building-2") }}
+</form>
+{% if page.enforced %}
+<p class="aside-note">{{ ui.icon("info") }}<span>{{ t("sso.enforced_note") }}</span></p>
+{% else %}
+<div class="divider"><span>{{ t("common.or") }}</span></div>
+<form method="post" action="{{ prefix }}/login">
+  {{ ui.hidden(with_ar=true) }}
+  <input type="hidden" name="email" value="{{ page.email }}">
+  <input type="hidden" name="method" value="other">
+  {{ ui.submit(t("sso.other_method"), "btn-outline btn-block", "key-round") }}
+</form>
+{% endif %}
+{% endblock %}

@@ -19,6 +19,11 @@
 //! | GET | `/admin/v1/users/{id}/sessions` | `weldid:sessions` | [`sessions`] |
 //! | GET, DELETE | `/admin/v1/sessions/{id}` | `weldid:sessions` | [`sessions`] |
 //! | GET | `/admin/v1/events?after=&limit=` | `weldid:events.read` | [`events`] |
+//! | GET, POST | `/admin/v1/tenants/{tenantRef}/sso/connections` | `weldid:sso` | [`sso`] |
+//! | GET, PATCH, DELETE | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}` | `weldid:sso` | [`sso`] |
+//! | POST | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}/domains` | `weldid:sso` | [`sso`] |
+//! | DELETE | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}/domains/{domainId}` | `weldid:sso` | [`sso`] |
+//! | POST | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}/domains/{domainId}/verify` | `weldid:sso` | [`sso`] |
 //!
 //! [`cli`] holds what the `weldid admin …` commands do, on the store
 //! directly.
@@ -26,13 +31,14 @@
 pub mod cli;
 pub mod events;
 pub mod sessions;
+pub mod sso;
 pub mod users;
 
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::{any, delete, get, post};
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::request::Parts;
 use serde::de::DeserializeOwned;
@@ -65,6 +71,8 @@ pub mod scope {
     pub const USERS_WRITE: &str = "weldid:users.write";
     pub const SESSIONS: &str = "weldid:sessions";
     pub const EVENTS_READ: &str = "weldid:events.read";
+    /// A workspace's enterprise SSO connections and domains.
+    pub const SSO: &str = "weldid:sso";
 }
 
 /// The admin routes, with their full paths.
@@ -87,6 +95,28 @@ pub fn routes() -> Router<AppState> {
             get(sessions::get).delete(sessions::revoke),
         )
         .route("/admin/v1/events", get(events::feed))
+        .route(
+            "/admin/v1/tenants/{tenant}/sso/connections",
+            get(sso::list_connections).post(sso::create_connection),
+        )
+        .route(
+            "/admin/v1/tenants/{tenant}/sso/connections/{id}",
+            get(sso::get_connection)
+                .patch(sso::update_connection)
+                .delete(sso::delete_connection),
+        )
+        .route(
+            "/admin/v1/tenants/{tenant}/sso/connections/{id}/domains",
+            post(sso::add_domain),
+        )
+        .route(
+            "/admin/v1/tenants/{tenant}/sso/connections/{id}/domains/{domain}",
+            delete(sso::remove_domain),
+        )
+        .route(
+            "/admin/v1/tenants/{tenant}/sso/connections/{id}/domains/{domain}/verify",
+            post(sso::verify_domain),
+        )
         .route(ADMIN_PREFIX, any(unknown))
         .route("/admin/v1/{*rest}", any(unknown))
         .method_not_allowed_fallback(method_not_allowed)

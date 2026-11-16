@@ -27,3 +27,6 @@ idna = "1.1.0"
 zeroize = "1.9.1"
 # TOTP (RFC 6238) for authenticator apps: HMAC-SHA-1, 6 digits, 30 seconds.
 totp-rs = { version = "6.0.0", default-features = false, features = ["alloc", "zeroize"] }
+# Enterprise SSO: refuses a domain that is only a public suffix (`co.uk`,
+# `com`) when a workspace claims it. Mozilla's Public Suffix List, compiled in.
+psl = "2.1.255"

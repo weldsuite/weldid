@@ -471,8 +471,9 @@ clients:
     firstParty: true
 
   # The weldsuite server: the admin API (users, sessions, the event feed the
-  # identity sync reads) with client_credentials and private_key_jwt. Its
-  # private key is in weldsuite-env; only the public key is here.
+  # identity sync reads, the workspaces' SSO connections) with
+  # client_credentials and private_key_jwt. Its private key is in
+  # weldsuite-env; only the public key is here.
   - id: weldsuite-backend
     issuer: platform
     kind: confidential
@@ -487,7 +488,7 @@ clients:
           x: "<base64url x>"
           "y": "<base64url y>"   # quoted: YAML reads a bare y as true
     grantTypes: [client_credentials]
-    scopes: [weldid:users.read, weldid:users.write, weldid:sessions, weldid:events.read]
+    scopes: [weldid:users.read, weldid:users.write, weldid:sessions, weldid:events.read, weldid:sso]
     audience: [weldid-admin]
 
   # The staff admin console (admin.${DOMAIN}, ADR FE-018): confidential, client
@@ -672,6 +673,67 @@ address that already has an account signs in to that account first (password
 or code, then any second factor), and the provider is connected after that;
 people connect and disconnect providers on their Linked accounts page. See
 ARCHITECTURE.md ("Federation") and THREAT-MODEL.md.
+
+## Enterprise SSO
+
+A workspace can sign its people in through its own identity provider (Entra
+ID, Okta, Google Workspace, Keycloak, any OpenID Connect provider; SAML comes
+later). Nothing in the values turns it on: workspace admins set it up in
+WeldSuite's SSO settings, and WeldSuite's backend manages the connections
+through the admin API (`/admin/v1/tenants/{tenantRef}/sso/…`, scope
+`weldid:sso`, which the `weldsuite-backend` client above needs). Platform
+issuer only; the staff issuer has no SSO.
+
+What the operator provides:
+
+- **HTTPS to the internet** (`networkPolicy.egress.internet.enabled`, on by
+  default): WeldID calls each IdP's discovery, token and JWKS endpoints through
+  its outbound client, which refuses private and internal addresses after DNS
+  (rule 11). An IdP inside the cluster or the company network can't be used.
+- **DNS.** WeldID proves each email domain with a TXT record
+  `_weldsuite-sso.<domain>` = `weldsuite-sso-verification=<token>` (the record
+  WeldSuite Global uses, ADR SEC-010). It asks the pod's resolver
+  (`/etc/resolv.conf`: the cluster DNS) with fully qualified names, so search
+  domains never answer. Point the cluster's upstream at a DNSSEC-validating
+  resolver: a spoofed answer is how a domain could be proven by someone who
+  doesn't own it (THREAT-MODEL.md, "Enterprise SSO"). The pod needs DNS
+  egress, which the chart's NetworkPolicy always allows.
+
+What a workspace admin does (through WeldSuite):
+
+1. Creates a connection: display name, the IdP's issuer URL, the client id
+   and secret WeldID has at the IdP, extra scopes if any. The redirect URI to
+   register at the IdP is in the answer (`redirectUri`):
+   `<publicUrl>/sso/<connection id>/callback`.
+2. Adds the company's email domains and publishes the TXT record of each;
+   WeldID checks it on request and every hour after. Public mailbox domains
+   (gmail.com, outlook.com, …) and public suffixes (co.uk) are refused. A
+   domain is verified for one connection at a time, across all workspaces.
+3. Enables the connection. From then on an address of a verified domain gets
+   "Continue with <display name>" at the email step of sign-in.
+4. Optionally enforces SSO: those addresses then sign in through the IdP
+   only (no password, code, passkey or social sign-in), existing sessions
+   included at their next request or refresh.
+
+The IdP must send `email` in its ID token, and vouch for it
+(`email_verified: true`); for an IdP that sends no `email_verified` (Entra ID)
+the connection can trust its emails (`trustEmails`). Either way WeldID refuses
+an address that isn't on one of the connection's verified domains. Entra ID:
+add the optional claim `email` to the ID token of the app registration.
+
+**When an IdP breaks** (expired secret, deleted app registration) and SSO is
+enforced, nobody of those domains can sign in. The way back is an admin
+action: `PATCH …/connections/{id}` with `{"enforceSso": false}` (people sign in
+with their password or a code again; accounts SSO created have no password
+and use "Forgot password" or a code) or `{"enabled": false}`. WeldSuite's
+staff can do this for a workspace that is locked out.
+
+A verified domain whose record disappears is suspended after 72 hours
+without it (a DNS migration gets that long); suspended, it routes nowhere,
+enforces nothing, and another workspace may prove it. The record coming back
+verifies it again. Every change and every check that changes a domain's
+status is in the audit trail (`sso_*` kinds), and every refused SSO sign-in
+is `sso_failed` with its reason.
 
 ## Verifying a release
 

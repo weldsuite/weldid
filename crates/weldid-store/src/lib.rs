@@ -51,6 +51,7 @@ mod row;
 pub mod second_factors;
 pub mod sessions;
 pub mod signing_keys;
+pub mod sso;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod totp_credentials;
