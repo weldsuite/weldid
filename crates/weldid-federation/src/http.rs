@@ -1,7 +1,10 @@
 //! The one outbound HTTP client (rule 11, server-side request forgery).
 //!
-//! WeldID makes outbound requests only to identity providers: discovery,
-//! JWKS and token calls. Every one goes through [`SafeHttpClient`], which:
+//! WeldID makes outbound requests only to identity providers (discovery,
+//! JWKS and token calls) and, when an install turns them on, for client ID
+//! metadata documents (an MCP client's `https://` client id, fetched with
+//! [`SafeHttpClient::get_document`] and a smaller size limit). Every one
+//! goes through [`SafeHttpClient`], which:
 //!
 //! - allows `https` only, and refuses URLs with credentials;
 //! - refuses a host that is an internal IP literal, and resolves every name
@@ -83,6 +86,18 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
+/// A fetched document ([`SafeHttpClient::get_document`]): status, the
+/// headers a cache and a type check need, and the body.
+#[derive(Debug, Clone)]
+pub struct DocumentResponse {
+    pub status: u16,
+    /// `Content-Type`, when it was one readable value.
+    pub content_type: Option<String>,
+    /// `Cache-Control`, when it was one readable value.
+    pub cache_control: Option<String>,
+    pub body: Vec<u8>,
+}
+
 impl SafeHttpClient {
     /// The production client: https only, public addresses only.
     pub fn new() -> Result<SafeHttpClient> {
@@ -151,7 +166,33 @@ impl SafeHttpClient {
             .client
             .get(url.clone())
             .header(ACCEPT, "application/json");
-        read(request).await
+        let (status, _, body) = read(request, MAX_RESPONSE_BYTES).await?;
+        Ok(HttpResponse { status, body })
+    }
+
+    /// `GET url`, asking for JSON, reading at most `max_bytes` (and never
+    /// more than [`MAX_RESPONSE_BYTES`]): a client ID metadata document,
+    /// whose URL the client chose. Every other rule of this client applies.
+    pub async fn get_document(&self, url: &Url, max_bytes: usize) -> Result<DocumentResponse> {
+        self.check_url(url)?;
+        let request = self
+            .client
+            .get(url.clone())
+            .header(ACCEPT, "application/json");
+        let (status, headers, body) = read(request, max_bytes.min(MAX_RESPONSE_BYTES)).await?;
+        let single = |name: reqwest::header::HeaderName| {
+            let mut values = headers.get_all(name).iter();
+            match (values.next(), values.next()) {
+                (Some(value), None) => value.to_str().ok().map(str::to_owned),
+                _ => None,
+            }
+        };
+        Ok(DocumentResponse {
+            status,
+            content_type: single(CONTENT_TYPE),
+            cache_control: single(reqwest::header::CACHE_CONTROL),
+            body,
+        })
     }
 
     /// `POST url` with a form body. `basic_auth` is a client id and secret
@@ -189,26 +230,32 @@ impl SafeHttpClient {
             value.set_sensitive(true);
             request = request.header(AUTHORIZATION, value);
         }
-        read(request).await
+        let (status, _, body) = read(request, MAX_RESPONSE_BYTES).await?;
+        Ok(HttpResponse { status, body })
     }
 }
 
-/// Sends a request and reads its body, at most [`MAX_RESPONSE_BYTES`].
-async fn read(request: reqwest::RequestBuilder) -> Result<HttpResponse> {
+/// Sends a request and reads its status, headers and body, at most
+/// `max_bytes` of body.
+async fn read(
+    request: reqwest::RequestBuilder,
+    max_bytes: usize,
+) -> Result<(u16, reqwest::header::HeaderMap, Vec<u8>)> {
     let mut response = request.send().await.map_err(|err| map_error(&err))?;
     let status = response.status().as_u16();
-    let limit = u64::try_from(MAX_RESPONSE_BYTES).unwrap_or(u64::MAX);
+    let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX);
     if response.content_length().is_some_and(|len| len > limit) {
         return Err(FederationError::ResponseTooLarge);
     }
+    let headers = response.headers().clone();
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|err| map_error(&err))? {
-        if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
             return Err(FederationError::ResponseTooLarge);
         }
         body.extend_from_slice(&chunk);
     }
-    Ok(HttpResponse { status, body })
+    Ok((status, headers, body))
 }
 
 /// Maps a reqwest error to a fixed variant; its text (which can name hosts

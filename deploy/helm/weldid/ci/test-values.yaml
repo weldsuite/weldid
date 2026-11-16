@@ -1,7 +1,8 @@
 # Values `helm lint`, `helm template` and kubeconform run with in CI
 # (.github/workflows/helm.yml): every optional resource on, and one client of
 # each kind (public, private_key_jwt, client_secret_basic) on both issuers,
-# and the three social sign-in providers.
+# the desktop app's loopback client, the three social sign-in providers, and
+# MCP client registration with a resource.
 image:
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 publicUrl: https://auth.example.org
@@ -36,6 +37,14 @@ clients:
     issuer: platform
     kind: public
     redirectUris: [weldmail://sso-callback, welddesk://sso-callback]
+    grantTypes: [authorization_code, refresh_token]
+    scopes: [openid, profile, email, offline_access]
+    audience: [weldsuite-api]
+    firstParty: true
+  - id: weldsuite-desktop
+    issuer: platform
+    kind: public
+    redirectUris: [http://127.0.0.1/callback]
     grantTypes: [authorization_code, refresh_token]
     scopes: [openid, profile, email, offline_access]
     audience: [weldsuite-api]
@@ -97,6 +106,13 @@ social:
     clientId: org.example.weldid
     teamId: ABCDE12345
     keyId: KEY1234567
+registration:
+  dynamic: true
+  metadataDocuments: true
+  scopes: [openid, profile, email, offline_access]
+  audience: [weldsuite-api]
+  unusedDays: 30
+  resources: [https://mcp.example.org/]
 extraConfig: |
   [future_table]
   enabled = true

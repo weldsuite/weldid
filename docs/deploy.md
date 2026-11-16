@@ -69,8 +69,9 @@ Decide these before the first `helm install`. The first one can't be undone.
    certificate in `ingress.tls.secretName`) serves it.
 5. **The SMTP relay** accepts `mail.from` as a sender. Sign-up and password
    resets stop at the code without it.
-6. **The clients** ("Clients" below): web, mobile, backend, admin console,
-   Grafana. Their secrets in the Secret before the install.
+6. **The clients** ("Clients" below): web, mobile, desktop, backend, admin
+   console, Grafana. Their secrets in the Secret before the install. MCP
+   clients register themselves where "MCP clients" is turned on.
 7. **After the first start**: `kubectl -n weldid logs deploy/weldid` shows the
    signing key it created; `curl https://<host>/.well-known/openid-configuration`
    and `curl https://<host>/staff/.well-known/openid-configuration` answer.
@@ -455,6 +456,20 @@ clients:
     audience: [weldsuite-api]
     firstParty: true
 
+  # The desktop app: a public native client, PKCE, signing in through the
+  # system browser to a loopback redirect (RFC 8252). The registered URI has
+  # no port: WeldID accepts any port on 127.0.0.1 for it, and nothing else
+  # (not another path, not `localhost`, not https).
+  - id: weldsuite-desktop
+    issuer: platform
+    kind: public
+    redirectUris:
+      - http://127.0.0.1/callback
+    grantTypes: [authorization_code, refresh_token]
+    scopes: [openid, profile, email, offline_access]
+    audience: [weldsuite-api]
+    firstParty: true
+
   # The weldsuite server: the admin API (users, sessions, the event feed the
   # identity sync reads) with client_credentials and private_key_jwt. Its
   # private key is in weldsuite-env; only the public key is here.
@@ -546,6 +561,50 @@ issuer (`plans/weldid-auth-server.md` in weldsuite-documentation, "Grafana"),
 which WeldID doesn't issue yet. Until it does, keep a `role_attribute_path` that
 falls back to `Viewer` (today's does), and use the break-glass admin for
 administration.
+
+## MCP clients
+
+WeldSuite's MCP server publishes OAuth protected-resource metadata that points
+at the platform issuer, so MCP clients (Claude, Claude Code, Cursor, …) come to
+WeldID to sign the person in. They aren't in the values above: they register
+themselves, in one of two ways the MCP authorization spec names. Both are off
+until the install turns them on, both work on the platform issuer only (the
+staff issuer never takes them), and every person is asked for consent before a
+client gets a code ("Connected apps" in the account lists and disconnects
+them).
+
+```yaml
+registration:
+  # Client ID metadata documents, the spec's preferred way: the client id is
+  # an https URL serving the client's metadata, which WeldID fetches (public
+  # addresses only, 8 KiB, cached for up to 10 minutes). Needs
+  # networkPolicy.egress.internet when NetworkPolicies are on.
+  metadataDocuments: true
+  # RFC 7591 registration at https://auth.${DOMAIN}/register, the spec's
+  # fallback for clients without a metadata document. Rate-limited per IP;
+  # a registration nobody used for unusedDays is deleted.
+  dynamic: true
+  unusedDays: 30
+  # What these clients may ask for, and the `aud` of their access tokens:
+  # the API the MCP server accepts.
+  scopes: [openid, profile, email, offline_access]
+  audience: [weldsuite-api]
+  # RFC 8707: MCP clients send `resource` (the MCP server's URL) on the
+  # authorization and token requests. An entry ending in / covers every URL
+  # under it; any other resource is answered invalid_target.
+  resources:
+    - https://mcp.${DOMAIN}/
+```
+
+Such a client is always public (PKCE, no secret), gets the code and refresh
+grants only, and redirects to https or to a loopback address (custom schemes
+are refused: anyone can claim one). WeldID never fetches a client's logo; the
+consent page shows the app's initials, the host it sends the person back to,
+and that the app named itself.
+
+The rendered table is `[registration.platform]` in weldid.toml (`dynamic`,
+`metadata_documents`, `scopes`, `audience`, `unused_days`, `resources`);
+`[registration.staff]` is refused.
 
 ## Social sign-in
 

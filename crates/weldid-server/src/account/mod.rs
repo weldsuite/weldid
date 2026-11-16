@@ -17,8 +17,10 @@
 //! | `P/account/sessions`, `…/revoke`, `…/revoke-others` | [`sessions`] |
 //! | `P/account/security` | [`security`] |
 //! | `P/account/linked`, `…/unlink` | [`linked`] |
+//! | `P/account/apps`, `…/revoke` | [`apps`] |
 //! | `P/account/two-step`, `…/totp…`, `…/passkey…`, `…/recovery-codes` | [`two_step`] |
 
+pub mod apps;
 pub mod device;
 pub mod email;
 pub mod linked;
@@ -64,6 +66,8 @@ pub fn routes() -> Router<AppState> {
             post(sessions::revoke_others),
         )
         .route("/account/security", get(security::activity))
+        .route("/account/apps", get(apps::page))
+        .route("/account/apps/revoke", post(apps::revoke))
         .route("/account/two-step", get(two_step::page))
         .route("/account/two-step/totp", post(two_step::totp_start))
         .route(

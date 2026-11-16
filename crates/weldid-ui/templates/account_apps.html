@@ -1,0 +1,61 @@
+{% extends "account.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("apps.title") }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ t("apps.title") }}</h1>
+  <p>{{ t("apps.lead", product=product_name) }}</p>
+</div>
+{{ ui.notice(page.notice) }}
+{{ ui.errors(page.errors) }}
+<div class="sections">
+<section class="section" aria-labelledby="apps-title">
+  <div class="section-head">
+    <div>
+      <h2 id="apps-title">{{ t("apps.list_title") }}</h2>
+      <p>{{ t("apps.list_lead") }}</p>
+    </div>
+  </div>
+  {% if page.apps %}
+  <ul class="rows">
+    {% for a in page.apps %}
+    <li class="row row-top">
+      <span class="row-icon app-initials" aria-hidden="true">{{ initials(a.name) }}</span>
+      <span class="row-main">
+        <span class="row-title">{{ a.name }}{% if a.self_described %} <span class="badge badge-neutral">{{ t("apps.third_party") }}</span>{% endif %}</span>
+        <span class="row-meta">
+          <span>{{ tb("apps.redirect", host=a.redirect_host) }}</span>
+          <span class="sep" aria-hidden="true"></span>
+          <span>{{ t("apps.allowed") }} {{ ui.time_ago(a.allowed_at) }}</span>
+          {% if a.last_used_at %}
+          <span class="sep" aria-hidden="true"></span>
+          <span>{{ t("apps.last_used") }} {{ ui.time_ago(a.last_used_at) }}</span>
+          {% endif %}
+        </span>
+        <span class="scope-chips">
+          {% for s in a.scopes %}
+          {% if s == "openid" %}<span class="chip">{{ t("apps.scope.openid") }}</span>
+          {%- elif s == "profile" %}<span class="chip">{{ t("apps.scope.profile") }}</span>
+          {%- elif s == "email" %}<span class="chip">{{ t("apps.scope.email") }}</span>
+          {%- elif s == "offline_access" %}<span class="chip">{{ t("apps.scope.offline_access") }}</span>
+          {%- elif s == "roles" %}<span class="chip">{{ t("apps.scope.roles") }}</span>
+          {%- else %}<span class="chip chip-code">{{ s }}</span>
+          {%- endif %}
+          {% endfor %}
+        </span>
+      </span>
+      <form method="post" action="{{ prefix }}/account/apps/revoke" class="row-action">
+        {{ ui.hidden() }}
+        <input type="hidden" name="grant" value="{{ a.id }}">
+        <button type="submit" class="btn btn-outline btn-sm" aria-label="{{ t("apps.disconnect_label", app=a.name) }}">{{ ui.spinner() }}<span>{{ t("apps.disconnect") }}</span></button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="empty">{{ ui.icon("app-window") }}<p>{{ t("apps.empty") }}</p></div>
+  {% endif %}
+</section>
+</div>
+<p class="aside-note">{{ ui.icon("info") }}<span>{{ t("apps.note") }}</span></p>
+{% endblock %}

@@ -27,6 +27,13 @@
 //!
 //! Any other grant is `unsupported_grant_type`. Responses carry
 //! `Cache-Control: no-store` and `Pragma: no-cache`.
+//!
+//! Before any grant runs, `resource` (RFC 8707) is checked
+//! (`oidc::resource`): `invalid_target` changes nothing, an allowed one
+//! narrows the access token's `aud` to the MCP audience. A client that isn't
+//! first-party needs the person's grant (consent) for the scopes when it
+//! redeems a code and at every refresh (else the family is revoked); its
+//! grant's and a registered client's last use are recorded.
 
 use axum::Json;
 use axum::extract::{FromRequestParts as _, Request, State};
@@ -36,9 +43,9 @@ use serde::Serialize;
 use serde_json::json;
 use weldid_core::Issuer;
 use weldid_core::assessment::{Assessment, Requirement};
-use weldid_core::config::GrantType;
+use weldid_core::config::{ClientConfig, GrantType};
 use weldid_core::crypto::verify_pkce_s256;
-use weldid_core::ids::{RefreshFamilyId, RefreshTokenId};
+use weldid_core::ids::{RefreshFamilyId, RefreshTokenId, RegisteredClientId};
 use weldid_store::StoreError;
 use weldid_store::authorization_codes::{AuthorizationCode, ConsumeResult};
 use weldid_store::refresh_tokens::{NewRefreshToken, RefreshToken, RotateResult, Rotation};
@@ -46,11 +53,14 @@ use weldid_store::sessions::Session;
 use weldid_store::users::User;
 
 use crate::audit::Audit;
-use crate::clients::{AuthMethodUsed, Client, ClientCredentials, authenticate_client};
+use crate::clients::{
+    AuthMethodUsed, Client, ClientCredentials, ClientSource, authenticate_client,
+};
 use crate::error::{AppError, OAuthCode, OAuthError};
 use crate::middleware::session::{CurrentIssuer, TOUCH_INTERVAL, assess_session};
 use crate::oidc::TOKEN_PATH;
 use crate::oidc::params::{Params, read_form};
+use crate::oidc::resource::token_config;
 use crate::render::RequestCtx;
 use crate::state::AppState;
 use crate::tokens::{
@@ -132,9 +142,13 @@ pub async fn token(
         )
         .into());
     }
+    // RFC 8707, before anything is used: an unknown resource changes nothing.
+    let audience = resource_audience(&state, issuer, client, &params)?;
     let response = match grant {
-        GrantType::AuthorizationCode => redeem_code(&state, issuer, client, &params, &ctx).await?,
-        GrantType::RefreshToken => refresh(&state, issuer, client, &params, &ctx).await?,
+        GrantType::AuthorizationCode => {
+            redeem_code(&state, issuer, client, &params, audience, &ctx).await?
+        }
+        GrantType::RefreshToken => refresh(&state, issuer, client, &params, audience, &ctx).await?,
         GrantType::ClientCredentials => {
             if client.config.is_public() || authenticated.method == AuthMethodUsed::None {
                 return Err(AppError::oauth(
@@ -143,7 +157,7 @@ pub async fn token(
                 )
                 .into());
             }
-            client_credentials(&state, issuer, client, &params, &ctx).await?
+            client_credentials(&state, issuer, client, &params, audience, &ctx).await?
         }
     };
     Ok(response.into_response())
@@ -207,7 +221,7 @@ struct Minted {
 async fn mint_user_tokens(
     state: &AppState,
     issuer: Issuer,
-    client: &Client,
+    client: &ClientConfig,
     user: &User,
     session: &Session,
     scope: &str,
@@ -217,7 +231,7 @@ async fn mint_user_tokens(
         state,
         &AccessTokenRequest {
             issuer,
-            client: &client.config,
+            client,
             subject: user.id.as_str(),
             scope,
             session_id: Some(&session.id),
@@ -234,7 +248,7 @@ async fn mint_user_tokens(
                 state,
                 &IdTokenRequest {
                     issuer,
-                    client: &client.config,
+                    client,
                     user,
                     scope,
                     nonce: grant.nonce,
@@ -257,6 +271,67 @@ async fn mint_user_tokens(
     })
 }
 
+/// The access token audience a `resource` parameter maps to (RFC 8707),
+/// checked: `None` without one, `invalid_target` for one WeldID doesn't
+/// issue tokens for (see `oidc::resource`).
+fn resource_audience<'s>(
+    state: &'s AppState,
+    issuer: Issuer,
+    client: &Client,
+    params: &Params,
+) -> Result<Option<&'s [String]>, AppError> {
+    match params.get("resource") {
+        None => Ok(None),
+        Some(resource) => crate::oidc::resource::check(state, issuer, client, resource)
+            .map(Some)
+            .map_err(|description| AppError::oauth(OAuthCode::InvalidTarget, description)),
+    }
+}
+
+/// A client that isn't first-party still has the person's grant for
+/// `scope` (revoking it on the account page stops codes and refreshes).
+async fn grant_allows(
+    state: &AppState,
+    issuer: Issuer,
+    client: &Client,
+    user_id: &weldid_core::ids::UserId,
+    scope: &str,
+) -> Result<bool, AppError> {
+    if client.config.first_party {
+        return Ok(true);
+    }
+    Ok(state
+        .store
+        .find_client_grant(issuer, user_id, client.id())
+        .await?
+        .is_some_and(|grant| grant.covers(scope)))
+}
+
+/// Records a use of the grant and of a registered client (for the
+/// connected-apps page and the expiry of unused registrations).
+async fn record_use(
+    state: &AppState,
+    issuer: Issuer,
+    client: &Client,
+    user_id: &weldid_core::ids::UserId,
+) -> Result<(), AppError> {
+    let now = state.now();
+    let store = &state.store;
+    if !client.config.first_party {
+        store
+            .touch_client_grant(store.pool(), issuer, user_id, client.id(), now)
+            .await?;
+    }
+    if client.source == ClientSource::Registered
+        && let Some(id) = RegisteredClientId::parse(client.id())
+    {
+        store
+            .touch_registered_client(store.pool(), issuer, &id, now)
+            .await?;
+    }
+    Ok(())
+}
+
 /// What a grant records about the sign-in it came from.
 struct GrantFacts<'a> {
     auth_time: time::OffsetDateTime,
@@ -270,6 +345,7 @@ async fn redeem_code(
     issuer: Issuer,
     client: &Client,
     params: &Params,
+    audience: Option<&[String]>,
     ctx: &RequestCtx,
 ) -> Result<TokenResponse, AppError> {
     let code = params
@@ -312,11 +388,14 @@ async fn redeem_code(
         ));
     }
     let scope = scopes.join(" ");
+    if !grant_allows(state, issuer, client, &user.id, &scope).await? {
+        return Err(invalid_grant("The user no longer allows this application."));
+    }
     let acr = row.acr.clone().unwrap_or_else(|| "1".to_owned());
     let minted = mint_user_tokens(
         state,
         issuer,
-        client,
+        &token_config(client, audience),
         &user,
         &session,
         &scope,
@@ -332,6 +411,7 @@ async fn redeem_code(
         state, issuer, client, &row, &user, &session, &scope, &acr, ctx,
     )
     .await?;
+    record_use(state, issuer, client, &user.id).await?;
     Ok(TokenResponse {
         access_token: minted.access_token,
         token_type: "Bearer",
@@ -613,6 +693,7 @@ async fn refresh(
     issuer: Issuer,
     client: &Client,
     params: &Params,
+    audience: Option<&[String]>,
     ctx: &RequestCtx,
 ) -> Result<TokenResponse, AppError> {
     let presented = params
@@ -650,6 +731,11 @@ async fn refresh(
     else {
         return Err(refuse_family(state, issuer, client, &token, ctx).await);
     };
+    // A client that isn't first-party needs the person's grant still: one
+    // revoked on the account page ends its refresh tokens.
+    if !grant_allows(state, issuer, client, &user.id, &token.scope).await? {
+        return Err(refuse_family(state, issuer, client, &token, ctx).await);
+    }
     // A refresh is activity of its session (written at most once a minute).
     if now - session.last_seen_at >= TOUCH_INTERVAL {
         store
@@ -668,7 +754,7 @@ async fn refresh(
     let minted = mint_user_tokens(
         state,
         issuer,
-        client,
+        &token_config(client, audience),
         &user,
         &session,
         &scope,
@@ -681,6 +767,7 @@ async fn refresh(
     )
     .await?;
     crate::ops::count_token_issued(issuer, "refresh_token");
+    record_use(state, issuer, client, &user.id).await?;
     Audit::new("tokens_refreshed", now, Some(ctx))
         .user(&user.id)
         .session(&session.id)
@@ -703,6 +790,7 @@ async fn client_credentials(
     issuer: Issuer,
     client: &Client,
     params: &Params,
+    audience: Option<&[String]>,
     ctx: &RequestCtx,
 ) -> Result<TokenResponse, AppError> {
     let scopes: Vec<String> = match params.get("scope") {
@@ -720,7 +808,7 @@ async fn client_credentials(
         state,
         &AccessTokenRequest {
             issuer,
-            client: &client.config,
+            client: &token_config(client, audience),
             subject: client.id(),
             scope: &scope,
             session_id: None,

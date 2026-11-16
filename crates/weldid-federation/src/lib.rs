@@ -95,8 +95,8 @@ pub use flow::{
     STATE_LIFETIME, state_hash,
 };
 pub use http::{
-    CONNECT_TIMEOUT, HttpResponse, MAX_RESPONSE_BYTES, SafeHttpClient, TOTAL_TIMEOUT, USER_AGENT,
-    is_forbidden_address,
+    CONNECT_TIMEOUT, DocumentResponse, HttpResponse, MAX_RESPONSE_BYTES, SafeHttpClient,
+    TOTAL_TIMEOUT, USER_AGENT, is_forbidden_address,
 };
 pub use id_token::{CLOCK_SKEW_SECONDS, MAX_ID_TOKEN_AGE_SECONDS};
 pub use provider::{

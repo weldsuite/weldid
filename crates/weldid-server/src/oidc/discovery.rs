@@ -1,7 +1,9 @@
 //! `P/.well-known/openid-configuration` (and the same document at
 //! `P/.well-known/oauth-authorization-server`, RFC 8414). Every URL comes
 //! from `public_url` (rule 1); only what WeldID supports is listed
-//! (rule 17).
+//! (rule 17): `registration_endpoint` and
+//! `client_id_metadata_document_supported` only where
+//! `[registration.platform]` turns them on.
 
 use axum::Json;
 use axum::extract::State;
@@ -12,6 +14,7 @@ use weldid_core::Issuer;
 
 use crate::middleware::session::CurrentIssuer;
 use crate::oidc::{AUTHORIZE_PATH, JWKS_PATH, LOGOUT_PATH, REVOKE_PATH, TOKEN_PATH, USERINFO_PATH};
+use crate::registration::REGISTER_PATH;
 use crate::state::AppState;
 use crate::tokens::ROLES_SCOPE;
 
@@ -54,7 +57,7 @@ pub fn document(state: &AppState, issuer: Issuer) -> Value {
     if issuer == Issuer::Staff {
         claims.push("roles");
     }
-    json!({
+    let mut document = json!({
         "issuer": iss,
         "authorization_endpoint": format!("{iss}{AUTHORIZE_PATH}"),
         "token_endpoint": format!("{iss}{TOKEN_PATH}"),
@@ -86,7 +89,26 @@ pub fn document(state: &AppState, issuer: Issuer) -> Value {
         "authorization_response_iss_parameter_supported": true,
         "backchannel_logout_supported": false,
         "frontchannel_logout_supported": false,
-    })
+    });
+    // Clients WeldID learns at runtime (MCP): only where enabled, never on
+    // the staff issuer.
+    if let Some(registration) = state.config.registration_of(issuer)
+        && let Some(map) = document.as_object_mut()
+    {
+        if registration.dynamic {
+            map.insert(
+                "registration_endpoint".to_owned(),
+                json!(format!("{iss}{REGISTER_PATH}")),
+            );
+        }
+        if registration.metadata_documents {
+            map.insert(
+                "client_id_metadata_document_supported".to_owned(),
+                json!(true),
+            );
+        }
+    }
+    document
 }
 
 /// Public and fetched by browser apps: any origin may read it, and it may be

@@ -21,6 +21,7 @@ pub mod middleware;
 pub mod oidc;
 pub mod ops;
 pub mod ratelimit;
+pub mod registration;
 pub mod render;
 pub mod signin;
 pub mod startup;

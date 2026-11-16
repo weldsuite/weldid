@@ -58,6 +58,8 @@ flowchart LR
 | Started outside sign-ins | `federation_states`: SHA-256 of the state and of the binding cookie; the nonce and PKCE verifier, and a verified identity waiting for its next step, sealed | Sealed with the master key, AAD bound to the row (`weldid:federation-state:{id}`, `weldid:federation-identity:{id}`). 10 minutes, consumed once; the browser holds only the `__Host-weldid_fed` binding cookie |
 | Linked identities | `federated_identities`: provider, the provider's `iss` and `sub`, the email it gave last | The key of a link is the provider's id of the person, never the email. Removed with the user |
 | Client credentials | `client_secret_basic`: environment, hashed with Argon2id in memory at start. `private_key_jwt`: public keys in the config | Secrets never logged. Assertion `jti` replay cache in `client_assertions` |
+| Grants (phase 4) | `client_grants`: which non-first-party client a person allowed, for which scopes | Read and changed only for the signed-in user they belong to; revoking one revokes that client's refresh tokens of the user. Checked at code issuance, code redemption and every refresh |
+| Registered clients (phase 4) | `registered_clients` (RFC 7591, platform only); metadata documents cached in memory | No secrets: public clients only. Whatever a client says about itself (name, URLs) is untrusted text, shown as the client's own words |
 | Personal data | `users` (email, names, picture, locale), `audit_events` (IP, user agent) | Returned only to the user, to clients by scope, and to the WeldSuite backend through the admin API |
 | Audit trail | `audit_events`, shipped to Loki | Append-only: a trigger refuses UPDATE, and DELETE is reserved for the retention job |
 | Configuration | `weldid.toml` (ConfigMap rendered by Helm) | Clients, redirect URIs and policy. Whoever can change it can register a client; it is part of the operator's trust |
@@ -69,7 +71,7 @@ flowchart LR
 |---|---|---|
 | Anonymous internet user | Send any HTTP request to the public listener; register an account on the platform issuer when self-registration is on; send links to victims | Take over accounts, learn which emails have accounts, abuse WeldID to reach internal services, send mail through it |
 | Signed-in user | Everything above, with a valid session and tokens for their own account | Reach other users' data, keep access after deletion, get staff access, raise their own `amr`/`acr` |
-| Malicious relying party | Act as a registered client: send any authorize request, redeem codes, call userinfo and revoke. From phase 4, any MCP client can register itself | Get tokens for another client, redirect users to its own site, read more claims than its scopes allow, use a code or token issued to another client |
+| Malicious relying party | Act as a registered client: send any authorize request, redeem codes, call userinfo and revoke. From phase 4, where an install turns it on, anyone can register a client (RFC 7591) or name one by a metadata document URL, with any name | Get tokens for another client, redirect users to its own site, read more claims than its scopes allow, use a code or token issued to another client; phish consent by posing as the install's own app ("WeldSuite"); make WeldID fetch internal URLs; fill the database with registrations |
 | Compromised WeldSuite backend credential | Hold the `private_key_jwt` key of the backend's admin client | Read and change users, revoke sessions, read the event feed. It cannot read passwords, codes, sealed secrets or sign tokens |
 | Operator | Run the cluster: read and write the database, read the master key, change the config and the image | Trusted. The threats here are mistakes (a wrong RP ID, a lost master key, an exposed ops port) and the audit trail as evidence |
 | Outside identity provider (phase 3 and 5) | Return any token or SAML response to the callback; a customer IdP is configured by a workspace admin and may be hostile | Sign in as a user of another connection or provider, or reach WeldID's internal network through discovery URLs |
@@ -104,10 +106,16 @@ flowchart LR
 7. **Browser to WeldID.** Cookies are `__Host-` prefixed, every POST carries a
    CSRF token, every page sends a strict CSP (ARCHITECTURE § Sign-in UI).
 8. **Relying parties to WeldID.** Plain OAuth 2.0 and OpenID Connect, with
-   exact redirect URIs and PKCE.
+   exact redirect URIs and PKCE. Clients that register themselves or name a
+   metadata document (phase 4, platform issuer, opt-in) are on the far side of
+   this boundary entirely: everything they say about themselves is untrusted.
 9. **WeldSuite backend to the admin API.** `client_credentials` with
    `private_key_jwt`, audience `weldid-admin`, a scope per route
    (ARCHITECTURE § Admin API).
+10. **WeldID to client metadata hosts (phase 4).** A metadata document's URL is
+   chosen by the client, so fetching it is the same outbound boundary as the
+   IdPs' (6): one SSRF-safe client, public addresses only after DNS, no
+   redirects, 8 KiB, short timeouts, a short cache, a per-IP fetch limit.
 
 ## Threats by component (STRIDE)
 
@@ -211,10 +219,35 @@ enterprise SSO (OIDC, SAML) is phase 5 and its rows below are design.
 | E | A person locks themselves out by disconnecting their only way in | Unlinking needs a recent factor and is refused when no password, passkey or other linked identity is left |
 | T | A token without `exp`, `iat` or `aud`, or a SAML response with two assertions | Missing claims are rejected; exactly one signed assertion; exact audience and destination; replay cache; fuzzed parsers (rule 7) |
 | R | A workspace admin denies changing an SSO connection | Audit trail of connection changes made through the admin API |
-| I | A hostile customer IdP's discovery URL, or the endpoints a provider's discovery document names, point into the cluster | One outbound client (`weldid-federation::SafeHttpClient`) that resolves names itself and refuses private, loopback, link-local, CGNAT and other internal addresses after DNS, follows no redirects, https only; no request parameter names a URL; NetworkPolicy egress limits (rule 11) |
+| I | A hostile customer IdP's discovery URL, or the endpoints a provider's discovery document names, point into the cluster | One outbound client (`weldid-federation::SafeHttpClient`) that resolves names itself and refuses private, loopback, link-local, CGNAT and other internal addresses after DNS, follows no redirects, https only; no request parameter names a URL, except a client ID metadata document's `client_id` where an install turns those on, which gets the same client, a canonical-URL check and a per-IP limit; NetworkPolicy egress limits (rule 11) |
 | I | The callback URL (code, state) leaks through a page | Pages after a callback never repeat its code or state; the state is spent anyway, and the code is useless without the PKCE verifier on the server |
 | D | A slow or huge IdP response ties up workers | Timeouts and response size limits on the outbound client |
 | E | A workspace claims a domain it does not own and takes over its users | Domain proven by DNS TXT record before the connection is used for routing or linking |
+
+### Registered clients, metadata documents and consent (phase 4)
+
+ARCHITECTURE § Registered clients, § Consent. For MCP clients; platform
+issuer only, each mechanism off until the install turns it on.
+
+| | Threat | Counter |
+|---|---|---|
+| S | Consent phishing: a client registers as "WeldSuite" (or names itself so in a metadata document) and asks people to allow it | Every non-first-party client goes through the consent page, which shows the redirect URI's host prominently (the one thing an impostor can't fake: the code goes there), says that the app named itself and isn't made by the install's owner, and lists what it gets in plain words. Names are one line of visible characters (no zero-width or bidirectional tricks). No logo is fetched or shown (initials only; the CSP allows no outside images). The sign-in pages never show a self-described client's name |
+| S | Loopback impersonation: any program on the person's computer can listen on 127.0.0.1 and claim to be a CLI client | The consent page says "an app on this computer" for loopback redirects and asks to continue only for something the person just started. Codes need the PKCE verifier of the app that started the request. Residual: see below |
+| S | A consent page shown for one request approves another (consent fixation), or another site posts "Allow" | The form carries a consent token: an HMAC under a master-key-derived key over the session, its CSRF token, the auth request, client, redirect URI and scopes; the POST is refused unless it matches the auth request it names. Plus the CSRF token, `Origin` check and `frame-ancestors 'none'` |
+| E | A registered client gets more than an MCP client needs: a secret, `client_credentials`, the implicit grant, admin scopes, the admin audience, the staff issuer | Public clients only; the code and refresh grants only; scopes within `registration.platform.scopes` (which may never hold `weldid:*` or `roles`) and audience `registration.platform.audience` (never `weldid-admin`), both read again at every use; never first-party; the staff issuer has no registration at all (config, discovery, the route, the database `check`) |
+| T | A registered redirect URI sends codes somewhere unexpected: a custom scheme any app can claim, plain http, a wildcard, a fragment, WeldID itself | https or http to a loopback host only, exact strings (the loopback port aside, RFC 8252), no fragments, wildcards, credentials or custom schemes, never WeldID's own origin (rule 9) |
+| I | SSRF through a metadata document URL (the client chooses it) | Only a canonical `https://` URL with the default port is fetched, through the one outbound client: public addresses only after DNS, no redirects, no proxy, 10 s, 8 KiB; a per-IP fetch limit; refusals cached a minute (rule 11) |
+| T | A metadata document claims another client's id, or carries a secret | Its `client_id` must equal its URL exactly; a document with `client_secret` is refused |
+| D | Registration as free storage or a database flood; metadata fetches as a traffic amplifier | 20 registrations per IP per hour (fails closed without Valkey), 8 KiB per registration, unused registrations deleted after `unused_days`; fetches limited per IP and cached; a replica caches at most 1000 documents |
+| E | A grant outlives the person's wish: they disconnect an app but its refresh token keeps working | Revoking deletes the grant and revokes that client's refresh tokens of the user in one transaction; every refresh and code redemption checks the grant again |
+| E | A `resource` parameter gets a token for an API the client wasn't given | Resources must be on the platform's allow-list; the resulting audience must already be among the client's own; anything else is `invalid_target` (staff takes none) |
+| R | Who allowed or disconnected which app | `client_registered`, `consent_given`, `consent_denied`, `app_disconnected` in the audit trail; the person sees the last two under Security activity |
+
+Residual: a malicious program already running on the person's computer can
+receive a loopback redirect meant for another app. WeldID can't tell local
+apps apart (RFC 8252 8.6); the warning on the consent page is what remains.
+Access tokens of a disconnected app stay valid until they expire (at most
+`access_token_minutes`).
 
 ### Key management
 

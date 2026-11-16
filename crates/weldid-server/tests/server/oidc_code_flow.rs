@@ -9,10 +9,9 @@ use weldid_server::testing::{TestApp, pkce_pair};
 use weldid_server::tokens::at_hash;
 
 use crate::oidc_support::{
-    AuthorizeRequest, ES_CLIENT, ES_REDIRECT, NO_PKCE_CLIENT, NO_PKCE_REDIRECT, P, PARTNER_CLIENT,
-    PARTNER_REDIRECT, app, app_without_client, assert_oauth_error, assertion_for, authorize,
-    code_for, public_code, redeem_public, refresh_public, token_request, url, user,
-    verify_with_jwks,
+    AuthorizeRequest, ES_CLIENT, ES_REDIRECT, NO_PKCE_CLIENT, NO_PKCE_REDIRECT, P, app,
+    app_without_client, assert_oauth_error, assertion_for, authorize, code_for, public_code,
+    redeem_public, refresh_public, token_request, url, user, verify_with_jwks,
 };
 
 const ISS: &str = TestApp::PUBLIC_URL;
@@ -806,30 +805,6 @@ async fn acr_values_mfa_needs_a_second_factor() {
         .map(|v| v.as_str().unwrap())
         .collect();
     assert!(amr.contains(&"mfa") && amr.contains(&"otp") && amr.contains(&"pwd"));
-}
-
-#[tokio::test]
-async fn clients_without_consent_are_not_available_yet() {
-    let app = app().await;
-    let ada = user(&app, P, "ada@example.com").await;
-    let mut browser = app.client();
-    app.sign_in_as(&mut browser, P, &ada).await;
-    let (_, challenge) = pkce_pair();
-    let request = AuthorizeRequest::new(P, PARTNER_CLIENT, PARTNER_REDIRECT)
-        .scope("openid email")
-        .challenge(&challenge);
-    let response = authorize(&mut browser, &request).await;
-    assert_eq!(response.status, StatusCode::FORBIDDEN);
-    assert!(response.location().is_none());
-    assert!(
-        response.text().contains("isn&#x27;t available yet")
-            || response.text().contains("isn't available yet")
-    );
-    let response = authorize(&mut browser, &request.with("prompt", "none")).await;
-    assert_eq!(
-        response.location_param("error").as_deref(),
-        Some("consent_required")
-    );
 }
 
 #[tokio::test]

@@ -108,7 +108,7 @@ const server = http.createServer((req, res) => {
     deviceScaleFactor: 1,
     colorScheme: 'light',
   });
-  for (const file of files.filter((name) => /^(login_methods|signup|account_sessions|account_two_step|recovery_codes|totp_setup)\.en\.html$/.test(name))) {
+  for (const file of files.filter((name) => /^(login_methods|signup|account_sessions|account_two_step|recovery_codes|totp_setup|consent|account_apps)\.en\.html$/.test(name))) {
     const page = await phone.newPage();
     await page.goto(`http://127.0.0.1:${port}/${file}`, { waitUntil: 'networkidle' });
     await page.screenshot({ path: path.join(pngDir, `${file.replace(/\.html$/, '')}.phone.png`), fullPage: true });

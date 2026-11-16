@@ -36,6 +36,9 @@ enum Needs {
     /// The ops listener (health, readiness, metrics): no Host check, not
     /// exposed publicly.
     Ops,
+    /// RFC 7591 client registration: JSON, no session, rate-limited per IP;
+    /// only on the platform issuer where enabled, a JSON 404 everywhere else.
+    Registration,
     /// The return from an outside identity provider (social sign-in): no
     /// CSRF token (Apple posts its `form_post` cross-site); a single-use
     /// state row and the binding cookie instead, and for a GET the session
@@ -45,7 +48,8 @@ enum Needs {
 }
 
 use Needs::{
-    Bearer, BearerAdmin, ClientAuth, FederationReturn, OAuthRequest, Ops, Public, Session, SignedIn,
+    Bearer, BearerAdmin, ClientAuth, FederationReturn, OAuthRequest, Ops, Public, Registration,
+    Session, SignedIn,
 };
 
 /// Routes of one issuer, without its prefix.
@@ -67,6 +71,7 @@ const ISSUER_ROUTES: &[(&str, &str, Needs)] = &[
     ("OPTIONS", "/oauth/revoke", Public),
     ("GET", "/oauth/logout", OAuthRequest),
     ("POST", "/oauth/logout", OAuthRequest),
+    ("POST", "/register", Registration),
     ("GET", "/login", Session),
     ("POST", "/login", Session),
     ("POST", "/login/password", Session),
@@ -97,6 +102,8 @@ const ISSUER_ROUTES: &[(&str, &str, Needs)] = &[
     ("POST", "/reset/resend", Session),
     ("GET", "/logout", Session),
     ("POST", "/logout", Session),
+    ("GET", "/consent", Session),
+    ("POST", "/consent", Session),
     ("POST", "/federation/{provider}/start", Session),
     ("GET", "/federation/{provider}/callback", FederationReturn),
     ("POST", "/federation/{provider}/callback", FederationReturn),
@@ -116,6 +123,8 @@ const ISSUER_ROUTES: &[(&str, &str, Needs)] = &[
     ("GET", "/account/security", SignedIn),
     ("GET", "/account/linked", SignedIn),
     ("POST", "/account/linked/unlink", SignedIn),
+    ("GET", "/account/apps", SignedIn),
+    ("POST", "/account/apps/revoke", SignedIn),
     ("GET", "/account/two-step", SignedIn),
     ("POST", "/account/two-step/totp", SignedIn),
     ("POST", "/account/two-step/totp/confirm", SignedIn),
@@ -382,6 +391,16 @@ async fn route_inventory_matches_the_router() {
                 };
                 assert_eq!(response.status, StatusCode::BAD_REQUEST, "{what}");
                 assert!(response.location().is_none(), "{what}: never a redirect");
+            }
+            Registration => {
+                // Off in the test config, and never on the staff issuer.
+                let mut client = browser(&app);
+                let response = client
+                    .post(&concrete, "application/json", "{}".to_owned(), &[])
+                    .await;
+                assert_eq!(response.status, StatusCode::NOT_FOUND, "{what}");
+                assert!(response.json()["error"].is_string(), "{what}");
+                assert!(response.header("set-cookie").is_none(), "{what}");
             }
             Public | OAuthRequest | Ops => {}
         }

@@ -543,7 +543,11 @@ pub async fn verify_id_token_hint(
         (None, [only]) => only.as_str(),
         _ => return Err(TokenError::Invalid("aud")),
     };
-    if state.clients.get(issuer, client_id).is_none() {
+    let known = crate::registration::resolve_client(state, issuer, client_id, None)
+        .await
+        .map_err(|_| TokenError::Invalid("client"))?
+        .is_some();
+    if !known {
         return Err(TokenError::Invalid("client"));
     }
     Ok(IdTokenHint {

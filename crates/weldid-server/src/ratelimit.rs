@@ -52,10 +52,17 @@ pub enum Rule {
     /// Authorization requests per client IP: 300 per 5 minutes (each one
     /// stores an auth request).
     AuthorizePerIp,
+    /// Client registrations (RFC 7591) per client IP: 20 per hour (each one
+    /// stores a client).
+    RegisterPerIp,
+    /// Client ID metadata documents fetched for one client IP's
+    /// authorization requests: 30 per 5 minutes (each fetch not answered
+    /// from the cache is an outbound request to a URL the client chose).
+    MetadataFetchPerIp,
 }
 
 impl Rule {
-    pub const ALL: [Rule; 7] = [
+    pub const ALL: [Rule; 9] = [
         Rule::SignInPerAccount,
         Rule::SignInPerIp,
         Rule::CodeSendPerEmail,
@@ -63,6 +70,8 @@ impl Rule {
         Rule::TokenPerClient,
         Rule::AnonymousSessionPerIp,
         Rule::AuthorizePerIp,
+        Rule::RegisterPerIp,
+        Rule::MetadataFetchPerIp,
     ];
 
     /// Stable name, used in Valkey keys and as a metrics label.
@@ -75,6 +84,8 @@ impl Rule {
             Rule::TokenPerClient => "token_client",
             Rule::AnonymousSessionPerIp => "anonymous_session_ip",
             Rule::AuthorizePerIp => "authorize_ip",
+            Rule::RegisterPerIp => "register_ip",
+            Rule::MetadataFetchPerIp => "metadata_fetch_ip",
         }
     }
 
@@ -86,23 +97,27 @@ impl Rule {
             Rule::CodeSendPerEmail => 5,
             Rule::TokenPerClient | Rule::AnonymousSessionPerIp => 600,
             Rule::AuthorizePerIp => 300,
+            Rule::RegisterPerIp => 20,
+            Rule::MetadataFetchPerIp => 30,
         }
     }
 
     pub fn window(self) -> Duration {
         match self {
             Rule::SignInPerAccount | Rule::SignInPerIp => Duration::minutes(15),
-            Rule::CodeSendPerEmail | Rule::SignUpPerIp | Rule::AnonymousSessionPerIp => {
-                Duration::hours(1)
-            }
+            Rule::CodeSendPerEmail
+            | Rule::SignUpPerIp
+            | Rule::AnonymousSessionPerIp
+            | Rule::RegisterPerIp => Duration::hours(1),
             Rule::TokenPerClient => Duration::minutes(1),
-            Rule::AuthorizePerIp => Duration::minutes(5),
+            Rule::AuthorizePerIp | Rule::MetadataFetchPerIp => Duration::minutes(5),
         }
     }
 
     /// What happens when the limiter can't count. Closed for everything that
     /// checks or sends a credential (guessing, code emails, account
-    /// creation); open for page views, and for the token endpoint, whose
+    /// creation) and for client registration (it stores what anyone sends);
+    /// open for page views, metadata fetches, and for the token endpoint, whose
     /// limit is about load (client secrets are 32+ random characters, so
     /// guessing them is not the threat) and which every signed-in client
     /// needs every few minutes.
@@ -111,10 +126,12 @@ impl Rule {
             Rule::SignInPerAccount
             | Rule::SignInPerIp
             | Rule::CodeSendPerEmail
-            | Rule::SignUpPerIp => FailMode::Closed,
-            Rule::TokenPerClient | Rule::AnonymousSessionPerIp | Rule::AuthorizePerIp => {
-                FailMode::Open
-            }
+            | Rule::SignUpPerIp
+            | Rule::RegisterPerIp => FailMode::Closed,
+            Rule::TokenPerClient
+            | Rule::AnonymousSessionPerIp
+            | Rule::AuthorizePerIp
+            | Rule::MetadataFetchPerIp => FailMode::Open,
         }
     }
 

@@ -168,6 +168,9 @@ key_id = {{ include "weldid.tomlString" $s.keyId }}
 {{- if and $v.social $v.networkPolicy.enabled (not $v.networkPolicy.egress.internet.enabled) -}}
 {{- fail "social providers need HTTPS to the internet: set networkPolicy.egress.internet.enabled (their discovery, token and JWKS endpoints), or remove them from social" -}}
 {{- end -}}
+{{- if and $v.registration $v.registration.metadataDocuments $v.networkPolicy.enabled (not $v.networkPolicy.egress.internet.enabled) -}}
+{{- fail "registration.metadataDocuments fetches each MCP client's https:// metadata document: set networkPolicy.egress.internet.enabled, or turn it off" -}}
+{{- end -}}
 {{- /* One client per issuer and id; one secret variable per client_secret_basic client. */ -}}
 {{- $seen := dict -}}
 {{- $envs := dict -}}
@@ -237,6 +240,18 @@ password_min_length = {{ include "weldid.int" (list (printf "issuers.%s.password
 {{- range $v.social }}
 
 {{ include "weldid.socialTable" . | trim }}
+{{- end }}
+{{- with $v.registration }}
+
+[registration.platform]
+dynamic = {{ include "weldid.bool" (list "registration.dynamic" .dynamic) }}
+metadata_documents = {{ include "weldid.bool" (list "registration.metadataDocuments" .metadataDocuments) }}
+scopes = {{ include "weldid.strings" (list "registration.scopes" .scopes) }}
+audience = {{ include "weldid.strings" (list "registration.audience" .audience) }}
+unused_days = {{ include "weldid.int" (list "registration.unusedDays" .unusedDays) }}
+{{- with .resources }}
+resources = {{ include "weldid.strings" (list "registration.resources" .) }}
+{{- end }}
 {{- end }}
 {{- with $v.extraConfig }}
 

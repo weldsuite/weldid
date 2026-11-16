@@ -1,0 +1,60 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("consent.title") }}{% endblock %}
+{% block card %}
+<div class="consent-avatar" aria-hidden="true">{{ initials(page.client_name) }}</div>
+<div class="card-head">
+  {% if page.more %}
+  <h1>{{ tb("consent.heading_more", client=page.client_name) }}</h1>
+  {% else %}
+  <h1>{{ tb("consent.heading", client=page.client_name) }}</h1>
+  {% endif %}
+  <p class="lead">{{ tb("consent.lead", email=page.email) }}</p>
+</div>
+<div class="consent-host">
+  {% if page.on_this_device %}{{ ui.icon("monitor") }}{% else %}{{ ui.icon("external-link") }}{% endif %}
+  <div>
+    <p class="consent-host-label">{{ t("consent.redirect_label") }}</p>
+    <p class="consent-host-name">{{ page.redirect_host }}</p>
+    {% if page.on_this_device %}
+    <p class="consent-host-note">{{ t("consent.this_device") }}</p>
+    {% endif %}
+  </div>
+</div>
+{% if page.self_described %}
+<div class="alert alert-warning" role="note">
+  {{ ui.icon("triangle-alert") }}
+  <div class="alert-body"><p>{{ t("consent.not_ours", product=product_name) }}</p></div>
+</div>
+{% endif %}
+<p class="consent-list-title">{{ tb("consent.list_title", client=page.client_name) }}</p>
+<ul class="consent-scopes">
+  {% if page.api_access %}
+  <li>{{ ui.icon("app-window") }}<span>{{ t("consent.api", product=product_name) }}</span></li>
+  {% endif %}
+  {% for s in page.scopes %}
+  <li>
+    {% if s.id == "openid" %}{{ ui.icon("log-in") }}<span>{{ t("consent.scope.openid", product=product_name) }}
+    {%- elif s.id == "profile" %}{{ ui.icon("user") }}<span>{{ t("consent.scope.profile") }}
+    {%- elif s.id == "email" %}{{ ui.icon("mail") }}<span>{{ t("consent.scope.email") }}
+    {%- elif s.id == "offline_access" %}{{ ui.icon("refresh") }}<span>{{ t("consent.scope.offline_access") }}
+    {%- elif s.id == "roles" %}{{ ui.icon("shield-check") }}<span>{{ t("consent.scope.roles") }}
+    {%- else %}{{ ui.icon("key-round") }}<span>{{ tb("consent.scope.other", scope=s.name) }}
+    {%- endif %}
+    {%- if s.new %} <span class="badge badge-neutral">{{ t("consent.new") }}</span>{% endif %}</span>
+  </li>
+  {% endfor %}
+</ul>
+<form method="post" action="{{ prefix }}/consent" class="consent-actions">
+  {{ ui.hidden(with_ar=true) }}
+  <input type="hidden" name="consent" value="{{ page.consent }}">
+  <button type="submit" name="decision" value="deny" class="btn btn-outline">{{ ui.spinner() }}<span>{{ t("consent.deny") }}</span></button>
+  <button type="submit" name="decision" value="allow" class="btn btn-primary">{{ ui.spinner() }}<span>{{ t("consent.allow") }}</span></button>
+</form>
+<p class="aside-note">{{ ui.icon("info") }}<span>{{ t("consent.revoke_note") }}</span></p>
+{% endblock %}
+{% block card_foot %}
+<div class="card-foot">
+  <a class="link" href="{{ href("/login") }}">{{ t("consent.not_you") }}</a>
+</div>
+{% endblock %}

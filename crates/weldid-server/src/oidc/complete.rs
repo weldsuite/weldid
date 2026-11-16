@@ -6,14 +6,16 @@
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use time::{Duration, OffsetDateTime};
+use weldid_core::Issuer;
 use weldid_core::config::GrantType;
-use weldid_core::ids::UserId;
+use weldid_core::ids::{RegisteredClientId, UserId};
 use weldid_store::StoreError;
 use weldid_store::auth_requests::AuthRequest;
 use weldid_store::authorization_codes::NewAuthorizationCode;
 
 use crate::audit::Audit;
-use crate::error::AppError;
+use crate::clients::ClientSource;
+use crate::error::{AppError, OAuthCode};
 use crate::middleware::session::BrowserSession;
 use crate::state::AppState;
 use crate::tokens::new_authorization_code;
@@ -65,6 +67,35 @@ pub fn see_other(location: &str) -> Response {
     }
 }
 
+/// The redirect URI with an OAuth error, `state` and `iss` (RFC 9207): where
+/// an authorization request the client can be told about ends.
+pub fn error_location(
+    state: &AppState,
+    issuer: Issuer,
+    redirect_uri: &str,
+    code: OAuthCode,
+    description: &str,
+    client_state: Option<&str>,
+) -> String {
+    let iss = state.issuer_url(issuer);
+    let mut params: Vec<(&str, &str)> =
+        vec![("error", code.as_str()), ("error_description", description)];
+    if let Some(client_state) = client_state {
+        params.push(("state", client_state));
+    }
+    params.push(("iss", &iss));
+    redirect_with(redirect_uri, &params)
+}
+
+/// Whether the person was just asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Consent {
+    /// Check the grants (`signin::consent::needs_consent`).
+    Check,
+    /// The consent page's POST allowed this very auth request a moment ago.
+    JustGiven,
+}
+
 /// Issues the authorization code of `auth_request` for `session` and
 /// redirects the browser (303) to the client's `redirect_uri` with `code`,
 /// `state` and `iss` (RFC 9207).
@@ -72,21 +103,81 @@ pub fn see_other(location: &str) -> Response {
 /// Checked here, whoever calls: the auth request is this session's and of
 /// its issuer, the client still exists, still allows the code flow and
 /// still has this redirect URI (rule 16), and `satisfied` is about the
-/// session's own user. In one transaction the auth request is completed
-/// (once: a second call gets the expired page) and the code row is stored:
-/// 60 seconds, bound to client, redirect URI, PKCE challenge, nonce,
-/// session, user, `auth_time`, `amr` and `acr`. Errors are HTML pages,
-/// never a redirect.
+/// session's own user. A client that isn't first-party needs the person's
+/// consent for the request's scopes: without it the browser goes to
+/// `P/consent` (`prompt=none`: `consent_required` at the redirect URI). In
+/// one transaction the auth request is completed (once: a second call gets
+/// the expired page) and the code row is stored: 60 seconds, bound to
+/// client, redirect URI, PKCE challenge, nonce, session, user, `auth_time`,
+/// `amr` and `acr`; the grant's and a registered client's last use are
+/// recorded. Errors are HTML pages, never a redirect.
 pub async fn issue_authorization_code(
     state: &AppState,
     session: &BrowserSession,
     auth_request: &AuthRequest,
     satisfied: SatisfiedInfo,
 ) -> Response {
-    match issue(state, session, auth_request, satisfied).await {
+    match issue(state, session, auth_request, satisfied, Consent::Check).await {
         Ok(location) => see_other(&location),
         Err(error) => error.into_response(),
     }
+}
+
+/// As [`issue_authorization_code`], right after the consent page allowed
+/// this auth request (so `prompt=consent` doesn't ask again).
+pub async fn issue_authorization_code_after_consent(
+    state: &AppState,
+    session: &BrowserSession,
+    auth_request: &AuthRequest,
+    satisfied: SatisfiedInfo,
+) -> Response {
+    match issue(state, session, auth_request, satisfied, Consent::JustGiven).await {
+        Ok(location) => see_other(&location),
+        Err(error) => error.into_response(),
+    }
+}
+
+/// Where the browser goes instead of the client when `client` needs the
+/// person's consent for `auth_request` first: the consent page, or with
+/// `prompt=none` `consent_required` at the redirect URI. `None` when no
+/// consent is needed.
+async fn ask_consent(
+    state: &AppState,
+    client: &crate::clients::Client,
+    satisfied: &SatisfiedInfo,
+    auth_request: &AuthRequest,
+) -> Result<Option<String>, AppError> {
+    let issuer = auth_request.issuer;
+    if !crate::signin::consent::needs_consent(
+        state,
+        issuer,
+        client,
+        &satisfied.user_id,
+        auth_request,
+    )
+    .await?
+    {
+        return Ok(None);
+    }
+    let prompt_none = auth_request
+        .prompt
+        .as_deref()
+        .is_some_and(|prompt| prompt.split(' ').any(|item| item == "none"));
+    if prompt_none {
+        return Ok(Some(error_location(
+            state,
+            issuer,
+            &auth_request.redirect_uri,
+            OAuthCode::ConsentRequired,
+            "The user must allow this application, which can't be done without interaction.",
+            auth_request.state.as_deref(),
+        )));
+    }
+    Ok(Some(crate::signin::step_path(
+        issuer,
+        crate::signin::consent::CONSENT_PATH,
+        Some(&auth_request.id),
+    )))
 }
 
 async fn issue(
@@ -94,6 +185,7 @@ async fn issue(
     session: &BrowserSession,
     auth_request: &AuthRequest,
     satisfied: SatisfiedInfo,
+    consent: Consent,
 ) -> Result<String, AppError> {
     let issuer = session.issuer;
     if auth_request.issuer != issuer || auth_request.session_id != *session.id() {
@@ -104,12 +196,16 @@ async fn issue(
             &"authorization code for a user the session doesn't hold",
         ));
     }
-    let client = state
-        .clients
-        .get(issuer, &auth_request.client_id)
+    let client = crate::registration::resolve_client(state, issuer, &auth_request.client_id, None)
+        .await?
         .filter(|client| client.config.allows_grant(GrantType::AuthorizationCode))
         .filter(|client| client.redirect_uri_matches(&auth_request.redirect_uri))
         .ok_or_else(AppError::invalid_client_page)?;
+    if consent == Consent::Check
+        && let Some(location) = ask_consent(state, &client, &satisfied, auth_request).await?
+    {
+        return Ok(location);
+    }
 
     let now = state.now();
     let code = new_authorization_code();
@@ -149,6 +245,18 @@ async fn issue(
         .data(json!({ "auth_request": auth_request.id.as_str(), "acr": satisfied.acr }))
         .into_event();
     store.append_audit_event(&mut *tx, issuer, &audit).await?;
+    if !client.config.first_party {
+        store
+            .touch_client_grant(&mut *tx, issuer, &satisfied.user_id, client.id(), now)
+            .await?;
+    }
+    if client.source == ClientSource::Registered
+        && let Some(id) = RegisteredClientId::parse(client.id())
+    {
+        store
+            .touch_registered_client(&mut *tx, issuer, &id, now)
+            .await?;
+    }
     tx.commit().await.map_err(StoreError::from)?;
     crate::ops::count_token_issued(issuer, "authorization_code");
 

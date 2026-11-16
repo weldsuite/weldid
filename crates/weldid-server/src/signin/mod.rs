@@ -10,6 +10,7 @@
 //! | `P/mfa` (GET, POST), `P/mfa/recovery`, `P/mfa/enroll` (GET), `P/mfa/enroll/totp`, `P/mfa/enroll/totp/confirm`, `P/mfa/continue` | [`mfa`] |
 //! | `P/passkey/login/options`, `P/passkey/login`, `P/mfa/passkey/options`, `P/mfa/passkey`, `P/mfa/enroll/passkey/options`, `P/mfa/enroll/passkey` | [`passkey`] |
 //! | `P/logout` (GET, POST) | [`logout`] |
+//! | `P/consent` (GET, POST) | [`consent`] |
 //! | `P/federation/…` (social sign-in) | [`federation`] |
 //!
 //! Every step after the first names its flow (`flow`), which must belong to
@@ -27,6 +28,7 @@
 //! mail relay only when an account exists.
 
 pub mod complete;
+pub mod consent;
 pub mod federation;
 pub mod login;
 pub mod logout;
@@ -108,6 +110,10 @@ pub fn routes() -> Router<AppState> {
         .route("/reset", get(reset::page).post(reset::submit))
         .route("/reset/resend", post(reset::resend))
         .route("/logout", get(logout::page).post(logout::submit))
+        .route(
+            consent::CONSENT_PATH,
+            get(consent::page).post(consent::decide),
+        )
 }
 
 /// A path under the issuer's prefix, keeping the auth request.

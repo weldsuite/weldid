@@ -17,7 +17,7 @@ as the code that changes the contract.
 | `weldid-store` | Postgres schema (`migrations/`), typed repositories, the test database harness | core |
 | `weldid-mail` | `Mailer` trait, SMTP and in-memory mailers, the auth email catalog and its rendering (en, nl) | core |
 | `weldid-ui` | Page templates, the stylesheet, small TS modules, i18n catalogs (en, nl), `render(page, ctx)` | core |
-| `weldid-federation` | WeldID as an OpenID Connect client of outside identity providers (Google, Microsoft, Apple; later enterprise OIDC): discovery, the authorization request (state, nonce, PKCE), the token request, ID token validation (rule 7), and the one outbound HTTP client (rule 11). Keeps no state but caches; its crate documentation is the contract for what the server stores and checks | core |
+| `weldid-federation` | WeldID as an OpenID Connect client of outside identity providers (Google, Microsoft, Apple; later enterprise OIDC): discovery, the authorization request (state, nonce, PKCE), the token request, ID token validation (rule 7), and the one outbound HTTP client (rule 11), which also fetches client ID metadata documents (`SafeHttpClient::get_document`). Keeps no state but caches; its crate documentation is the contract for what the server stores and checks | core |
 | `weldid-server` | HTTP: OIDC endpoints, sign-in flows, account pages, admin API, middleware, signing keys, token minting, rate limiting, `AppState` | all of the above |
 | `weldid` (bin) | CLI (clap): `serve`, `migrate`, `check-config` (every problem, exit 1), `keys rotate [--issuer]`, `admin user create\|disable\|enable\|revoke-sessions`, `admin staff add --email --name [--roles a,b]` (no password: the person sets one at `/staff/forgot`); `--config` or `WELDID_CONFIG`; JSON logs on stderr (`--log-format text`), `RUST_LOG`; exit codes 0 done, 1 configuration, 2 arguments, 3 runtime failure, 4 no such user, 5 email taken | server |
 
@@ -127,6 +127,17 @@ provider = "apple"
 client_id = "com.example.weldid"            # the Services ID
 team_id = "ABCDE12345"
 key_id = "KEY1234567"
+
+# Clients WeldID learns at runtime (MCP clients; see "Registered clients").
+# Platform issuer only: `[registration.staff]` is refused. Off by default.
+[registration.platform]
+dynamic = false                             # RFC 7591 at P/register
+metadata_documents = false                  # https client ids = client ID metadata documents
+scopes = ["openid", "profile", "email", "offline_access"]   # the most such a client gets; never weldid:* or roles
+audience = ["weldsuite-api"]                # `aud` of their access tokens; never weldid-admin
+unused_days = 30                            # a registration unused this long is deleted
+resources = []                              # RFC 8707 resource indicators accepted (the MCP server's URL;
+                                            # an entry ending in "/" covers everything under it)
 ```
 
 Secrets (environment): `WELDID_DATABASE_URL`, `WELDID_MASTER_KEY` (32 bytes,
@@ -150,7 +161,8 @@ Random, never reused, `prefix_` + 26 Crockford base32 characters (128 bits):
 `usr_`, `ses_`, `ar_`, `flw_`, `cod_`, `rt_`, `rtf_` (refresh family), `key_`,
 `fst_` (a started outside sign-in), `fid_` (a linked outside identity),
 `otp_` (an authenticator app), `pk_` (a passkey), `rc_` (one recovery code),
-`cer_` (a passkey ceremony in progress); and, never stored as rows, `at_` (an access token's `jti`) and `err_` (the
+`cer_` (a passkey ceremony in progress), `dcr_` (a registered client: its
+`client_id`), `grt_` (a person's grant to a client); and, never stored as rows, `at_` (an access token's `jti`) and `err_` (the
 reference an internal error shows and logs). Ids are not secrets. Anything
 that grants access (session cookie, authorization codes, refresh tokens) is a
 separate 256-bit random token, and only its SHA-256 is stored; one-time codes
@@ -174,15 +186,23 @@ setup bound to the session that started it until a code confirms it,
 (passkeys: credential id unique per issuer, the user handle, webauthn-rs's
 `Passkey` as JSON, the name, counter and backup flags), `recovery_codes`
 (keyed HMAC per code, `used_at`) and `passkey_ceremonies` (the sealed state
-of a WebAuthn ceremony, bound to its session).
+of a WebAuthn ceremony, bound to its session). Phase 4 (migration
+`0005_registered_clients.sql`): `registered_clients` (RFC 7591 clients, a
+`check` that refuses any issuer but `platform`; the metadata as registered,
+`last_used_at`) and `client_grants` (what a person allowed a client that isn't
+first-party: one row per issuer, user and client, the scopes allowed so far,
+the name and redirect host shown, first allowed, last allowed, last used).
 
 Retention (the background jobs): expired auth requests, flows, codes and
 assertion ids, and dead sessions and refresh tokens (`Store::purge_expired`,
 every 10 minutes), and expired federation states with any identity they held
 (`Store::purge_federation_states`, at the same time), and expired passkey
 ceremonies and authenticator-app setups (`Store::purge_second_factor_leftovers`,
-at the same time); a deleted user's linked identities and second factors go
-with the deletion; audit events after 365 days and outbox events after 30
+at the same time), and registered clients nobody used (nor registered) for
+`registration.platform.unused_days`, with their grants, their refresh tokens
+revoked (`Store::purge_unused_registered_clients`, at the same time, only while
+registration is on); a deleted user's linked identities, second factors and
+grants go with the deletion; audit events after 365 days and outbox events after 30
 days (every 6 hours). A feed consumer that is down longer than 30 days
 resyncs from the admin API.
 
@@ -405,6 +425,104 @@ A provider removed from the config is refused at once: its button goes, start
 and callback answer as for any unknown provider, and a waiting identity of it
 is never linked.
 
+## Registered clients (MCP)
+
+WeldSuite's MCP server publishes protected-resource metadata pointing at the
+platform issuer; MCP clients then need a `client_id` here. The MCP
+authorization spec prefers client ID metadata documents and keeps RFC 7591
+registration as a fallback; WeldID offers both, each off until
+`[registration.platform]` turns it on. The staff issuer never takes either:
+`Config::registration_of(Staff)` is always `None`, the table refuses
+`[registration.staff]`, and `registered_clients` refuses any issuer but
+`platform`.
+
+`registration::resolve_client` is the one lookup of a client by id (authorize,
+code issuance, consent, the token and revocation endpoints, `id_token_hint`,
+logout): a config client; else, on an issuer that takes them, a `dcr_…` id from
+`registered_clients`, or an `https://` id as a metadata document. Whatever its
+source, such a client is public (`token_endpoint_auth_method` `none`, PKCE
+S256), has `authorization_code` and, if it asked, `refresh_token`, the scopes it
+asked for within `scopes` (read again at every use, so a smaller allow-list
+applies at once), `audience` as its `aud`, no post-logout redirects, and is
+never `first_party`. Redirect URIs follow rule 9 like config clients (exact,
+the loopback port aside), with no custom schemes and never WeldID's own origin
+(`weldid_core::config::check_dynamic_redirect_uri`). One parser checks
+registration requests and metadata documents alike
+(`weldid_core::client_metadata`): a JSON object of at most 8 KiB; public
+clients and the code flow only; 1 to 10 redirect URIs; a `client_name` of 1 to
+100 visible characters (no control, zero-width or bidirectional characters);
+`client_uri`, `logo_uri`, `policy_uri`, `tos_uri` https URLs that are stored
+and echoed, never fetched or shown; `scope` within the allow-list; what WeldID
+would have to fetch, encrypt or trust (`jwks`, `jwks_uri`, `request_uris`,
+`sector_identifier_uri`, logout URIs, encryption, DPoP, mutual TLS, software
+statements) refused; anything else unknown ignored (RFC 7591 section 2).
+
+- **RFC 7591** (`POST P/register`, JSON): rate-limited per IP; `201` with the
+  registered metadata and a random `dcr_…` id, no secret. RFC 7592 (read,
+  update, delete a registration) is not offered: there is no registration
+  access token. A client that needs other metadata registers again; one
+  nobody used for `unused_days` is deleted by the purge job with the grants
+  people gave it. Its last use (a code, a refresh) is written at most hourly.
+- **Client ID metadata documents**: an `https://` id in canonical form
+  (default port, a path, no query, fragment, credentials or dot segments) is
+  fetched through the outbound client (rule 11: public addresses only after
+  DNS, no redirects, 10 s), at most 8 KiB, `200` with a JSON content type; its
+  `client_id` must equal the URL and it holds no `client_secret`. The result
+  (or a refusal, for a minute) is cached per replica for the document's
+  `max-age` within 1 and 10 minutes (5 without one), at most 1000 entries; a
+  fetch for an authorization request counts against the browser's IP
+  (`metadata_fetch_ip`). A document that can't be used makes the client
+  unknown: the error page, never a redirect.
+- **Resource indicators** (RFC 8707): MCP clients send `resource` on the
+  authorization and token requests. On the platform issuer a resource in
+  `resources` (exact, or under an entry ending in `/`, compared in canonical
+  form) is accepted for a client whose audience covers `audience`, and the
+  access token's `aud` becomes `audience`; anything else is `invalid_target`,
+  and the staff issuer takes none. The token endpoint checks it before a code
+  is used or a refresh token rotated.
+- Registered and metadata-document clients get no CORS on the token,
+  revocation and userinfo endpoints (MCP clients redeem codes from a server or
+  a native process), and the sign-in pages never name them ("continue to
+  {name}" is for config clients): only the consent page shows their name, as
+  theirs.
+
+## Consent
+
+A client that isn't `first_party` (registered, a metadata document, or a
+config client with `first_party = false`) gets an authorization code only for
+scopes the person allowed it. `oidc::complete::issue_authorization_code` (the
+one place a code is made) asks `signin::consent::needs_consent`: no grant, a
+grant that doesn't cover the auth request's scopes, or `prompt=consent` → a 303
+to `P/consent?ar=` (with `prompt=none`: `consent_required` at the redirect URI).
+
+`GET P/consent` shows, for a session that passes the assessment for that auth
+request (else `finish` decides): the client's name with its initials (no logo is
+fetched), the redirect URI's host prominently, "an app on this computer" for a
+loopback redirect, that the app named itself and isn't made by the install's
+owner (registered and metadata-document clients), "use {product} as you" when
+its tokens have an audience, and each scope in plain words (new ones marked).
+The form posts `ar`, the session's CSRF token, `decision` (`allow` or `deny`)
+and a consent token: HMAC-SHA-256 under a key derived from the master key
+(`weldid:consent:v1`) over the issuer, the session id, its CSRF token, the auth
+request id, client id, redirect URI and scopes. The POST recomputes it for the
+auth request it names, so a page shown for one request can't approve another,
+nor one of another session; then it re-runs the assessment and re-reads the
+client. Allow: the grant is recorded (scopes added to earlier ones, never
+removed; `consent_given` audited) and the code issued (without asking again,
+even for `prompt=consent`). Deny: the auth request is completed and the browser
+goes to the redirect URI with `access_denied`, `state` and `iss`
+(`consent_denied`).
+
+The token endpoint checks the grant again for such a client when it redeems a
+code and on every refresh (a missing or narrower grant revokes the family), and
+records its last use (at most once a minute). **Connected apps**
+(`P/account/apps`) lists the user's grants (name, redirect host, scopes, first
+allowed, last used, "third-party" for self-described clients);
+`P/account/apps/revoke` deletes one of the user's own grants and revokes that
+client's refresh tokens of the user in one transaction (`app_disconnected`).
+It only takes access away, so it needs no recent factor. Neither consent nor
+revocation goes to the outbox: grants aren't part of the user WeldSuite mirrors.
+
 ## HTTP surface
 
 Public listener. Requests whose `Host` isn't `public_url`'s host are answered
@@ -426,11 +544,12 @@ the request's stored `ui_locales` unless the person chose a language.
 | GET | `P/.well-known/openid-configuration` | Discovery |
 | GET | `P/.well-known/oauth-authorization-server` | RFC 8414, same document; the staff issuer's is also at `/.well-known/oauth-authorization-server/staff` (RFC 8414 section 3) |
 | GET | `P/oauth/jwks` | Keys whose `created_at <= now < expires_at` |
-| GET, POST | `P/oauth/authorize` | Rate-limited per IP (300 per 5 minutes). Client known for this issuer with the code flow, and `redirect_uri` exact (loopback port aside) → else the error page, never a redirect. Then errors go back as a 303 with `error`, `error_description`, `state`, `iss`: `response_type=code` and `response_mode=query` only; `request`, `request_uri`, `registration` → `request_not_supported`, `request_uri_not_supported`, `registration_not_supported`; a parameter sent twice → `invalid_request`; PKCE S256 required of every public client and of confidential clients unless `require_pkce = false` (only the conformance suite's clients set that); scopes = asked ∩ the client's (unknown ones dropped, none left → `invalid_scope`; without `openid` plain OAuth, no ID token); `prompt` `none`, `login` (`select_account` read as `login`), `create`, `consent`; `max_age`, `login_hint`, `ui_locales`, `acr_values` (`mfa`), `id_token_hint` (must be ours; its `sub` must be the session's user). A client that isn't `first_party` gets the "this app isn't available yet" page (`consent_required` with `prompt=none`) until the consent screen lands (phase 4). Stores an `auth_requests` row bound to the session (`prompt=none` never creates a session), then judges it with `requirement_for`: satisfied → code; `prompt=none` and not satisfied → `login_required` (`interaction_required` when only verification or a second factor is missing); else → the next step (`P/login?ar=`, `P/verify?ar=`, `P/mfa?ar=`; `prompt=create` → `P/signup?ar=`) |
-| POST | `P/oauth/token` | `authorization_code` (consumed atomically; bound to client, redirect URI, PKCE verifier; 60 s; reuse revokes every refresh token the code started and is audited `code_reused`; user, session and assessment re-checked; a verifier for a code issued without a challenge is refused), `refresh_token` (bound to its client; scope may narrow, never widen, and the new refresh token keeps the full grant; rotation; reuse of a rotated token revokes the family, except within `tokens.refresh_reuse_grace_seconds` of its first rotation, when the same client gets another rotation, audited `refresh.reuse_within_grace`; user active, session active and the assessment re-run, else the family is revoked; a refresh counts as activity of the session; the new ID token keeps `auth_time`, `amr`, `acr`, no `nonce`), `client_credentials` (confidential clients; scopes asked ∩ the client's, all of them when none asked; no refresh or ID token). Anything else → `unsupported_grant_type`. `Cache-Control: no-store`, `Pragma: no-cache` |
+| GET, POST | `P/oauth/authorize` | Rate-limited per IP (300 per 5 minutes). Client known for this issuer (`registration::resolve_client`: config, registered or metadata-document clients) with the code flow, and `redirect_uri` exact (loopback port aside) → else the error page, never a redirect. Then errors go back as a 303 with `error`, `error_description`, `state`, `iss`: `response_type=code` and `response_mode=query` only; `request`, `request_uri`, `registration` → `request_not_supported`, `request_uri_not_supported`, `registration_not_supported`; a parameter sent twice → `invalid_request`; PKCE S256 required of every public client and of confidential clients unless `require_pkce = false` (only the conformance suite's clients set that); scopes = asked ∩ the client's (unknown ones dropped, none left → `invalid_scope`; without `openid` plain OAuth, no ID token); `prompt` `none`, `login` (`select_account` read as `login`), `create`, `consent`; `max_age`, `login_hint`, `ui_locales`, `acr_values` (`mfa`), `id_token_hint` (must be ours; its `sub` must be the session's user). `resource` (RFC 8707) checked as in "Registered clients" (`invalid_target`). A client that isn't `first_party` gets its code after consent (see "Consent"; `consent_required` with `prompt=none`). Stores an `auth_requests` row bound to the session (`prompt=none` never creates a session), then judges it with `requirement_for`: satisfied → code; `prompt=none` and not satisfied → `login_required` (`interaction_required` when only verification or a second factor is missing); else → the next step (`P/login?ar=`, `P/verify?ar=`, `P/mfa?ar=`; `prompt=create` → `P/signup?ar=`) |
+| POST | `P/oauth/token` | `resource` first (RFC 8707: `invalid_target`, nothing used; an allowed one makes `aud` the MCP audience). `authorization_code` (consumed atomically; bound to client, redirect URI, PKCE verifier; 60 s; reuse revokes every refresh token the code started and is audited `code_reused`; user, session and assessment re-checked; a client that isn't first-party needs its grant still; a verifier for a code issued without a challenge is refused), `refresh_token` (bound to its client; scope may narrow, never widen, and the new refresh token keeps the full grant; rotation; reuse of a rotated token revokes the family, except within `tokens.refresh_reuse_grace_seconds` of its first rotation, when the same client gets another rotation, audited `refresh.reuse_within_grace`; user active, session active, the assessment re-run and (not first-party) the grant still covering the token's scope, else the family is revoked; a refresh counts as activity of the session; the new ID token keeps `auth_time`, `amr`, `acr`, no `nonce`), `client_credentials` (confidential clients; scopes asked ∩ the client's, all of them when none asked; no refresh or ID token). Anything else → `unsupported_grant_type`. `Cache-Control: no-store`, `Pragma: no-cache` |
 | GET, POST | `P/oauth/userinfo` | Bearer access token (header, or `access_token` in a POST form); this issuer's, a user's (not `client_credentials`), scope `openid`, user still active. Claims per scope from the user as stored now |
 | POST | `P/oauth/revoke` | RFC 7009, client authentication as at the token endpoint. A refresh token of the client → it and its family revoked. Unknown, foreign or access tokens → `200` as well (no oracle); access tokens can't be revoked and expire within `access_token_minutes` |
 | GET, POST | `P/oauth/logout` | RP-initiated logout 1.0. `id_token_hint` verified with our keys even when expired (signature, `iss`, issued to a client of this issuer); client from the hint or `client_id` (they must agree); `post_logout_redirect_uri` exact match for that client, else the error page; `state` passed through. Hint's `sid` = this session, or no session → signed out at once (session and its refresh tokens revoked, cookie cleared, `sign_out` audited, `session.revoked` in the outbox) and a 303 to `post_logout_redirect_uri` (or `P/login`). Otherwise the sign-out confirmation (`LogoutConfirm` posting back here with `confirm`, the CSRF token and the request, validated again) |
+| POST | `P/register` | RFC 7591 (see "Registered clients"): the platform issuer where `registration.platform.dynamic` is on, else a JSON `404`; 20 per IP per hour; JSON of at most 8 KiB; `201` with a `dcr_…` id, no secret; errors `invalid_redirect_uri`, `invalid_client_metadata`, `invalid_software_statement`; `Cache-Control: no-store`. No CORS |
 
 Access token: JWT, `typ: at+jwt`, ES256, claims `iss sub aud exp iat jti
 client_id sid auth_time amr acr scope`; no workspace claim. `aud` is the
@@ -453,6 +572,8 @@ Discovery and JWKS are public: `Access-Control-Allow-Origin: *` and
 `private_key_jwt` and `none` as client authentication (`client_secret_post`
 is refused), assertion algorithms ES256, RS256 and EdDSA, `prompt` values
 `none login create consent`, the `roles` scope and claim on the staff issuer,
+`registration_endpoint` and `client_id_metadata_document_supported` where
+`[registration.platform]` turns them on (never on staff),
 and `false` for request objects, the claims parameter and front- and
 back-channel logout.
 
@@ -503,6 +624,8 @@ only (RFC 8252 7.3).
 | POST | `P/mfa/continue` | `ar` | After the recovery codes: `finish` |
 | GET | `P/logout` | | Sign-out confirmation (GET signs nobody out) |
 | POST | `P/logout` | | Revokes the session and its refresh tokens, clears the cookie, `session.revoked`, → `P/login` |
+| GET | `P/consent` | `?ar=` | The consent page of a client that isn't first-party (see "Consent"), for a session the assessment accepts for that request; else `finish` decides |
+| POST | `P/consent` | `ar`, `consent`, `decision` | The consent token must be the one of this auth request in this session. `allow`: grant recorded, code issued. `deny`: request completed, `access_denied` at the redirect URI |
 | POST | `P/federation/{provider}/start` | `ar`, or `purpose=link` | An enabled provider of this issuer (else 404); rate-limited like authorization requests. Stores the state row, sets the binding cookie, 303 to the provider (see "Federation") |
 | GET | `P/federation/{provider}/callback` | `state`, `code` or `error` | Google, Microsoft: the callback checks (state row, consumed first, provider, binding cookie and session), then the outcome |
 | POST | `P/federation/{provider}/callback` | `state`, `code`, `user` | Apple's `form_post`: **no CSRF token** (cross-site); state row and binding cookie instead. Stores the identity, 303 to the finish step |
@@ -518,6 +641,8 @@ only (RFC 8252 7.3).
 | GET | `P/account/security` | | The user's audit events of the last 90 days, user-facing kinds only |
 | GET | `P/account/linked` | `?done=` | Linked accounts: the user's outside identities, and the enabled providers to connect (`P/federation/{provider}/start`, `purpose=link`) |
 | POST | `P/account/linked/unlink` | `identity` | Recent factor; only the user's own; refused when it is the last way to sign in; `identity_unlinked`, `user.updated` |
+| GET | `P/account/apps` | `?done=` | Connected apps: the user's grants (name, redirect host, scopes, allowed, last used) |
+| POST | `P/account/apps/revoke` | `grant` | Only the user's own; deletes the grant and revokes that client's refresh tokens of the user; `app_disconnected` |
 | GET | `P/account/two-step` | | The authenticator app, the passkeys (name, added, last used, synced) and the recovery codes left |
 | POST | `P/account/two-step/totp`, `…/totp/confirm`, `…/totp/remove` | `setup`, `code` | Recent factor (and the account's existing second factor, through the assessment). Set up an app (as during sign-in; the recovery codes when it is the first factor) or remove it |
 | POST | `P/account/two-step/passkey/options`, `…/passkey` | JSON; `credential`, `name` | Recent factor (options: `403 {"error":"reauth_required"}` otherwise). Add a passkey |
@@ -619,13 +744,15 @@ attempts per account (10 per 15 min) and per IP (50 per 15 min), counted for
 every factor (password, email code, authenticator code, recovery code,
 passkey, and the first code of an authenticator-app setup), code sends
 per email (5 per hour), code checks per flow (the code's own 5 attempts),
-sign-ups per IP (10 per hour), token endpoint per client (600 per minute,
+sign-ups per IP (10 per hour), client registrations per IP (20 per hour),
+client ID metadata documents fetched per IP (30 per 5 minutes, counted on a
+cache miss), token endpoint per client (600 per minute,
 counted before the client authenticates), new anonymous sessions per IP (600
 per hour), authorization requests per IP (300 per 5 minutes). Fixed windows;
 keys are hashed (SHA-256) before they are kept.
 When Valkey can't answer within 500 ms, credential rules (sign-in, code sends,
-sign-ups) refuse and the others (token endpoint, anonymous sessions,
-authorization requests) allow.
+sign-ups) and registrations refuse and the others (token endpoint, anonymous
+sessions, authorization requests, metadata fetches) allow.
 Lockouts are temporary; there is no permanent lock.
 
 ## Server internals (`weldid-server`)
@@ -651,11 +778,14 @@ src/
   tokens.rs       mint_access_token, mint_id_token, opaque tokens (refresh, authorization code),
                   verify_access_token (userinfo, admin API), verify_id_token_hint (authorize, logout),
                   staff_roles (the `roles` claim)
-  clients.rs      ClientRegistry (from config), Client (redirect URI matching), ClientCredentials,
+  clients.rs      ClientRegistry (from config), Client (redirect URI matching, ClientSource), ClientCredentials,
                   authenticate_client
-  oidc/           discovery, jwks, complete (issue_authorization_code), authorize, token, userinfo, revoke,
-                  logout, cors (allowed origins, preflights), params (query or form, duplicates refused)
-  signin/         complete (finish, next_step, requirement_for); mod (flow steps, codes and decoy codes,
+  registration/   resolve_client (config, registered, metadata-document clients), register (RFC 7591),
+                  metadata (client ID metadata documents: fetch, checks, cache)
+  oidc/           discovery, jwks, complete (issue_authorization_code, the consent check), authorize, token,
+                  userinfo, revoke, logout, cors (allowed origins, preflights), params (query or form,
+                  duplicates refused), resource (RFC 8707)
+  signin/         complete (finish, next_step, requirement_for); consent (P/consent, ConsentKey, needs_consent); mod (flow steps, codes and decoy codes,
                   rate limits, background emails, sign_in = consume flow + bind_user + finish); login,
                   signup, verify, mfa (the second step and forced enrolment), passkey (passkey
                   sign-in, the passkey second step and enrolment), reset, logout; federation (social
@@ -665,7 +795,7 @@ src/
   factors.rs      second factors shared by signin and account: may_enroll, TOTP setups and checks,
                   recovery codes, removal (the last factor rule), WebAuthn (the relying party, sealed
                   ceremonies, registration, assertions, counter checks), CsrfJson (the script's JSON POSTs)
-  account/        profile, email, password, sessions, security, linked, two_step (behind SignedIn;
+  account/        profile, email, password, sessions, security, linked, two_step, apps (connected apps) (behind SignedIn;
                   require_recent for sensitive actions), device (user agent → "Firefox on Windows")
   admin/          AdminAuth (bearer, audience, client token, scope per route), users, sessions, events;
                   cli (what the `weldid admin …` and `check-config` commands do)
@@ -687,7 +817,7 @@ redirects to the next step (`P/verify`, `P/mfa`, `P/login`, with `?ar=`), to
 `oidc::complete::issue_authorization_code`, the one place a code is made. That
 function checks the auth request belongs to the session and issuer, the
 client still exists with that redirect URI and the code flow, and the
-satisfied user is the session's; then, in one transaction, completes the auth
+satisfied user is the session's; asks for consent when the client isn't first-party (see "Consent"); then, in one transaction, completes the auth
 request (once) and stores the code.
 
 ## Security rules

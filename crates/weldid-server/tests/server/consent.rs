@@ -1,0 +1,489 @@
+//! Consent (phase 4): a client that isn't first-party gets a code only for
+//! scopes the person allowed it, on a page bound to its auth request; the
+//! grant is remembered, asked again for more, revocable on "Connected
+//! apps", and a revoked grant ends the client's refresh tokens. Rules 3, 9
+//! and 12.
+
+use http::StatusCode;
+use weldid_core::ids::GrantId;
+use weldid_server::testing::{TestApp, pkce_pair};
+
+use crate::consent_support::{
+    P, PARTNER, PARTNER_NAME, PARTNER_REDIRECT, app, code_with_consent, consent_page, decide,
+    tokens,
+};
+use crate::oidc_support::{
+    AuthorizeRequest, assert_oauth_error, authorize, code_for, refresh_public,
+};
+
+#[tokio::test]
+async fn consent_is_asked_once_then_remembered() {
+    let app = app().await;
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let mut browser = app.client();
+    app.sign_in_as(&mut browser, P, &ada).await;
+
+    let (verifier, challenge) = pkce_pair();
+    let request = AuthorizeRequest::new(P, PARTNER, PARTNER_REDIRECT)
+        .scope("openid email offline_access")
+        .challenge(&challenge);
+    let response = authorize(&mut browser, &request).await;
+    assert!(
+        response.location_param("code").is_none(),
+        "no code before consent"
+    );
+    let page = consent_page(&mut browser, &response).await;
+    let text = page.text();
+    assert!(text.contains(PARTNER_NAME));
+    assert!(
+        text.contains("reports.acme.example"),
+        "the redirect host is shown"
+    );
+    assert!(
+        !text.contains("isn&#x27;t made by") && !text.contains("isn't made by"),
+        "an operator's client isn't called self-described"
+    );
+    // A GET shows the page and changes nothing.
+    assert!(
+        app.store()
+            .find_client_grant(P, &ada.id, PARTNER)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let response = decide(&mut browser, &page, "allow").await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    assert_eq!(response.location_param("state").as_deref(), Some("st-123"));
+    let code = response.location_param("code").unwrap();
+    let body = tokens(&mut browser, PARTNER, PARTNER_REDIRECT, &code, &verifier).await;
+    assert!(body["refresh_token"].is_string());
+    let grant = app
+        .store()
+        .find_client_grant(P, &ada.id, PARTNER)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(grant.scope, "email offline_access openid");
+    assert_eq!(grant.redirect_host, "reports.acme.example");
+
+    // The same scopes (or fewer) again: no page.
+    let issuer_url = P.url(TestApp::PUBLIC_URL);
+    for scope in ["openid email offline_access", "openid"] {
+        let (_, challenge) = pkce_pair();
+        let request = AuthorizeRequest::new(P, PARTNER, PARTNER_REDIRECT)
+            .scope(scope)
+            .challenge(&challenge);
+        code_for(&mut browser, &request, &issuer_url).await;
+    }
+    // Another person is asked for their own consent.
+    let bob = app
+        .create_user(P, "bob@example.com", TestApp::PASSWORD)
+        .await;
+    let mut other = app.client();
+    app.sign_in_as(&mut other, P, &bob).await;
+    let (_, challenge) = pkce_pair();
+    let request = AuthorizeRequest::new(P, PARTNER, PARTNER_REDIRECT)
+        .scope("openid")
+        .challenge(&challenge);
+    {
+        let response = authorize(&mut other, &request).await;
+        consent_page(&mut other, &response).await
+    };
+}
+
+#[tokio::test]
+async fn wider_scopes_ask_again() {
+    let app = app().await;
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let mut browser = app.client();
+    app.sign_in_as(&mut browser, P, &ada).await;
+    code_with_consent(&mut browser, PARTNER, PARTNER_REDIRECT, "openid email").await;
+
+    let (_, challenge) = pkce_pair();
+    let request = AuthorizeRequest::new(P, PARTNER, PARTNER_REDIRECT)
+        .scope("openid email profile")
+        .challenge(&challenge);
+    let page = {
+        let response = authorize(&mut browser, &request).await;
+        consent_page(&mut browser, &response).await
+    };
+    assert!(
+        page.text().contains("asks for more access"),
+        "{}",
+        page.text()
+    );
+    decide(&mut browser, &page, "allow").await;
+    let grant = app
+        .store()
+        .find_client_grant(P, &ada.id, PARTNER)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(grant.scope, "email openid profile");
+}
+
+#[tokio::test]
+async fn prompt_consent_always_asks() {
+    let app = app().await;
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let mut browser = app.client();
+    app.sign_in_as(&mut browser, P, &ada).await;
+    code_with_consent(&mut browser, PARTNER, PARTNER_REDIRECT, "openid").await;
+
+    let (_, challenge) = pkce_pair();
+    let request = AuthorizeRequest::new(P, PARTNER, PARTNER_REDIRECT)
+        .scope("openid")
+        .challenge(&challenge)
+        .with("prompt", "consent");
+    let page = {
+        let response = authorize(&mut browser, &request).await;
+        consent_page(&mut browser, &response).await
+    };
+    // Allowing answers with the code, not with the page again.
+    let response = decide(&mut browser, &page, "allow").await;
+    assert!(
+        response.location_param("code").is_some(),
+        "{:?}",
+        response.location()
+    );
+}
+
+#[tokio::test]
+async fn prompt_none_without_a_grant_is_consent_required() {
+    let app = app().await;
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let mut browser = app.client();
+    app.sign_in_as(&mut browser, P, &ada).await;
+    let (_, challenge) = pkce_pair();
+    let request = AuthorizeRequest::new(P, PARTNER, PARTNER_REDIRECT)
+        .scope("openid")
+        .challenge(&challenge)
+        .with("prompt", "none");
+    let response = authorize(&mut browser, &request).await;
+    assert!(response.location().unwrap().starts_with(PARTNER_REDIRECT));
+    assert_eq!(
+        response.location_param("error").as_deref(),
+        Some("consent_required")
+    );
+    assert_eq!(response.location_param("state").as_deref(), Some("st-123"));
+
+    // Once allowed, prompt=none gets its code.
+    code_with_consent(&mut browser, PARTNER, PARTNER_REDIRECT, "openid").await;
+    let response = authorize(&mut browser, &request).await;
+    assert!(
+        response.location_param("code").is_some(),
+        "{:?}",
+        response.location()
+    );
+}
+
+#[tokio::test]
+async fn denying_returns_access_denied_and_ends_the_request() {
+    let app = app().await;
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let mut browser = app.client();
+    app.sign_in_as(&mut browser, P, &ada).await;
+    let (_, challenge) = pkce_pair();
+    let request = AuthorizeRequest::new(P, PARTNER, PARTNER_REDIRECT)
+        .scope("openid email")
+        .challenge(&challenge);
+    let page = {
+        let response = authorize(&mut browser, &request).await;
+        consent_page(&mut browser, &response).await
+    };
+    let response = decide(&mut browser, &page, "deny").await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    assert!(response.location().unwrap().starts_with(PARTNER_REDIRECT));
+    assert_eq!(
+        response.location_param("error").as_deref(),
+        Some("access_denied")
+    );
+    assert_eq!(response.location_param("state").as_deref(), Some("st-123"));
+    assert!(response.location_param("code").is_none());
+    assert!(
+        app.store()
+            .find_client_grant(P, &ada.id, PARTNER)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // The auth request is done: allowing it afterwards is refused.
+    let again = decide(&mut browser, &page, "allow").await;
+    assert_eq!(again.status, StatusCode::BAD_REQUEST);
+    assert!(again.location().is_none());
+}
+
+#[tokio::test]
+async fn a_consent_page_cannot_approve_another_auth_request() {
+    let app = app().await;
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let mut browser = app.client();
+    app.sign_in_as(&mut browser, P, &ada).await;
+    let (_, challenge) = pkce_pair();
+    let narrow = AuthorizeRequest::new(P, PARTNER, PARTNER_REDIRECT)
+        .scope("openid")
+        .challenge(&challenge);
+    let wide = AuthorizeRequest::new(P, PARTNER, PARTNER_REDIRECT)
+        .scope("openid email profile offline_access")
+        .challenge(&challenge);
+    let first = {
+        let response = authorize(&mut browser, &narrow).await;
+        consent_page(&mut browser, &response).await
+    };
+    let second = {
+        let response = authorize(&mut browser, &wide).await;
+        consent_page(&mut browser, &response).await
+    };
+    let first_token = first.form_field("consent").unwrap();
+    let second_ar = second.form_field("ar").unwrap();
+    assert_ne!(first.form_field("ar").unwrap(), second_ar);
+
+    // The narrow page's token on the wide request: refused, nothing allowed.
+    let response = browser
+        .post_form(
+            "/consent",
+            &[
+                ("ar", &second_ar),
+                ("consent", &first_token),
+                ("decision", "allow"),
+            ],
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    assert!(response.location().is_none());
+    // A made-up token too.
+    let response = browser
+        .post_form(
+            "/consent",
+            &[("ar", &second_ar), ("consent", "x"), ("decision", "allow")],
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    assert!(
+        app.store()
+            .find_client_grant(P, &ada.id, PARTNER)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Another browser of the same person can't use this page's token
+    // (another session, another CSRF token).
+    let mut other = app.client();
+    app.sign_in_as(&mut other, P, &ada).await;
+    other.get("/account").await;
+    let response = other
+        .post_form(
+            "/consent",
+            &[
+                ("ar", &second_ar),
+                ("consent", &second.form_field("consent").unwrap()),
+                ("decision", "allow"),
+            ],
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+
+    // The wide page's own token works.
+    let response = decide(&mut browser, &second, "allow").await;
+    assert!(response.location_param("code").is_some());
+}
+
+#[tokio::test]
+async fn the_consent_page_needs_a_sign_in_good_enough_for_the_request() {
+    let app = app().await;
+    let mut browser = app.client();
+    // Not signed in: the authorization request goes to sign-in first, and
+    // the consent page sends the browser there too.
+    let (_, challenge) = pkce_pair();
+    let request = AuthorizeRequest::new(P, PARTNER, PARTNER_REDIRECT)
+        .scope("openid")
+        .challenge(&challenge);
+    let response = authorize(&mut browser, &request).await;
+    let location = response.location().unwrap().to_owned();
+    assert!(location.starts_with("/login?ar="), "{location}");
+    let ar = location.trim_start_matches("/login?ar=");
+    let page = browser.get(&format!("/consent?ar={ar}")).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER);
+    assert!(page.location().unwrap().starts_with("/login?ar="));
+}
+
+#[tokio::test]
+async fn a_revoked_grant_stops_refresh_and_asks_again() {
+    let app = app().await;
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let mut browser = app.client();
+    app.sign_in_as(&mut browser, P, &ada).await;
+    let (code, verifier) = code_with_consent(
+        &mut browser,
+        PARTNER,
+        PARTNER_REDIRECT,
+        "openid offline_access",
+    )
+    .await;
+    let body = tokens(&mut browser, PARTNER, PARTNER_REDIRECT, &code, &verifier).await;
+    let refresh = body["refresh_token"].as_str().unwrap().to_owned();
+    let refreshed = refresh_public(&mut browser, P, PARTNER, &refresh, None).await;
+    assert_eq!(refreshed.status, StatusCode::OK);
+    let refresh = refreshed.json()["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Connected apps lists it; disconnecting it is audited.
+    let page = browser.get("/account/apps").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.text().contains(PARTNER_NAME));
+    assert!(page.text().contains("reports.acme.example"));
+    let grant = page.form_field("grant").unwrap();
+    let response = browser
+        .post_form("/account/apps/revoke", &[("grant", &grant)])
+        .await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    assert_eq!(response.location(), Some("/account/apps?done=disconnected"));
+    let page = browser.get(response.location().unwrap()).await;
+    assert!(!page.text().contains(PARTNER_NAME));
+    assert!(page.text().contains("The app is disconnected."));
+    let audit = app
+        .store()
+        .list_audit_events_for_user(P, &ada.id, 50)
+        .await
+        .unwrap();
+    assert!(audit.iter().any(|event| event.kind == "app_disconnected"));
+    assert!(audit.iter().any(|event| event.kind == "consent_given"));
+
+    // Its refresh token is dead, and the next sign-in asks again.
+    let response = refresh_public(&mut browser, P, PARTNER, &refresh, None).await;
+    assert_oauth_error(&response, 400, "invalid_grant");
+    let (_, challenge) = pkce_pair();
+    let request = AuthorizeRequest::new(P, PARTNER, PARTNER_REDIRECT)
+        .scope("openid")
+        .challenge(&challenge);
+    {
+        let response = authorize(&mut browser, &request).await;
+        consent_page(&mut browser, &response).await
+    };
+}
+
+#[tokio::test]
+async fn a_grant_deleted_behind_the_tokens_back_still_stops_refresh() {
+    let app = app().await;
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let mut browser = app.client();
+    app.sign_in_as(&mut browser, P, &ada).await;
+    let (code, verifier) = code_with_consent(
+        &mut browser,
+        PARTNER,
+        PARTNER_REDIRECT,
+        "openid offline_access",
+    )
+    .await;
+    let body = tokens(&mut browser, PARTNER, PARTNER_REDIRECT, &code, &verifier).await;
+    let refresh = body["refresh_token"].as_str().unwrap().to_owned();
+    // The grant goes without its tokens being revoked (as a race would
+    // leave it): the refresh checks the grant itself.
+    sqlx::query("delete from client_grants")
+        .execute(app.store().pool())
+        .await
+        .unwrap();
+    let response = refresh_public(&mut browser, P, PARTNER, &refresh, None).await;
+    assert_oauth_error(&response, 400, "invalid_grant");
+}
+
+#[tokio::test]
+async fn connected_apps_are_the_users_own() {
+    let app = app().await;
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let bob = app
+        .create_user(P, "bob@example.com", TestApp::PASSWORD)
+        .await;
+    let mut ada_browser = app.client();
+    app.sign_in_as(&mut ada_browser, P, &ada).await;
+    code_with_consent(&mut ada_browser, PARTNER, PARTNER_REDIRECT, "openid").await;
+    let ada_grant = app
+        .store()
+        .find_client_grant(P, &ada.id, PARTNER)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut bob_browser = app.client();
+    app.sign_in_as(&mut bob_browser, P, &bob).await;
+    let page = bob_browser.get("/account/apps").await;
+    assert!(!page.text().contains(PARTNER_NAME), "Bob sees only his own");
+    // Bob posting Ada's grant id changes nothing.
+    for grant in [
+        ada_grant.id.as_str(),
+        GrantId::generate().as_str(),
+        "nonsense",
+    ] {
+        let response = bob_browser
+            .post_form("/account/apps/revoke", &[("grant", grant)])
+            .await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST, "{grant}");
+    }
+    assert!(
+        app.store()
+            .find_client_grant(P, &ada.id, PARTNER)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // A GET never revokes.
+    ada_browser
+        .get(&format!(
+            "/account/apps/revoke?grant={}",
+            ada_grant.id.as_str()
+        ))
+        .await;
+    assert!(
+        app.store()
+            .find_client_grant(P, &ada.id, PARTNER)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn first_party_clients_never_ask() {
+    let app = app().await;
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let mut browser = app.client();
+    app.sign_in_as(&mut browser, P, &ada).await;
+    let (_, challenge) = pkce_pair();
+    let request = AuthorizeRequest::new(P, TestApp::PUBLIC_CLIENT, TestApp::PUBLIC_REDIRECT)
+        .scope("openid email")
+        .challenge(&challenge)
+        .with("prompt", "consent");
+    code_for(&mut browser, &request, &P.url(TestApp::PUBLIC_URL)).await;
+    assert_eq!(
+        app.store()
+            .list_client_grants(P, &ada.id)
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+}

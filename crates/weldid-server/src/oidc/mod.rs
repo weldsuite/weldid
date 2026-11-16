@@ -10,6 +10,7 @@
 //! | `P/oauth/userinfo` (GET, POST) | [`userinfo`] |
 //! | `P/oauth/revoke` | [`revoke`] |
 //! | `P/oauth/logout` (GET, POST) | [`logout`] |
+//! | `P/register` (RFC 7591; platform, when enabled) | [`crate::registration::register`] |
 //!
 //! [`complete::issue_authorization_code`] is the one place an
 //! authorization code is made. CORS ([`cors`]): discovery and JWKS for any
@@ -23,6 +24,7 @@ pub mod discovery;
 pub mod jwks;
 pub mod logout;
 pub mod params;
+pub mod resource;
 pub mod revoke;
 pub mod token;
 pub mod userinfo;
@@ -91,6 +93,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route(
             LOGOUT_PATH,
             get(logout::logout_get).post(logout::logout_post),
+        )
+        .route(
+            crate::registration::REGISTER_PATH,
+            post(crate::registration::register::register),
         )
 }
 

@@ -23,9 +23,18 @@
 //! `login_required` or `interaction_required`; everyone else goes to the
 //! sign-in UI (`P/login?ar=`, or `P/signup?ar=` for `prompt=create`).
 //!
-//! Clients that aren't first-party would need a consent screen, which lands
-//! in phase 4: until then they get the "this app isn't available yet" page
-//! (`consent_required` for `prompt=none`).
+//! The client is looked up with `registration::resolve_client`: config
+//! clients, and on the platform issuer when enabled, registered and
+//! metadata-document clients. A client that isn't first-party gets its code
+//! only with the person's consent, which `issue_authorization_code` checks
+//! (the consent page, or `consent_required` for `prompt=none`).
+//!
+//! `resource` (RFC 8707, sent by MCP clients): one absolute URI without a
+//! fragment, allowed on the platform issuer by `registration.platform.resources`
+//! (exact, or under a prefix ending in `/`), for a client whose audience
+//! covers the MCP audience; anything else is `invalid_target`, and the staff
+//! issuer takes none. The token endpoint checks it again and narrows the
+//! access token's `aud` to the MCP audience.
 
 use axum::extract::{FromRequestParts as _, Request, State};
 use axum::response::{IntoResponse, Response};
@@ -44,7 +53,7 @@ use crate::middleware::client_ip::ClientIp;
 use crate::middleware::session::{
     BrowserSession, OptionalBrowserSession, assess_session, issuer_of,
 };
-use crate::oidc::complete::{SatisfiedInfo, issue_authorization_code, redirect_with, see_other};
+use crate::oidc::complete::{SatisfiedInfo, error_location, issue_authorization_code, see_other};
 use crate::oidc::params::{Params, is_form};
 use crate::ratelimit::Rule;
 use crate::signin::complete::{LOGIN_PATH, next_step, redirect_to_step, requirement_for};
@@ -171,10 +180,16 @@ async fn authorize(state: &AppState, mut parts: Parts, params: &Params) -> Respo
     }
 
     // 1. Client and redirect URI: an error page when either is wrong.
-    let client = params
-        .get("client_id")
-        .and_then(|id| state.clients.get(issuer, id))
-        .filter(|client| client.config.allows_grant(GrantType::AuthorizationCode));
+    let client = match params.get("client_id") {
+        Some(id) => {
+            match crate::registration::resolve_client(state, issuer, id, Some(&ip.key())).await {
+                Ok(client) => client,
+                Err(error) => return error.into_response(),
+            }
+        }
+        None => None,
+    }
+    .filter(|client| client.config.allows_grant(GrantType::AuthorizationCode));
     let Some(client) = client else {
         return AppError::invalid_client_page().into_response();
     };
@@ -207,14 +222,14 @@ fn error_redirect(
     description: &str,
     client_state: Option<&str>,
 ) -> Response {
-    let iss = state.issuer_url(issuer);
-    let mut params: Vec<(&str, &str)> =
-        vec![("error", code.as_str()), ("error_description", description)];
-    if let Some(client_state) = client_state {
-        params.push(("state", client_state));
-    }
-    params.push(("iss", &iss));
-    see_other(&redirect_with(redirect_uri, &params))
+    see_other(&error_location(
+        state,
+        issuer,
+        redirect_uri,
+        code,
+        description,
+        client_state,
+    ))
 }
 
 /// A parameter of at most `max` bytes (a longer one is refused).
@@ -319,6 +334,10 @@ async fn validate(
         return refuse(InvalidScope, "None of the requested scopes is allowed.");
     }
     let code_challenge = pkce_challenge(params, client)?;
+    if let Some(resource) = params.get("resource") {
+        crate::oidc::resource::check(state, issuer, client, resource)
+            .map_err(|description| Refusal::Redirect(OAuthCode::InvalidTarget, description))?;
+    }
 
     let nonce = bounded(params, "nonce", MAX_NONCE_LEN)?.map(str::to_owned);
     let Some(prompt) = Prompt::parse(params.get("prompt")) else {
@@ -373,17 +392,6 @@ async fn handle(
 ) -> Result<Response, Refusal> {
     let request = validate(state, issuer, params, client).await?;
     let prompt = request.prompt;
-
-    // No consent screen yet (phase 4): first-party clients only.
-    if !client.config.first_party {
-        if prompt.none {
-            return Err(Refusal::Redirect(
-                OAuthCode::ConsentRequired,
-                "This application needs consent, which can't be given without interaction.",
-            ));
-        }
-        return Err(Refusal::Page(AppError::app_unavailable()));
-    }
 
     // prompt=none never creates a session: a browser without one simply
     // isn't signed in.

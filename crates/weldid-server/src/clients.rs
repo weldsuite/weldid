@@ -13,6 +13,11 @@
 //! - none, for public clients: the `client_id` only.
 //!
 //! Redirect URIs match exactly ([`Client::redirect_uri_matches`]).
+//!
+//! [`ClientRegistry`] holds the config's clients; clients WeldID learns at
+//! runtime (registered, metadata documents) are looked up through
+//! `registration::resolve_client`, which every route that takes a client id
+//! uses. They are always public ([`Client::dynamic`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -50,9 +55,29 @@ struct ClientKey {
     key: DecodingKey,
 }
 
-/// A registered client, ready to authenticate.
+/// Where WeldID knows a client from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientSource {
+    /// `[[clients]]` in `weldid.toml`: the operator's.
+    Config,
+    /// Registered at `P/register` (RFC 7591), a `dcr_…` id.
+    Registered,
+    /// A client ID metadata document: the id is the document's https URL.
+    MetadataDocument,
+}
+
+impl ClientSource {
+    /// Registered and metadata-document clients describe themselves: their
+    /// name is theirs, not the install's, and the consent page says so.
+    pub fn is_self_described(self) -> bool {
+        self != ClientSource::Config
+    }
+}
+
+/// A client, ready to authenticate.
 pub struct Client {
     pub config: ClientConfig,
+    pub source: ClientSource,
     /// Argon2id PHC string of the `client_secret_basic` secret.
     secret_hash: Option<String>,
     keys: Vec<ClientKey>,
@@ -64,6 +89,7 @@ impl std::fmt::Debug for Client {
             .field("issuer", &self.config.issuer)
             .field("id", &self.config.id)
             .field("kind", &self.config.kind)
+            .field("source", &self.source)
             .finish_non_exhaustive()
     }
 }
@@ -114,6 +140,17 @@ fn loopback_matches(registered: &str, candidate: &str) -> bool {
 }
 
 impl Client {
+    /// A public client WeldID learned at runtime (registered, or from a
+    /// metadata document): no secret, no keys.
+    pub fn dynamic(config: ClientConfig, source: ClientSource) -> Client {
+        Client {
+            config,
+            source,
+            secret_hash: None,
+            keys: Vec::new(),
+        }
+    }
+
     pub fn issuer(&self) -> Issuer {
         self.config.issuer
     }
@@ -235,6 +272,7 @@ impl ClientRegistry {
                 (client.issuer, client.id.clone()),
                 Arc::new(Client {
                     config: client.clone(),
+                    source: ClientSource::Config,
                     secret_hash,
                     keys,
                 }),
@@ -445,11 +483,13 @@ pub async fn authenticate_client(
         }
         (None, true) => authenticate_assertion(state, issuer, credentials, endpoint_url).await,
         (None, false) => {
-            let client = credentials
-                .client_id
-                .as_deref()
-                .and_then(|id| state.clients.get(issuer, id))
-                .ok_or_else(|| invalid_client("Unknown client."))?;
+            // Config clients, and on an issuer that takes them, registered
+            // and metadata-document clients (all public).
+            let client = match credentials.client_id.as_deref() {
+                Some(id) => crate::registration::resolve_client(state, issuer, id, None).await?,
+                None => None,
+            }
+            .ok_or_else(|| invalid_client("Unknown client."))?;
             if !client.config.is_public() {
                 return Err(invalid_client("This client must authenticate."));
             }

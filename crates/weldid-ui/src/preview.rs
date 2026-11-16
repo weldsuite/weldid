@@ -3,6 +3,7 @@
 //! and the tests. The platform issuer has Google, Microsoft and Apple
 //! enabled ([`preview_ui`]). Two-step verification is in [`two_step`].
 
+mod apps;
 mod social;
 mod two_step;
 
@@ -107,6 +108,7 @@ pub fn samples() -> Vec<Sample> {
     let mut samples = base_samples();
     samples.extend(social::samples());
     samples.extend(two_step::samples());
+    samples.extend(apps::samples());
     samples
 }
 

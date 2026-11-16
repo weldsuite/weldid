@@ -110,6 +110,8 @@ jobs:
           refuses "no passkeys.rpId" "passkeys.rpId is required" --set publicUrl=https://auth.example.org --set mail.from=a@example.org
           refuses "an rpId that isn't the host or a parent" "or a parent domain" "${base[@]}" --set passkeys.rpId=example.com
           refuses "an unknown mfa policy" "must be one of optional, required" "${base[@]}" --set issuers.staff.mfa=sometimes
+          refuses "metadata documents without internet egress" "registration.metadataDocuments fetches" "${base[@]}" --set networkPolicy.enabled=true --set networkPolicy.egress.internet.enabled=false --set registration.metadataDocuments=true
+          refuses "a registration audience that isn't a list" "registration.audience must be a list" "${base[@]}" --set registration.audience=weldsuite-api
           cat > "$RUNNER_TEMP/unquoted-y.yaml" <<'YAML'
           clients:
             - id: backend

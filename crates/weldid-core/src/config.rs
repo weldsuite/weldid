@@ -44,6 +44,10 @@ pub struct Config {
     /// `[[social]]`: the social sign-in providers enabled per issuer, with
     /// their secrets (see [`crate::social`]).
     pub social: Vec<crate::social::SocialConfig>,
+    /// `[registration.platform]`: clients that register themselves (RFC
+    /// 7591) or name a client ID metadata document. The platform issuer's
+    /// only; the staff issuer never takes them ([`Config::registration_of`]).
+    pub registration: RegistrationConfig,
     pub secrets: Secrets,
     /// `host[:port]` of `public_url`, as it appears in a `Host` header.
     public_host: String,
@@ -204,6 +208,117 @@ impl IssuersConfig {
             Issuer::Staff => &self.staff,
         }
     }
+}
+
+/// `[registration.platform]`: clients WeldID learns at runtime, for MCP
+/// clients (Claude, Cursor, …) that discover the platform issuer through
+/// the MCP server's protected-resource metadata. Off unless an install turns
+/// it on. Such a client is always public (PKCE, no secret), gets only the
+/// code and refresh grants, at most [`RegistrationConfig::scopes`], tokens
+/// for [`RegistrationConfig::audience`], and is never first-party: every
+/// person is asked for consent. See ARCHITECTURE.md ("Registered clients").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistrationConfig {
+    /// RFC 7591 dynamic registration at `P/register` (`dcr_…` client ids).
+    pub dynamic: bool,
+    /// Client ID metadata documents: an `https://` client id names a JSON
+    /// document WeldID fetches (through the SSRF-safe client) and checks.
+    pub metadata_documents: bool,
+    /// The scopes such a client may ask for.
+    pub scopes: Vec<String>,
+    /// `aud` of its access tokens: the API the MCP server accepts.
+    pub audience: Vec<String>,
+    /// A registered (`dcr_…`) client nobody used for this many days is
+    /// deleted, with the grants people gave it.
+    pub unused_days: u32,
+    /// RFC 8707 resource indicators the platform issuer accepts (the MCP
+    /// server's URL), in canonical form: an entry ending in `/` covers
+    /// every resource under it, any other only itself. A token asked for one
+    /// gets [`RegistrationConfig::audience`] as its `aud`. Empty: every
+    /// `resource` is `invalid_target`. Read whether or not registration is
+    /// on (a config client may send one too).
+    pub resources: Vec<String>,
+}
+
+impl Default for RegistrationConfig {
+    fn default() -> RegistrationConfig {
+        RegistrationConfig {
+            dynamic: false,
+            metadata_documents: false,
+            scopes: RegistrationConfig::DEFAULT_SCOPES
+                .iter()
+                .map(|scope| (*scope).to_owned())
+                .collect(),
+            audience: vec![RegistrationConfig::DEFAULT_AUDIENCE.to_owned()],
+            unused_days: 30,
+            resources: Vec::new(),
+        }
+    }
+}
+
+impl RegistrationConfig {
+    pub const DEFAULT_SCOPES: [&'static str; 4] = ["openid", "profile", "email", "offline_access"];
+    /// The platform API's audience (the MCP server accepts it).
+    pub const DEFAULT_AUDIENCE: &'static str = "weldsuite-api";
+    /// The admin API's audience, which a registered client never gets.
+    pub const ADMIN_AUDIENCE: &'static str = "weldid-admin";
+
+    /// Registration or metadata documents are on.
+    pub fn enabled(&self) -> bool {
+        self.dynamic || self.metadata_documents
+    }
+
+    /// How long a registered client may go unused before it is deleted.
+    pub fn unused(&self) -> Duration {
+        Duration::days(i64::from(self.unused_days))
+    }
+
+    /// `resource` (as a client sent it) is one of [`RegistrationConfig::resources`]:
+    /// an absolute http(s) URI without a fragment whose canonical form
+    /// (lowercase scheme and host, `/` for an empty path) is an entry, or
+    /// starts with an entry that ends in `/`.
+    pub fn allows_resource(&self, resource: &str) -> bool {
+        let Some(canonical) = canonical_resource(resource) else {
+            return false;
+        };
+        self.resources.iter().any(|allowed| {
+            canonical == *allowed
+                || (allowed.ends_with('/') && canonical.starts_with(allowed.as_str()))
+        })
+    }
+}
+
+/// A resource indicator in canonical form, when it is one WeldID can
+/// compare: an absolute `https` URI (or `http` to a loopback host, for
+/// development) without credentials or a fragment, and without `.` or `..`
+/// segments (which parsing would remove).
+pub fn canonical_resource(resource: &str) -> Option<String> {
+    if resource.len() > 2_000
+        || resource
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return None;
+    }
+    let url = Url::parse(resource).ok()?;
+    let scheme_ok = match url.scheme() {
+        "https" => true,
+        "http" => url.host().is_some_and(|host| is_loopback(&host)),
+        _ => false,
+    };
+    let segments_ok = !resource.split(['/', '?']).skip(3).any(|segment| {
+        segment == "."
+            || segment == ".."
+            || segment.eq_ignore_ascii_case("%2e")
+            || segment.eq_ignore_ascii_case("%2e%2e")
+    });
+    (scheme_ok
+        && segments_ok
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none())
+    .then(|| url.as_str().to_owned())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -433,6 +548,7 @@ impl Config {
         validate_lifetimes(raw.sessions, raw.tokens, &mut problems);
         let issuers = resolve_issuers(raw.issuers, &mut problems);
         let clients = validate_clients(raw.clients, &mut problems);
+        let registration = resolve_registration(raw.registration, &mut problems);
         let secrets = load_secrets(&clients, env, &mut problems);
         let (social, social_problems) = crate::social::resolve(raw.social, env);
         for problem in social_problems {
@@ -455,6 +571,7 @@ impl Config {
             issuers,
             clients,
             social,
+            registration,
             secrets,
             public_host,
         })
@@ -498,6 +615,13 @@ impl Config {
             .iter()
             .filter(move |provider| provider.issuer == issuer)
     }
+
+    /// The registration rules of `issuer` when it takes clients it doesn't
+    /// know from this file (registration or metadata documents on): the
+    /// platform issuer's, when enabled. Never the staff issuer.
+    pub fn registration_of(&self, issuer: Issuer) -> Option<&RegistrationConfig> {
+        (issuer == Issuer::Platform && self.registration.enabled()).then_some(&self.registration)
+    }
 }
 
 // ---- Raw TOML ----------------------------------------------------------------
@@ -527,6 +651,43 @@ struct RawConfig {
     clients: Vec<RawClient>,
     #[serde(default)]
     social: Vec<crate::social::RawSocial>,
+    #[serde(default)]
+    registration: RawRegistration,
+}
+
+/// `[registration]`: one table per issuer, of which only `platform` may
+/// exist. `staff` is read as anything, so its presence gets a clear message
+/// instead of an "unknown field".
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawRegistration {
+    platform: Option<RawRegistrationPolicy>,
+    staff: Option<toml::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawRegistrationPolicy {
+    dynamic: bool,
+    metadata_documents: bool,
+    scopes: Vec<String>,
+    audience: Vec<String>,
+    unused_days: u32,
+    resources: Vec<String>,
+}
+
+impl Default for RawRegistrationPolicy {
+    fn default() -> RawRegistrationPolicy {
+        let defaults = RegistrationConfig::default();
+        RawRegistrationPolicy {
+            dynamic: defaults.dynamic,
+            metadata_documents: defaults.metadata_documents,
+            scopes: defaults.scopes,
+            audience: defaults.audience,
+            unused_days: defaults.unused_days,
+            resources: defaults.resources,
+        }
+    }
 }
 
 fn default_listen() -> SocketAddr {
@@ -857,6 +1018,11 @@ fn validate_clients(raw: Vec<RawClient>, problems: &mut Problems) -> Vec<ClientC
                 "{label}: id must be 1 to 128 characters of A-Z a-z 0-9 . _ -"
             ));
         }
+        if raw.id.starts_with(REGISTERED_CLIENT_ID_PREFIX) {
+            problems.push(format!(
+                "{label}: ids starting with {REGISTERED_CLIENT_ID_PREFIX} are those of registered clients"
+            ));
+        }
         if !seen.insert((raw.issuer, raw.id.clone())) {
             problems.push(format!("{label}: duplicate id for this issuer"));
         }
@@ -944,27 +1110,122 @@ fn validate_client(client: &ClientConfig, label: &str, problems: &mut Problems) 
         }
     }
     for scope in &client.scopes {
-        // RFC 6749 section 3.3 scope-token.
-        let valid = !scope.is_empty()
-            && scope
-                .bytes()
-                .all(|b| b == 0x21 || (0x23..=0x5b).contains(&b) || (0x5d..=0x7e).contains(&b));
-        if !valid {
+        if !is_scope_token(scope) {
             problems.push(format!(
                 "{label}: scope {scope:?} is not a valid scope token"
             ));
         }
     }
     for audience in &client.audience {
-        if audience.is_empty()
-            || audience
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control())
-        {
+        if !is_valid_audience(audience) {
             problems.push(format!(
                 "{label}: audience {audience:?} must be a non-empty string without spaces"
             ));
         }
+    }
+}
+
+/// The `client_id` prefix of registered clients (`dcr_…`), which no config
+/// client may use.
+pub const REGISTERED_CLIENT_ID_PREFIX: &str = "dcr_";
+
+/// RFC 6749 section 3.3 `scope-token`.
+pub fn is_scope_token(scope: &str) -> bool {
+    !scope.is_empty()
+        && scope
+            .bytes()
+            .all(|b| b == 0x21 || (0x23..=0x5b).contains(&b) || (0x5d..=0x7e).contains(&b))
+}
+
+fn is_valid_audience(audience: &str) -> bool {
+    !audience.is_empty()
+        && !audience
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// `[registration]`: the platform's table, checked. A registered client
+/// must never reach the admin API (`weldid:` scopes, the `weldid-admin`
+/// audience) or the staff issuer's `roles`.
+fn resolve_registration(raw: RawRegistration, problems: &mut Problems) -> RegistrationConfig {
+    if raw.staff.is_some() {
+        problems.push(
+            "registration.staff: the staff issuer never takes registered clients; only [registration.platform] exists",
+        );
+    }
+    let raw = raw.platform.unwrap_or_default();
+    if raw.scopes.is_empty() {
+        problems.push("registration.platform.scopes must name at least one scope");
+    }
+    for scope in &raw.scopes {
+        if !is_scope_token(scope) {
+            problems.push(format!(
+                "registration.platform.scopes: {scope:?} is not a valid scope token"
+            ));
+        } else if scope.starts_with("weldid:") || scope == "roles" {
+            problems.push(format!(
+                "registration.platform.scopes: {scope:?} is not for registered clients"
+            ));
+        }
+    }
+    if raw.audience.is_empty() {
+        problems.push("registration.platform.audience must name at least one audience");
+    }
+    for audience in &raw.audience {
+        if !is_valid_audience(audience) {
+            problems.push(format!(
+                "registration.platform.audience: {audience:?} must be a non-empty string without spaces"
+            ));
+        } else if audience == RegistrationConfig::ADMIN_AUDIENCE {
+            problems.push(format!(
+                "registration.platform.audience: registered clients never get {:?}",
+                RegistrationConfig::ADMIN_AUDIENCE
+            ));
+        }
+    }
+    if !(1..=365).contains(&raw.unused_days) {
+        problems.push("registration.platform.unused_days must be 1 to 365");
+    }
+    let mut resources: Vec<String> = Vec::new();
+    for resource in &raw.resources {
+        match canonical_resource(resource) {
+            Some(canonical) if canonical == *resource || canonical == format!("{resource}/") => {
+                if !resources.contains(&canonical) {
+                    resources.push(canonical);
+                }
+            }
+            _ => problems.push(format!(
+                "registration.platform.resources: {resource:?} must be an https URL (http only to localhost) in canonical form, without a fragment"
+            )),
+        }
+    }
+    let mut scopes: Vec<String> = Vec::new();
+    for scope in raw.scopes {
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
+    RegistrationConfig {
+        dynamic: raw.dynamic,
+        metadata_documents: raw.metadata_documents,
+        scopes,
+        audience: raw.audience,
+        unused_days: raw.unused_days,
+        resources,
+    }
+}
+
+/// The redirect URI rules of a client WeldID didn't get from its config (a
+/// registered client, a metadata document): those of a public config client
+/// (exact strings, no wildcard, no fragment, no credentials; `http` only to
+/// a loopback host, RFC 8252), and no custom schemes: anyone could claim
+/// one on a phone, so a code sent there could reach any app.
+pub fn check_dynamic_redirect_uri(uri: &str) -> Result<(), &'static str> {
+    validate_redirect_uri(uri, ClientKind::Public)?;
+    if uri.starts_with("https://") || uri.starts_with("http://") {
+        Ok(())
+    } else {
+        Err("must be https, or http to a loopback address")
     }
 }
 
@@ -2355,5 +2616,146 @@ audience = ["weldid-admin"]
         let secret = Secret::new("hunter2-value".to_owned());
         assert_eq!(format!("{secret:?}"), "Secret(<redacted>)");
         assert_eq!(secret.expose(), "hunter2-value");
+    }
+
+    #[test]
+    fn registration_is_off_by_default_and_platform_only() {
+        let config = parse(MINIMAL).unwrap();
+        assert_eq!(config.registration, RegistrationConfig::default());
+        assert!(!config.registration.enabled());
+        assert!(config.registration_of(Issuer::Platform).is_none());
+        assert!(config.registration_of(Issuer::Staff).is_none());
+
+        let config = parse(&format!(
+            "{MINIMAL}\n[registration.platform]\ndynamic = true\nunused_days = 7\n"
+        ))
+        .unwrap();
+        let registration = config.registration_of(Issuer::Platform).unwrap();
+        assert!(registration.dynamic && !registration.metadata_documents);
+        assert_eq!(
+            registration.scopes,
+            ["openid", "profile", "email", "offline_access"]
+        );
+        assert_eq!(registration.audience, ["weldsuite-api"]);
+        assert_eq!(registration.unused(), Duration::days(7));
+        assert!(
+            config.registration_of(Issuer::Staff).is_none(),
+            "never the staff issuer"
+        );
+
+        let message = error_of(&format!(
+            "{MINIMAL}\n[registration.staff]\ndynamic = true\n"
+        ));
+        assert!(message.contains("registration.staff"), "{message}");
+        assert!(
+            parse(&format!(
+                "{MINIMAL}\n[registration.platform]\nregister = true\n"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn registered_clients_never_reach_the_admin_api() {
+        for (table, expected) in [
+            ("scopes = []", "at least one scope"),
+            (
+                "scopes = [\"weldid:users.read\"]",
+                "not for registered clients",
+            ),
+            ("scopes = [\"roles\"]", "not for registered clients"),
+            ("scopes = [\"a b\"]", "not a valid scope token"),
+            ("audience = [\"weldid-admin\"]", "never get"),
+            ("audience = []", "at least one audience"),
+            ("unused_days = 0", "unused_days"),
+            ("unused_days = 400", "unused_days"),
+        ] {
+            let message = error_of(&format!(
+                "{MINIMAL}\n[registration.platform]\ndynamic = true\n{table}\n"
+            ));
+            assert!(message.contains(expected), "{table}: {message}");
+        }
+        let message = error_of(&client(
+            "issuer = \"platform\"\nid = \"dcr_mine\"\nkind = \"public\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"https://a.example.com/cb\"]",
+        ));
+        assert!(message.contains("registered clients"), "{message}");
+    }
+
+    #[test]
+    fn resources_are_canonical_urls_matched_exactly_or_under_a_prefix() {
+        let config = parse(&format!(
+            "{MINIMAL}\n[registration.platform]\nresources = [\"https://mcp.example.com/\", \"https://api.example.com/mcp\", \"https://ws.example.com\"]\n"
+        ))
+        .unwrap();
+        let registration = &config.registration;
+        assert!(!registration.enabled(), "resources alone don't register");
+        assert_eq!(
+            registration.resources,
+            [
+                "https://mcp.example.com/",
+                "https://api.example.com/mcp",
+                "https://ws.example.com/"
+            ]
+        );
+        for good in [
+            "https://mcp.example.com",
+            "https://mcp.example.com/",
+            "https://mcp.example.com/workspaces/ws_1/mcp",
+            "HTTPS://MCP.example.com/mcp",
+            "https://api.example.com/mcp",
+            "https://ws.example.com/x",
+        ] {
+            assert!(registration.allows_resource(good), "{good}");
+        }
+        for bad in [
+            "https://api.example.com/mcp/other",
+            "https://api.example.com/mcpx",
+            "https://mcp.example.com.evil.com/",
+            "https://evil.com/https://mcp.example.com/",
+            "http://mcp.example.com/",
+            "https://mcp.example.com/mcp#x",
+            "https://user@mcp.example.com/",
+            "https://mcp.example.com/a/../b",
+            "mcp.example.com",
+            "urn:weldsuite:api",
+            "",
+        ] {
+            assert!(!registration.allows_resource(bad), "{bad}");
+        }
+        for bad in [
+            "http://mcp.example.com/",
+            "https://mcp.example.com/#x",
+            "https://MCP.example.com/",
+            "mcp",
+        ] {
+            let message = error_of(&format!(
+                "{MINIMAL}\n[registration.platform]\nresources = [\"{bad}\"]\n"
+            ));
+            assert!(message.contains("resources"), "{bad}: {message}");
+        }
+    }
+
+    #[test]
+    fn dynamic_redirect_uris_are_https_or_loopback_only() {
+        for good in [
+            "https://claude.ai/api/mcp/auth_callback",
+            "http://127.0.0.1/callback",
+            "http://localhost:33418/callback",
+            "http://[::1]:8080/cb?x=1",
+        ] {
+            assert!(check_dynamic_redirect_uri(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "weldmail://sso-callback",
+            "cursor://anysphere.cursor-mcp/oauth/callback",
+            "http://app.example.com/cb",
+            "https://*.example.com/cb",
+            "https://app.example.com/cb#x",
+            "https://user@app.example.com/cb",
+            "javascript:alert(1)",
+            "",
+        ] {
+            assert!(check_dynamic_redirect_uri(bad).is_err(), "{bad}");
+        }
     }
 }

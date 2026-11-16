@@ -244,6 +244,8 @@ fn every_page_renders_in_every_locale() {
         "totp_setup",
         "recovery_codes",
         "account_two_step",
+        "consent",
+        "account_apps",
     ];
     for variant in variants {
         assert!(names.contains(variant), "no preview of {variant}");

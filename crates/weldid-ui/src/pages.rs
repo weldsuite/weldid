@@ -4,6 +4,7 @@
 
 use serde::Serialize;
 
+use crate::apps::{AccountApps, Consent};
 use crate::links;
 use crate::two_step::{AccountTwoStep, MfaChallenge, MfaEnroll, RecoveryCodes, TotpSetup};
 
@@ -378,6 +379,8 @@ pub enum Page {
     TotpSetup(TotpSetup),
     RecoveryCodes(RecoveryCodes),
     AccountTwoStep(AccountTwoStep),
+    Consent(Consent),
+    AccountApps(AccountApps),
 }
 
 impl Page {
@@ -408,6 +411,8 @@ impl Page {
             Page::TotpSetup(_) => "totp_setup",
             Page::RecoveryCodes(_) => "recovery_codes",
             Page::AccountTwoStep(_) => "account_two_step",
+            Page::Consent(_) => "consent",
+            Page::AccountApps(_) => "account_apps",
         }
     }
 
@@ -423,6 +428,7 @@ impl Page {
             Page::AccountSessions(_) => Some("sessions"),
             Page::AccountSecurity(_) => Some("security"),
             Page::AccountLinked(_) => Some("linked"),
+            Page::AccountApps(_) => Some("apps"),
             Page::AccountTwoStep(_) => Some("two_step"),
             Page::TotpSetup(page) if page.in_account => Some("two_step"),
             Page::RecoveryCodes(page) if page.in_account => Some("two_step"),
@@ -436,6 +442,7 @@ impl Page {
             Page::AccountSecurity(page) => page.now,
             Page::AccountLinked(page) => page.now,
             Page::AccountTwoStep(page) => page.now,
+            Page::AccountApps(page) => page.now,
             _ => 0,
         }
     }
@@ -460,7 +467,9 @@ impl Page {
             Page::MfaEnroll(page) => Some(&page.errors),
             Page::TotpSetup(page) => Some(&page.errors),
             Page::AccountTwoStep(page) => Some(&page.errors),
+            Page::AccountApps(page) => Some(&page.errors),
             Page::CheckEmail(_)
+            | Page::Consent(_)
             | Page::LogoutConfirm(_)
             | Page::Error(_)
             | Page::AccountSecurity(_)
@@ -514,6 +523,7 @@ impl Page {
             Page::MfaChallenge(page) => page.notice.as_deref(),
             Page::RecoveryCodes(page) => page.notice.as_deref(),
             Page::AccountTwoStep(page) => page.notice.as_deref(),
+            Page::AccountApps(page) => page.notice.as_deref(),
             _ => None,
         };
         keys.extend(notice);

@@ -37,6 +37,8 @@
 //! | `account_linked` | connect / disconnect | `P/federation/{provider}/start`, `P/account/linked/unlink` | `purpose=link`; `identity` |
 //! | `federation_connect` | password / send code | `P/login/password`, `P/login/code/send` | `flow`, `password` |
 //! | `federation_verify` | verify / resend | `P/federation/verify`, `P/federation/verify/resend` | `flow`, `code` |
+//! | `consent` | allow / deny | `P/consent` | `ar`, `consent`, `decision` (`allow` or `deny`) |
+//! | `account_apps` | disconnect | `P/account/apps/revoke` | `grant` |
 //!
 //! The provider buttons show for the providers [`Ui::with_social`] enabled
 //! on the page's issuer.
@@ -62,6 +64,7 @@
 //! footer's language links (the current URL with `?lang=en|nl`, see
 //! [`LANG_PARAM`]). Assets: `P/assets/{Asset::path}`.
 
+mod apps;
 mod assets;
 mod i18n;
 mod links;
@@ -79,6 +82,7 @@ use minijinja::{AutoEscape, Environment, ErrorKind, State, UndefinedBehavior};
 use serde::Serialize;
 use weldid_core::locale::Locale;
 
+pub use apps::{AccountApps, ConnectedApp, Consent, ConsentScope};
 pub use assets::Asset;
 pub use links::LANG_PARAM;
 pub use pages::{
@@ -284,6 +288,11 @@ pub(crate) const TEMPLATES: &[(&str, &str)] = &[
         "two_step_macros.html",
         include_str!("../templates/two_step_macros.html"),
     ),
+    ("consent.html", include_str!("../templates/consent.html")),
+    (
+        "account_apps.html",
+        include_str!("../templates/account_apps.html"),
+    ),
 ];
 
 /// Security event kinds with their own label and icon.
@@ -305,6 +314,8 @@ const EVENT_KINDS: &[(&str, &str)] = &[
     ("second_factor_added", "shield-check"),
     ("second_factor_removed", "shield-alert"),
     ("recovery_code_used", "life-buoy"),
+    ("consent_given", "app-window"),
+    ("app_disconnected", "unlink"),
 ];
 
 /// URLs of the assets, as the templates see them.
@@ -667,6 +678,8 @@ fn add_page_functions(env: &mut Environment<'static>, catalogs: &Arc<Catalogs>) 
             "event.other".to_owned()
         }
     });
+    // initials("Claude Code") = "CC": an app's avatar (no logo is fetched).
+    env.add_function("initials", |name: &str| apps::initials(name));
     env.add_function("event_icon", |kind: &str| {
         EVENT_KINDS
             .iter()

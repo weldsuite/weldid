@@ -86,6 +86,10 @@ id_type!(TotpCredentialId, "otp");
 id_type!(PasskeyId, "pk");
 id_type!(RecoveryCodeId, "rc");
 id_type!(CeremonyId, "cer");
+// Phase 4: a client registered at runtime (RFC 7591; the id is its
+// `client_id`) and what a person allowed a client (consent).
+id_type!(RegisteredClientId, "dcr");
+id_type!(GrantId, "grt");
 
 #[cfg(test)]
 mod tests {

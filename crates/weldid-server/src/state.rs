@@ -39,6 +39,10 @@ pub struct AppOptions {
     /// The social sign-in client; `None` builds the production one (https
     /// and public addresses only). Tests point it at a mock provider.
     pub federation: Option<crate::signin::federation::FederationOverride>,
+    /// The client metadata document fetcher; `None` builds the production
+    /// one (https and public addresses only) when the config turns
+    /// metadata documents on. Tests point it at a mock.
+    pub metadata_documents: Option<crate::registration::metadata::MetadataOverride>,
 }
 
 impl Default for AppOptions {
@@ -47,6 +51,7 @@ impl Default for AppOptions {
             password_params: PasswordParams::OWASP,
             dev_preview: false,
             federation: None,
+            metadata_documents: None,
             rsa_key_generator: None,
         }
     }
@@ -122,6 +127,10 @@ pub struct AppState {
     /// Social sign-in: the enabled providers per issuer and the one
     /// outbound client they share (rule 11).
     pub social: Arc<crate::signin::federation::SocialRuntime>,
+    /// Client ID metadata documents: the outbound client and the cache.
+    pub metadata_documents: Arc<crate::registration::metadata::MetadataDocuments>,
+    /// The key of consent tokens (derived from the master key).
+    pub consent_key: Arc<crate::signin::consent::ConsentKey>,
     pub(crate) assets: Arc<HashMap<String, Asset>>,
     pub(crate) dev_preview: bool,
 }
@@ -192,6 +201,12 @@ impl AppState {
             options.federation.clone(),
         )
         .map_err(StartupError::Social)?;
+        let metadata_documents = crate::registration::metadata::MetadataDocuments::new(
+            &config,
+            options.metadata_documents.clone(),
+        )
+        .map_err(StartupError::Social)?;
+        let consent_key = crate::signin::consent::ConsentKey::new(&config.secrets.master_key);
         let mut ui = Ui::new(Branding {
             product_name: config.branding.product_name.clone(),
             accent: config.branding.accent.as_deref().map(long_hex),
@@ -240,6 +255,8 @@ impl AppState {
             codes,
             mail_branding: Arc::new(mail_branding),
             social: Arc::new(social),
+            metadata_documents: Arc::new(metadata_documents),
+            consent_key: Arc::new(consent_key),
             assets: Arc::new(assets),
             dev_preview: options.dev_preview,
         })

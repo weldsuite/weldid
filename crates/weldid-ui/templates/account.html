@@ -24,6 +24,7 @@
     {{ ui.nav_item("/account/two-step", "shield-check", t("account.nav.two_step"), section == "two_step") }}
     {{ ui.nav_item("/account/sessions", "laptop", t("account.nav.sessions"), section == "sessions") }}
     {% if social %}{{ ui.nav_item("/account/linked", "link", t("account.nav.linked"), section == "linked") }}{% endif %}
+    {{ ui.nav_item("/account/apps", "app-window", t("account.nav.apps"), section == "apps") }}
     {{ ui.nav_item("/account/security", "history", t("account.nav.security"), section == "security") }}
   </nav>
   <main class="account-main" id="main">

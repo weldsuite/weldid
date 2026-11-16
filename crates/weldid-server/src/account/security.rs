@@ -16,7 +16,9 @@ use crate::render::RequestCtx;
 use crate::state::AppState;
 
 /// The audit kinds the page shows (`weldid_ui::SecurityEvent::kind`).
-pub const SHOWN_KINDS: [&str; 17] = [
+pub const SHOWN_KINDS: [&str; 19] = [
+    "consent_given",
+    "app_disconnected",
     "identity_linked",
     "identity_unlinked",
     "sign_in",

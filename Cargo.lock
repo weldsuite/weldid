@@ -4577,6 +4577,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_urlencoded",
+ "sqlx",
  "thiserror 2.0.21",
  "time",
  "tokio",

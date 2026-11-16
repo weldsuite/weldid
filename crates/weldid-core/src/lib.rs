@@ -4,6 +4,7 @@
 //! See ARCHITECTURE.md.
 
 pub mod assessment;
+pub mod client_metadata;
 pub mod clock;
 pub mod codes;
 pub mod config;

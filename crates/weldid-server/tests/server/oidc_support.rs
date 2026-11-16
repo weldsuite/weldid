@@ -25,7 +25,7 @@ pub const S: Issuer = Issuer::Staff;
 /// Public, ID tokens signed with ES256.
 pub const ES_CLIENT: &str = "test-es-app";
 pub const ES_REDIRECT: &str = "https://es.example.com/cb";
-/// Public, not first-party (would need the consent screen).
+/// Public, not first-party (asks for consent).
 pub const PARTNER_CLIENT: &str = "partner-app";
 pub const PARTNER_REDIRECT: &str = "https://partner.example.com/cb";
 /// Public SPA on https, with a mobile custom scheme too (CORS).

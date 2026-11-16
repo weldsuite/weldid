@@ -53,4 +53,5 @@ webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger
 
 [dev-dependencies]
 weldid-server = { path = ".", features = ["testing"] }
+sqlx.workspace = true
 tokio.workspace = true

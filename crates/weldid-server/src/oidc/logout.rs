@@ -104,9 +104,8 @@ async fn validate(
     };
     let client = match client_id {
         Some(id) => Some(
-            state
-                .clients
-                .get(issuer, id)
+            crate::registration::resolve_client(state, issuer, id, None)
+                .await?
                 .ok_or_else(AppError::invalid_client_page)?,
         ),
         None => None,

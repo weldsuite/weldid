@@ -7,7 +7,8 @@ use sqlx::postgres::{PgTypeInfo, PgValueRef};
 use sqlx::{Decode, Postgres, Type};
 use weldid_core::Issuer;
 use weldid_core::ids::{
-    AuthRequestId, CodeId, FlowId, KeyId, RefreshFamilyId, RefreshTokenId, SessionId, UserId,
+    AuthRequestId, CodeId, FlowId, GrantId, KeyId, RefreshFamilyId, RefreshTokenId,
+    RegisteredClientId, SessionId, UserId,
 };
 use weldid_core::locale::Locale;
 
@@ -75,7 +76,9 @@ id_from_text!(
     CodeId,
     RefreshTokenId,
     RefreshFamilyId,
-    KeyId
+    KeyId,
+    RegisteredClientId,
+    GrantId
 );
 
 /// A value in a text column that the code doesn't know.

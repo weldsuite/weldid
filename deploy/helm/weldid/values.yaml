@@ -161,6 +161,34 @@ clients: []
 #       key: ""
 social: []
 
+# Clients WeldID learns at runtime: MCP clients (Claude, Claude Code,
+# Cursor, ...) that find the platform issuer through WeldSuite's MCP server
+# and register themselves. Platform issuer only: the staff issuer never takes
+# them. Off by default, so an install opts in. Such a client is always public
+# (PKCE, no secret), gets the code and refresh grants only, at most `scopes`,
+# tokens for `audience`, and every person is asked for consent.
+# docs/deploy.md ("MCP clients").
+registration:
+  # RFC 7591 dynamic client registration at {publicUrl}/register (the MCP
+  # spec's fallback; random dcr_ client ids).
+  dynamic: false
+  # Client ID metadata documents (the MCP spec's preferred way): an https://
+  # client id names a JSON document WeldID fetches and checks. Needs
+  # networkPolicy.egress.internet.
+  metadataDocuments: false
+  # What such a client may ask for. Never weldid:* (the admin API) or roles.
+  scopes: [openid, profile, email, offline_access]
+  # The `aud` of its access tokens: the API the MCP server accepts. Never
+  # weldid-admin.
+  audience: [weldsuite-api]
+  # A registered client nobody used for this many days is deleted.
+  unusedDays: 30
+  # RFC 8707 resource indicators the platform issuer accepts: the MCP
+  # server's URL, in canonical form. An entry ending in / covers everything
+  # under it (https://mcp.example.com/ covers .../workspaces/ws_1/mcp). A token
+  # asked for one gets `audience`; any other resource is invalid_target.
+  resources: []
+
 # More tables for weldid.toml, appended verbatim after everything above (TOML
 # text): settings newer than this chart. Only whole tables the chart doesn't
 # render itself (a table can't be defined twice), and only ones the server

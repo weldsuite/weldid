@@ -346,8 +346,9 @@ impl Store {
 
     /// Deletes a user: anonymises the row (email `deleted+<id>@invalid`, no
     /// name, password, picture, locale or metadata, status `deleted`),
-    /// revokes every session and refresh token of the user and unlinks its
-    /// outside identities, in one transaction. The id stays, so audit events
+    /// revokes every session and refresh token of the user, unlinks its
+    /// outside identities and deletes its second factors and the grants it
+    /// gave apps, in one transaction. The id stays, so audit events
     /// keep pointing at it. False when there is no live user.
     pub async fn soft_delete_user<'a>(
         &self,
@@ -381,6 +382,9 @@ impl Store {
             .await?;
         // So do second factors (sealed TOTP secrets, passkeys, recovery codes).
         crate::second_factors::delete_second_factors_in(&mut tx, issuer, id).await?;
+        // And what the user allowed apps (their refresh tokens are revoked
+        // with the sessions above).
+        self.delete_user_client_grants(&mut *tx, issuer, id).await?;
         tx.commit().await?;
         Ok(true)
     }

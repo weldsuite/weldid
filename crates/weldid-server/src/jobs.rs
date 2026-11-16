@@ -3,7 +3,8 @@
 //!
 //! - every hour: signing keys up to the schedule ([`KeyManager::ensure_keys`](crate::keys::KeyManager::ensure_keys));
 //! - every 10 minutes: purge what can no longer be used
-//!   (`Store::purge_expired`);
+//!   (`Store::purge_expired`), and registered clients unused for
+//!   `registration.platform.unused_days`;
 //! - every 6 hours: audit retention ([`AUDIT_RETENTION`]) and outbox
 //!   retention ([`OUTBOX_RETENTION`]).
 //!
@@ -95,6 +96,32 @@ pub async fn purge(state: &AppState) {
             Ok(deleted) => tracing::debug!(%issuer, deleted, "second-factor leftovers purged"),
             Err(error) => tracing::error!(%issuer, error = %error, "second-factor purge failed"),
         }
+    }
+    purge_unused_registered_clients(state).await;
+}
+
+/// Deletes registered clients nobody used for
+/// `registration.platform.unused_days`, with their grants (their refresh
+/// tokens are revoked). Only while registration is on: turning it off
+/// already refuses every registered client, and leaves the rows for when it
+/// comes back.
+pub async fn purge_unused_registered_clients(state: &AppState) {
+    let Some(registration) = state
+        .config
+        .registration_of(Issuer::Platform)
+        .filter(|registration| registration.dynamic)
+    else {
+        return;
+    };
+    let now = state.now();
+    match state
+        .store
+        .purge_unused_registered_clients(Issuer::Platform, now - registration.unused(), now)
+        .await
+    {
+        Ok(0) => {}
+        Ok(deleted) => tracing::info!(deleted, "unused registered clients purged"),
+        Err(error) => tracing::error!(error = %error, "registered client purge failed"),
     }
 }
 

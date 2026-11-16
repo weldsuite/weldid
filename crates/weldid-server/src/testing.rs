@@ -243,7 +243,7 @@ first_party = true
 
     /// As [`TestApp::with_toml`], with `/dev/preview` on or off.
     pub async fn with_toml_and_options(toml: &str, dev_preview: bool) -> TestApp {
-        TestApp::build(toml, &[], dev_preview, None).await
+        TestApp::build(toml, &[], dev_preview, None, None).await
     }
 
     /// As [`TestApp::with_toml`], with extra environment variables (the
@@ -256,7 +256,7 @@ first_party = true
         env: &[(&str, &str)],
         origins: weldid_federation::WellKnownOrigins,
     ) -> TestApp {
-        TestApp::build(toml, env, false, Some((origins, true))).await
+        TestApp::build(toml, env, false, Some((origins, true)), None).await
     }
 
     /// As [`TestApp::with_social`], but with the production outbound client
@@ -266,7 +266,15 @@ first_party = true
         env: &[(&str, &str)],
         origins: weldid_federation::WellKnownOrigins,
     ) -> TestApp {
-        TestApp::build(toml, env, false, Some((origins, false))).await
+        TestApp::build(toml, env, false, Some((origins, false)), None).await
+    }
+
+    /// As [`TestApp::with_toml`], with client ID metadata documents fetched
+    /// through the test HTTP client (http and loopback allowed; every other
+    /// internal address still refused) and each `(https origin, base URL)` of
+    /// `origins` fetched from its base URL (a mock on 127.0.0.1) instead.
+    pub async fn with_metadata_documents(toml: &str, origins: Vec<(String, String)>) -> TestApp {
+        TestApp::build(toml, &[], false, None, Some(origins)).await
     }
 
     async fn build(
@@ -276,6 +284,8 @@ first_party = true
         // The mock's origins, and whether the test HTTP client (http and
         // loopback allowed) reaches them instead of the production one.
         origins: Option<(weldid_federation::WellKnownOrigins, bool)>,
+        // Client ID metadata documents: the origins a mock stands in for.
+        metadata_origins: Option<Vec<(String, String)>>,
     ) -> TestApp {
         let mut env = TestApp::test_env();
         env.extend(
@@ -314,6 +324,13 @@ first_party = true
             },
             dev_preview,
             federation,
+            metadata_documents: metadata_origins.map(|origins| {
+                crate::registration::metadata::MetadataOverride {
+                    http: weldid_federation::SafeHttpClient::insecure_for_tests()
+                        .expect("test HTTP client"),
+                    origins,
+                }
+            }),
             rsa_key_generator: Some(pooled_rsa_generator()),
         };
         let state = AppState::with_options(
@@ -796,7 +813,9 @@ impl TestClient {
         .await
     }
 
-    async fn post(
+    /// POSTs `body` as `content_type`, with extra headers (and `Origin`,
+    /// see [`TestClient::set_origin`]): JSON requests, raw bodies.
+    pub async fn post(
         &mut self,
         path: &str,
         content_type: &str,
