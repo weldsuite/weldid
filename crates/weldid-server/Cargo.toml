@@ -1,0 +1,31 @@
+[package]
+name = "weldid-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+weldid-core.workspace = true
+weldid-store.workspace = true
+weldid-mail.workspace = true
+weldid-ui.workspace = true
+axum.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tokio.workspace = true
+http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tracing.workspace = true
+jsonwebtoken.workspace = true
+aws-lc-rs.workspace = true
+base64.workspace = true
+url.workspace = true
+redis.workspace = true

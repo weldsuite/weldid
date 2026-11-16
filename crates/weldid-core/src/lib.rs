@@ -1,0 +1,19 @@
+//! WeldID's domain core: ids, issuers, configuration, crypto helpers,
+//! passwords, one-time codes, factors and the sign-in assessment.
+//! See ARCHITECTURE.md.
+
+pub mod assessment;
+pub mod clock;
+pub mod codes;
+pub mod config;
+pub mod crypto;
+pub mod email;
+pub mod error;
+pub mod factor;
+pub mod ids;
+pub mod issuer;
+pub mod locale;
+pub mod password;
+
+pub use error::{Error, Result};
+pub use issuer::Issuer;
