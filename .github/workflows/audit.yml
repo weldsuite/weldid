@@ -1,0 +1,39 @@
+# Daily RustSec audit of Cargo.lock on main. Pull requests are covered by the
+# cargo-deny job in ci.yml; this catches advisories published after a merge.
+#
+# On a scheduled run the action opens one issue per new advisory. That issue
+# names a public RustSec advisory against a public Cargo.lock, so it reveals
+# nothing new. A weakness in WeldID's own code is never reported through
+# issues: see SECURITY.md.
+
+name: Security audit
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: write # the result as a check run
+      issues: write # one issue per new advisory, on scheduled runs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      # v2.0.0 is the latest release and runs on Node 20. The Node 24 update
+      # is on the action's main branch, unreleased; move to the release that
+      # contains it.
+      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

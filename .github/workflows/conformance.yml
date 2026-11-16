@@ -1,0 +1,110 @@
+# OpenID Foundation conformance suite against WeldID. Plan: docs/conformance.md.
+#
+# Stub: started by hand only, until the server exists (phase 1). It stops at
+# the first TODO. When it can pass, add the pull_request (paths) and nightly
+# schedule triggers from docs/conformance.md and remove the stop.
+
+name: Conformance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SUITE_TAG: release-v5.3.4
+  SUITE_COMMIT: 23353b36957d6466010de767c812d2c91ed37638
+  COMPOSE: docker compose -f conformance-suite/docker-compose-localtest.yml -f tests/conformance/compose.yml
+
+jobs:
+  oidcc:
+    name: OIDC Basic, Config and RP-initiated logout
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # TODO(phase 1): remove this step once the server, the image and
+      # tests/conformance/ exist, and the open decisions in
+      # docs/conformance.md (PKCE, RS256) are made.
+      - name: Stop until the server exists
+        run: |
+          echo "::error::The conformance job is a stub until phase 1. See docs/conformance.md."
+          exit 1
+
+      - name: Check out the suite at the pinned tag
+        run: |
+          git clone --depth 1 --branch "$SUITE_TAG" https://gitlab.com/openid/conformance-suite.git conformance-suite
+          test "$(git -C conformance-suite rev-parse HEAD)" = "$SUITE_COMMIT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: conformance-maven-${{ env.SUITE_COMMIT }}
+          restore-keys: conformance-maven-
+
+      - name: Build the suite
+        run: |
+          docker run --rm -v "$PWD/conformance-suite:/work" -v "$HOME/.m2:/root/.m2" \
+            -w /work maven:3-eclipse-temurin-21 \
+            mvn -B -Dmaven.test.skip -Dpmd.skip clean package
+
+      - name: Build WeldID's image
+        run: docker build -t weldid:conformance .
+
+      - name: Generate per-run secrets and render the configs
+        run: |
+          # TODO(phase 1): generate WELDID_MASTER_KEY, the two client secrets
+          # and the test user's password; mask them with ::add-mask::; render
+          # tests/conformance/weldid.toml and weldid.json from their templates.
+          exit 1
+
+      - name: Start the suite and WeldID
+        run: |
+          # TODO(phase 1): tests/conformance/compose.yml (weldid-db, weldid,
+          # weldid-tls with the alias weldid.test, mailpit, and the mount of
+          # tests/conformance into the suite's test container).
+          $COMPOSE up -d --build nginx server weldid-tls
+
+      - name: Migrate and create the test user
+        run: |
+          # TODO(phase 1): wait for https://weldid.test/.well-known/openid-configuration,
+          # then `weldid migrate --config /etc/weldid/weldid.toml` and the
+          # `weldid admin` command that creates a user with a verified email
+          # and a password.
+          exit 1
+
+      - name: Run the test plans
+        run: |
+          $COMPOSE run --rm --entrypoint python3 test \
+            scripts/run-test-plan.py \
+              --expected-failures-file /weldid/expected-failures.json \
+              --expected-skips-file /weldid/expected-skips.json \
+              --export-dir /weldid/results \
+              "oidcc-basic-certification-test-plan[server_metadata=discovery][client_registration=static_client]" /weldid/weldid.json \
+              "oidcc-config-certification-test-plan" /weldid/weldid.json \
+              "oidcc-rp-initiated-logout-certification-test-plan[response_type=code][client_registration=static_client]" /weldid/weldid.json
+
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p conformance-logs
+          if [ -d conformance-suite ] && [ -f tests/conformance/compose.yml ]; then
+            for service in server weldid weldid-tls; do
+              $COMPOSE logs --no-color "$service" > "conformance-logs/$service.log" 2>&1 || true
+            done
+            $COMPOSE down --volumes || true
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: conformance-results
+          path: |
+            tests/conformance/results/
+            conformance-logs/
+          if-no-files-found: ignore
+          retention-days: 14

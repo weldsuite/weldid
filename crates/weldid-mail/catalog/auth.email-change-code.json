@@ -1,0 +1,37 @@
+{
+  "$comment": "Hand-written in the format of weldsuite/rust/catalogs/emails/templates (which `pnpm rust:emails` exports from the React Email templates in packages/core/emails), from the same building blocks (Kicker, Heading, Paragraph, Code, Details) and wrapped in the same layout (layouts.json). AGPL-3.0, same owner. A follow-up exports these templates from @weldsuite/emails instead of hand-writing them; until then, keep the markup identical to the export.",
+  "fields": [
+    "product_name",
+    "code",
+    "minutes"
+  ],
+  "flags": [],
+  "id": "auth.email-change-code",
+  "multiline": [],
+  "variants": {
+    "en": {
+      "": {
+        "footer": "If you didn't ask to change your email address, you can ignore this email. Nothing changes until the code is entered.",
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">New email address</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Confirm your new email address</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Enter this code to start using this address for your {{ product_name }} account:</p><p style=\"font-size:30px;line-height:24px;margin:0 0 24px;padding:18px 0;background-color:#f4f4f5;border-radius:8px;text-align:center;font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace;font-weight:600;letter-spacing:0.25em;color:#09090b;margin-top:0;margin-right:0;margin-bottom:24px;margin-left:0\">{{ code }}</p><p style=\"font-size:14px;line-height:1.6;margin:0 0 16px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">The code expires in {{ minutes }} minutes.</p>",
+        "preview": "Your code to confirm this address is {{ code }}.",
+        "subject": "Confirm your new {{ product_name }} email address: {{ code }}",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nNew email address\n\nConfirm your new email address\n\nEnter this code to start using this address for your {{ product_name|collapse }} account:\n\n{{ code|collapse }}\n\nThe code expires in {{ minutes|collapse }} minutes.\n\nIf you didn't ask to change your email address, you can ignore this email. Nothing changes until the code is entered.\n\nSent via WeldSuite",
+          "workspace_logo": "New email address\n\nConfirm your new email address\n\nEnter this code to start using this address for your {{ product_name|collapse }} account:\n\n{{ code|collapse }}\n\nThe code expires in {{ minutes|collapse }} minutes.\n\nIf you didn't ask to change your email address, you can ignore this email. Nothing changes until the code is entered.\n\nSent via WeldSuite"
+        }
+      }
+    },
+    "nl": {
+      "": {
+        "footer": "Heb je niet gevraagd om je e-mailadres te wijzigen? Dan kun je deze e-mail negeren. Er verandert niets zolang de code niet is ingevuld.",
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Nieuw e-mailadres</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Bevestig je nieuwe e-mailadres</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Vul deze code in om dit adres voortaan voor je {{ product_name }}-account te gebruiken:</p><p style=\"font-size:30px;line-height:24px;margin:0 0 24px;padding:18px 0;background-color:#f4f4f5;border-radius:8px;text-align:center;font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace;font-weight:600;letter-spacing:0.25em;color:#09090b;margin-top:0;margin-right:0;margin-bottom:24px;margin-left:0\">{{ code }}</p><p style=\"font-size:14px;line-height:1.6;margin:0 0 16px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">De code verloopt over {{ minutes }} minuten.</p>",
+        "preview": "Je code om dit adres te bevestigen is {{ code }}.",
+        "subject": "Bevestig je nieuwe e-mailadres voor {{ product_name }}: {{ code }}",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nNieuw e-mailadres\n\nBevestig je nieuwe e-mailadres\n\nVul deze code in om dit adres voortaan voor je {{ product_name|collapse }}-account te gebruiken:\n\n{{ code|collapse }}\n\nDe code verloopt over {{ minutes|collapse }} minuten.\n\nHeb je niet gevraagd om je e-mailadres te wijzigen? Dan kun je deze e-mail negeren. Er verandert niets zolang de code niet is ingevuld.\n\nVerzonden via WeldSuite",
+          "workspace_logo": "Nieuw e-mailadres\n\nBevestig je nieuwe e-mailadres\n\nVul deze code in om dit adres voortaan voor je {{ product_name|collapse }}-account te gebruiken:\n\n{{ code|collapse }}\n\nDe code verloopt over {{ minutes|collapse }} minuten.\n\nHeb je niet gevraagd om je e-mailadres te wijzigen? Dan kun je deze e-mail negeren. Er verandert niets zolang de code niet is ingevuld.\n\nVerzonden via WeldSuite"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,5 @@
+# Product and protocol names are not code; do not ask for backticks around them.
+doc-valid-idents = [
+  "WeldID", "WeldSuite", "WebAuthn", "OpenID", "OAuth", "PostgreSQL", "CloudNativePG",
+  "RustSec", "SecLists", "TOTP", "..",
+]

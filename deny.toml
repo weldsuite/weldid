@@ -1,0 +1,76 @@
+# cargo-deny: advisories, licences, bans and sources.
+#
+# CI runs `cargo deny check --warn unmaintained` (.github/workflows/ci.yml).
+# Run the same command locally. cargo-deny has no config setting that turns
+# an unmaintained notice into a warning, so the flag carries that part of the
+# policy: vulnerabilities fail the check, unmaintained crates are reported.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+# Every vulnerability, unsound and notice advisory is an error in config
+# version 2. An entry in `ignore` needs a reason and a date to drop it, and a
+# vulnerability gets fixed, not ignored.
+yanked = "deny"
+unmaintained = "all"
+ignore = []
+
+[licenses]
+version = 2
+# Licences compatible with shipping WeldID under AGPL-3.0-only. Adding one is
+# a licensing decision: say why in the PR.
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "CC0-1.0",
+  # webpki-roots and webpki-root-certs (Mozilla's root store).
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MIT",
+  "MPL-2.0",
+  # quoted_printable (via lettre). Public-domain-equivalent; the main repo allows it too.
+  "0BSD",
+  # xxhash-rust (via redis). Permissive; the main repo allows it too.
+  "BSL-1.0",
+  # postgresql_embedded and its parts, used only by the store's test harness.
+  # The PostgreSQL licence is a permissive MIT/BSD-style licence.
+  "PostgreSQL",
+  # aws-lc-sys carries the OpenSSL licence for code derived from OpenSSL.
+  "OpenSSL",
+  "Unicode-3.0",
+  "Zlib",
+]
+confidence-threshold = 0.9
+# The list is the policy, not an inventory: allowances nothing uses yet are fine.
+unused-allowed-license = "allow"
+
+[licenses.private]
+# The workspace's own crates are `publish = false` and AGPL-3.0-only. They are
+# not checked against the list above, so AGPL-3.0-only is not allowed for
+# third-party crates by accident.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+  # TLS and crypto come from rustls on aws-lc-rs. A second TLS or crypto stack
+  # doubles the code we have to trust and patch.
+  # webauthn-rs (passkeys, phase 2) depends on the `openssl` crate today.
+  # Revisit this ban when passkeys land: either a wrapper exception with a
+  # reason, or a WebAuthn implementation on aws-lc-rs.
+  { crate = "openssl", reason = "TLS and crypto use rustls and aws-lc-rs" },
+  { crate = "openssl-sys", reason = "TLS and crypto use rustls and aws-lc-rs" },
+  { crate = "native-tls", reason = "TLS uses rustls" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

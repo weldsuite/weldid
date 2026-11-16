@@ -1,0 +1,35 @@
+{
+  "$comment": "Hand-written in the format of weldsuite/rust/catalogs/emails/templates (which `pnpm rust:emails` exports from the React Email templates in packages/core/emails), from the same building blocks (Kicker, Heading, Paragraph, Code, Details) and wrapped in the same layout (layouts.json). AGPL-3.0, same owner. A follow-up exports these templates from @weldsuite/emails instead of hand-writing them; until then, keep the markup identical to the export.",
+  "fields": [
+    "product_name"
+  ],
+  "flags": [],
+  "id": "auth.sign-up-attempt",
+  "multiline": [],
+  "variants": {
+    "en": {
+      "": {
+        "footer": "If it wasn't you, you can ignore this email. Nothing has changed in your account.",
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Sign up</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">You already have an account</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Someone tried to sign up for {{ product_name }} with this email address, but you already have an account.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">If that was you, sign in instead. Forgot your password? You can set a new one from the sign-in page.</p>",
+        "preview": "Someone tried to create an account with this email address.",
+        "subject": "You already have an account with {{ product_name }}",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nSign up\n\nYou already have an account\n\nSomeone tried to sign up for {{ product_name|collapse }} with this email address, but you already have an account.\n\nIf that was you, sign in instead. Forgot your password? You can set a new one from the sign-in page.\n\nIf it wasn't you, you can ignore this email. Nothing has changed in your account.\n\nSent via WeldSuite",
+          "workspace_logo": "Sign up\n\nYou already have an account\n\nSomeone tried to sign up for {{ product_name|collapse }} with this email address, but you already have an account.\n\nIf that was you, sign in instead. Forgot your password? You can set a new one from the sign-in page.\n\nIf it wasn't you, you can ignore this email. Nothing has changed in your account.\n\nSent via WeldSuite"
+        }
+      }
+    },
+    "nl": {
+      "": {
+        "footer": "Was jij het niet? Dan kun je deze e-mail negeren. Er is niets aan je account veranderd.",
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Account aanmaken</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Je hebt al een account</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Iemand probeerde een {{ product_name }}-account aan te maken met dit e-mailadres, maar je hebt er al een.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Was jij dat? Log dan gewoon in. Wachtwoord vergeten? Dan kun je via de inlogpagina een nieuw wachtwoord instellen.</p>",
+        "preview": "Iemand probeerde een account aan te maken met dit e-mailadres.",
+        "subject": "Je hebt al een {{ product_name }}-account",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nAccount aanmaken\n\nJe hebt al een account\n\nIemand probeerde een {{ product_name|collapse }}-account aan te maken met dit e-mailadres, maar je hebt er al een.\n\nWas jij dat? Log dan gewoon in. Wachtwoord vergeten? Dan kun je via de inlogpagina een nieuw wachtwoord instellen.\n\nWas jij het niet? Dan kun je deze e-mail negeren. Er is niets aan je account veranderd.\n\nVerzonden via WeldSuite",
+          "workspace_logo": "Account aanmaken\n\nJe hebt al een account\n\nIemand probeerde een {{ product_name|collapse }}-account aan te maken met dit e-mailadres, maar je hebt er al een.\n\nWas jij dat? Log dan gewoon in. Wachtwoord vergeten? Dan kun je via de inlogpagina een nieuw wachtwoord instellen.\n\nWas jij het niet? Dan kun je deze e-mail negeren. Er is niets aan je account veranderd.\n\nVerzonden via WeldSuite"
+        }
+      }
+    }
+  }
+}

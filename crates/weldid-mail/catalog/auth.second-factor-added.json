@@ -1,0 +1,79 @@
+{
+  "$comment": "Hand-written in the format of weldsuite/rust/catalogs/emails/templates (which `pnpm rust:emails` exports from the React Email templates in packages/core/emails), from the same building blocks (Kicker, Heading, Paragraph, Code, Details) and wrapped in the same layout (layouts.json). AGPL-3.0, same owner. A follow-up exports these templates from @weldsuite/emails instead of hand-writing them; until then, keep the markup identical to the export.",
+  "fields": [
+    "product_name"
+  ],
+  "flags": [
+    "authenticator_app",
+    "passkey",
+    "recovery_codes"
+  ],
+  "id": "auth.second-factor-added",
+  "multiline": [],
+  "variants": {
+    "en": {
+      "authenticator_app": {
+        "footer": null,
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Security</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Authenticator app added</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">An authenticator app was added to your {{ product_name }} account. Codes from that app now work as a second step when you sign in.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">If you didn&#x27;t do this, change your password right away and check the security settings of your account.</p>",
+        "preview": "An authenticator app was added to your account.",
+        "subject": "An authenticator app was added to your {{ product_name }} account",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nSecurity\n\nAuthenticator app added\n\nAn authenticator app was added to your {{ product_name|collapse }} account. Codes from that app now work as a second step when you sign in.\n\nIf you didn't do this, change your password right away and check the security settings of your account.\n\nSent via WeldSuite",
+          "workspace_logo": "Security\n\nAuthenticator app added\n\nAn authenticator app was added to your {{ product_name|collapse }} account. Codes from that app now work as a second step when you sign in.\n\nIf you didn't do this, change your password right away and check the security settings of your account.\n\nSent via WeldSuite"
+        }
+      },
+      "passkey": {
+        "footer": null,
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Security</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Passkey added</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">A passkey was added to your {{ product_name }} account. It can now be used to sign in.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">If you didn&#x27;t do this, change your password right away and check the security settings of your account.</p>",
+        "preview": "A passkey was added to your account.",
+        "subject": "A passkey was added to your {{ product_name }} account",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nSecurity\n\nPasskey added\n\nA passkey was added to your {{ product_name|collapse }} account. It can now be used to sign in.\n\nIf you didn't do this, change your password right away and check the security settings of your account.\n\nSent via WeldSuite",
+          "workspace_logo": "Security\n\nPasskey added\n\nA passkey was added to your {{ product_name|collapse }} account. It can now be used to sign in.\n\nIf you didn't do this, change your password right away and check the security settings of your account.\n\nSent via WeldSuite"
+        }
+      },
+      "recovery_codes": {
+        "footer": null,
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Security</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">New recovery codes created</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">New recovery codes were created for your {{ product_name }} account. Codes you saved before no longer work.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">If you didn&#x27;t do this, change your password right away and check the security settings of your account.</p>",
+        "preview": "New recovery codes were created for your account.",
+        "subject": "New recovery codes for your {{ product_name }} account",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nSecurity\n\nNew recovery codes created\n\nNew recovery codes were created for your {{ product_name|collapse }} account. Codes you saved before no longer work.\n\nIf you didn't do this, change your password right away and check the security settings of your account.\n\nSent via WeldSuite",
+          "workspace_logo": "Security\n\nNew recovery codes created\n\nNew recovery codes were created for your {{ product_name|collapse }} account. Codes you saved before no longer work.\n\nIf you didn't do this, change your password right away and check the security settings of your account.\n\nSent via WeldSuite"
+        }
+      }
+    },
+    "nl": {
+      "authenticator_app": {
+        "footer": null,
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Beveiliging</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Authenticator-app toegevoegd</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Er is een authenticator-app aan je {{ product_name }}-account toegevoegd. Codes uit die app gebruik je voortaan als extra stap bij het inloggen.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Heb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.</p>",
+        "preview": "Er is een authenticator-app aan je account toegevoegd.",
+        "subject": "Er is een authenticator-app toegevoegd aan je {{ product_name }}-account",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nBeveiliging\n\nAuthenticator-app toegevoegd\n\nEr is een authenticator-app aan je {{ product_name|collapse }}-account toegevoegd. Codes uit die app gebruik je voortaan als extra stap bij het inloggen.\n\nHeb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.\n\nVerzonden via WeldSuite",
+          "workspace_logo": "Beveiliging\n\nAuthenticator-app toegevoegd\n\nEr is een authenticator-app aan je {{ product_name|collapse }}-account toegevoegd. Codes uit die app gebruik je voortaan als extra stap bij het inloggen.\n\nHeb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.\n\nVerzonden via WeldSuite"
+        }
+      },
+      "passkey": {
+        "footer": null,
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Beveiliging</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Passkey toegevoegd</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Er is een passkey aan je {{ product_name }}-account toegevoegd. Je kunt er nu mee inloggen.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Heb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.</p>",
+        "preview": "Er is een passkey aan je account toegevoegd.",
+        "subject": "Er is een passkey toegevoegd aan je {{ product_name }}-account",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nBeveiliging\n\nPasskey toegevoegd\n\nEr is een passkey aan je {{ product_name|collapse }}-account toegevoegd. Je kunt er nu mee inloggen.\n\nHeb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.\n\nVerzonden via WeldSuite",
+          "workspace_logo": "Beveiliging\n\nPasskey toegevoegd\n\nEr is een passkey aan je {{ product_name|collapse }}-account toegevoegd. Je kunt er nu mee inloggen.\n\nHeb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.\n\nVerzonden via WeldSuite"
+        }
+      },
+      "recovery_codes": {
+        "footer": null,
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Beveiliging</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Nieuwe herstelcodes aangemaakt</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Er zijn nieuwe herstelcodes voor je {{ product_name }}-account aangemaakt. Codes die je eerder hebt bewaard, werken niet meer.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Heb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.</p>",
+        "preview": "Er zijn nieuwe herstelcodes voor je account aangemaakt.",
+        "subject": "Nieuwe herstelcodes voor je {{ product_name }}-account",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nBeveiliging\n\nNieuwe herstelcodes aangemaakt\n\nEr zijn nieuwe herstelcodes voor je {{ product_name|collapse }}-account aangemaakt. Codes die je eerder hebt bewaard, werken niet meer.\n\nHeb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.\n\nVerzonden via WeldSuite",
+          "workspace_logo": "Beveiliging\n\nNieuwe herstelcodes aangemaakt\n\nEr zijn nieuwe herstelcodes voor je {{ product_name|collapse }}-account aangemaakt. Codes die je eerder hebt bewaard, werken niet meer.\n\nHeb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.\n\nVerzonden via WeldSuite"
+        }
+      }
+    }
+  }
+}

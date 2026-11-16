@@ -1,4 +1,4 @@
-//! The two issuers of one WeldID server. See ARCHITECTURE.md ("Issuers").
+//! The two issuers of one server. See ARCHITECTURE.md ("Issuers").
 
 use serde::{Deserialize, Serialize};
 
@@ -64,8 +64,14 @@ mod tests {
 
     #[test]
     fn urls_and_prefixes() {
-        assert_eq!(Issuer::Platform.url("https://auth.example.com"), "https://auth.example.com");
-        assert_eq!(Issuer::Staff.url("https://auth.example.com"), "https://auth.example.com/staff");
+        assert_eq!(
+            Issuer::Platform.url("https://auth.example.com"),
+            "https://auth.example.com"
+        );
+        assert_eq!(
+            Issuer::Staff.url("https://auth.example.com"),
+            "https://auth.example.com/staff"
+        );
         assert_eq!(Issuer::parse("staff"), Some(Issuer::Staff));
         assert_eq!(Issuer::parse("Staff"), None);
     }

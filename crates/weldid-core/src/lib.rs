@@ -1,5 +1,6 @@
-//! WeldID's domain core: ids, issuers, configuration, crypto helpers,
-//! passwords, one-time codes, factors and the sign-in assessment.
+//! The domain core of the OIDC provider: ids, issuers, configuration,
+//! crypto helpers, passwords, one-time codes, factors and the sign-in
+//! assessment.
 //! See ARCHITECTURE.md.
 
 pub mod assessment;

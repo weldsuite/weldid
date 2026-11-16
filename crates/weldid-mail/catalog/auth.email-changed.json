@@ -1,0 +1,36 @@
+{
+  "$comment": "Hand-written in the format of weldsuite/rust/catalogs/emails/templates (which `pnpm rust:emails` exports from the React Email templates in packages/core/emails), from the same building blocks (Kicker, Heading, Paragraph, Code, Details) and wrapped in the same layout (layouts.json). AGPL-3.0, same owner. A follow-up exports these templates from @weldsuite/emails instead of hand-writing them; until then, keep the markup identical to the export.",
+  "fields": [
+    "product_name",
+    "new_email"
+  ],
+  "flags": [],
+  "id": "auth.email-changed",
+  "multiline": [],
+  "variants": {
+    "en": {
+      "": {
+        "footer": null,
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Security</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Your email address was changed</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">The email address of your {{ product_name }} account was changed to <strong style=\"color:#09090b;font-weight:600\">{{ new_email }}</strong>. Sign-in codes and other account emails now go to that address.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">If you didn&#x27;t make this change, contact us right away: someone else may be using your account.</p><p style=\"font-size:14px;line-height:1.6;margin:0 0 16px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">We sent this message to your previous address, so you know about the change.</p>",
+        "preview": "Your account now uses {{ new_email }}.",
+        "subject": "The email address of your {{ product_name }} account was changed",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nSecurity\n\nYour email address was changed\n\nThe email address of your {{ product_name|collapse }} account was changed to {{ new_email|collapse }}. Sign-in codes and other account emails now go to that address.\n\nIf you didn't make this change, contact us right away: someone else may be using your account.\n\nWe sent this message to your previous address, so you know about the change.\n\nSent via WeldSuite",
+          "workspace_logo": "Security\n\nYour email address was changed\n\nThe email address of your {{ product_name|collapse }} account was changed to {{ new_email|collapse }}. Sign-in codes and other account emails now go to that address.\n\nIf you didn't make this change, contact us right away: someone else may be using your account.\n\nWe sent this message to your previous address, so you know about the change.\n\nSent via WeldSuite"
+        }
+      }
+    },
+    "nl": {
+      "": {
+        "footer": null,
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Beveiliging</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Je e-mailadres is gewijzigd</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Het e-mailadres van je {{ product_name }}-account is gewijzigd in <strong style=\"color:#09090b;font-weight:600\">{{ new_email }}</strong>. Inlogcodes en andere e-mails over je account gaan voortaan naar dat adres.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Heb je dit niet zelf gedaan? Neem dan direct contact met ons op, want mogelijk gebruikt iemand anders je account.</p><p style=\"font-size:14px;line-height:1.6;margin:0 0 16px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">We sturen dit bericht naar je vorige adres, zodat je weet dat het is gewijzigd.</p>",
+        "preview": "Je account gebruikt nu {{ new_email }}.",
+        "subject": "Het e-mailadres van je {{ product_name }}-account is gewijzigd",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nBeveiliging\n\nJe e-mailadres is gewijzigd\n\nHet e-mailadres van je {{ product_name|collapse }}-account is gewijzigd in {{ new_email|collapse }}. Inlogcodes en andere e-mails over je account gaan voortaan naar dat adres.\n\nHeb je dit niet zelf gedaan? Neem dan direct contact met ons op, want mogelijk gebruikt iemand anders je account.\n\nWe sturen dit bericht naar je vorige adres, zodat je weet dat het is gewijzigd.\n\nVerzonden via WeldSuite",
+          "workspace_logo": "Beveiliging\n\nJe e-mailadres is gewijzigd\n\nHet e-mailadres van je {{ product_name|collapse }}-account is gewijzigd in {{ new_email|collapse }}. Inlogcodes en andere e-mails over je account gaan voortaan naar dat adres.\n\nHeb je dit niet zelf gedaan? Neem dan direct contact met ons op, want mogelijk gebruikt iemand anders je account.\n\nWe sturen dit bericht naar je vorige adres, zodat je weet dat het is gewijzigd.\n\nVerzonden via WeldSuite"
+        }
+      }
+    }
+  }
+}

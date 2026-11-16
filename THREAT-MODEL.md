@@ -1,0 +1,265 @@
+# WeldID threat model
+
+This document describes what WeldID protects, who might attack it, where the
+trust boundaries are, and which design decision counters each threat. It is
+written for reviewers and penetration testers, and it is kept current: a
+change that moves a boundary, adds an asset or adds an endpoint updates it in
+the same PR.
+
+WeldID is pre-1.0. Parts of the design below are not built yet; the phase is
+named where that matters. Section references such as "ARCHITECTURE § Flows"
+point to [ARCHITECTURE.md](ARCHITECTURE.md). "Rule 8" points to row 8 of
+[docs/rules.md](docs/rules.md), the bug classes taken from Zitadel's advisories.
+
+## System overview
+
+WeldID is the OpenID Connect provider of one WeldSuite install on Kubernetes
+(the EU edition, or a self-hosted install). It authenticates people and issues
+tokens. It does not know workspaces, members or roles; WeldSuite keeps those
+and checks them on every request.
+
+One server runs two issuers with separate users, sessions, keys and clients
+(ARCHITECTURE § Issuers):
+
+- **platform**, `https://auth.<domain>`, for the web app, the mobile apps and
+  the desktop app;
+- **staff**, `https://auth.<domain>/staff`, for WeldSuite's own staff console
+  and Grafana. MFA is required and self-registration is off.
+
+```mermaid
+flowchart LR
+  B[Browser / mobile / desktop] -- HTTPS --> T[Traefik<br>TLS termination]
+  RP[Relying parties:<br>SPA, apps, console, Grafana] -- HTTPS --> T
+  WS[WeldSuite backend] -- HTTPS, private_key_jwt --> T
+  T -- HTTP :8080 --> W[WeldID pods<br>public listener]
+  P[Prometheus, kubelet] -- HTTP :9090 --> O[WeldID<br>ops listener]
+  W --> PG[(Postgres)]
+  W -.optional.-> VK[(Valkey)]
+  W --> MTA[SMTP: the install's MTA]
+  W -- phase 3 and 5 --> IDP[Google, Microsoft, Apple,<br>customer IdPs]
+```
+
+## Assets
+
+| Asset | Where it lives | Protection |
+|---|---|---|
+| Passwords | Never stored. Argon2id hashes in `users` | Argon2id with OWASP parameters, rehashed when parameters go up. A minimum length and a breached-password list shipped in the image |
+| Sessions | Browser cookie (`__Host-` prefix, HttpOnly, Secure, SameSite=Lax) | 256-bit random token; only its SHA-256 is in `sessions`. Rotated when the first factor is proven. 7 days idle, 30 days absolute (ARCHITECTURE § Sessions and the assessment) |
+| One-time codes (email sign-in, verification, reset) | Email; SHA-256 in `codes` | 6 digits, 10 minutes, 5 attempts, single use, bound to a flow and its session (ARCHITECTURE § Flows) |
+| Authorization codes, refresh tokens | Client; SHA-256 in `authorization_codes`, `refresh_tokens` | 256-bit random. Codes live 60 seconds and are bound to client, redirect URI, PKCE verifier and session. Refresh tokens rotate; reuse revokes the family (ARCHITECTURE § OIDC) |
+| Access and ID tokens | Clients and resource servers; not stored by WeldID | ES256 JWTs, 10-minute access tokens, `typ: at+jwt`, audience per client |
+| Signing keys | `signing_keys`, private key sealed | AES-256-GCM under the master key, AAD bound to the key id. Rotated every 90 days (ARCHITECTURE § Signing keys) |
+| Master key `WELDID_MASTER_KEY` | Environment, from OpenBao through External Secrets | Never in the database, config or logs. It seals every other secret at rest |
+| TOTP secrets (phase 2) | `users` or a factor table, sealed | Sealed with the master key. A used time step can't be replayed |
+| Passkey credentials (phase 2) | Public keys in the database | Bound to the RP ID (the install's registrable domain) |
+| Recovery codes (phase 2) | Hashed | 10 one-time codes |
+| Federation secrets (phase 3 and 5) | Sealed in the database | Sealed with the master key. Apple's client secret is signed per request from the `.p8` key |
+| Client credentials | `client_secret_basic`: environment, hashed with Argon2id in memory at start. `private_key_jwt`: public keys in the config | Secrets never logged. Assertion `jti` replay cache in `client_assertions` |
+| Personal data | `users` (email, names, picture, locale), `audit_events` (IP, user agent) | Returned only to the user, to clients by scope, and to the WeldSuite backend through the admin API |
+| Audit trail | `audit_events`, shipped to Loki | Append-only: a trigger refuses UPDATE, and DELETE is reserved for the retention job |
+| Configuration | `weldid.toml` (ConfigMap rendered by Helm) | Clients, redirect URIs and policy. Whoever can change it can register a client; it is part of the operator's trust |
+| Availability of sign-in | All of the above | Every WeldSuite user needs WeldID to sign in. Rate limits, request size and time limits |
+
+## Actors
+
+| Actor | Can | Wants |
+|---|---|---|
+| Anonymous internet user | Send any HTTP request to the public listener; register an account on the platform issuer when self-registration is on; send links to victims | Take over accounts, learn which emails have accounts, abuse WeldID to reach internal services, send mail through it |
+| Signed-in user | Everything above, with a valid session and tokens for their own account | Reach other users' data, keep access after deletion, get staff access, raise their own `amr`/`acr` |
+| Malicious relying party | Act as a registered client: send any authorize request, redeem codes, call userinfo and revoke. From phase 4, any MCP client can register itself | Get tokens for another client, redirect users to its own site, read more claims than its scopes allow, use a code or token issued to another client |
+| Compromised WeldSuite backend credential | Hold the `private_key_jwt` key of the backend's admin client | Read and change users, revoke sessions, read the event feed. It cannot read passwords, codes, sealed secrets or sign tokens |
+| Operator | Run the cluster: read and write the database, read the master key, change the config and the image | Trusted. The threats here are mistakes (a wrong RP ID, a lost master key, an exposed ops port) and the audit trail as evidence |
+| Outside identity provider (phase 3 and 5) | Return any token or SAML response to the callback; a customer IdP is configured by a workspace admin and may be hostile | Sign in as a user of another connection or provider, or reach WeldID's internal network through discovery URLs |
+| Attacker with a foothold on a sibling host | Run script on another subdomain of the install's domain (an XSS in some app) | Set or read WeldID cookies, fix a session, ask for a passkey assertion for the shared RP ID |
+
+## Trust boundaries
+
+1. **Internet to Traefik to WeldID.** Traefik terminates TLS and forwards to
+   the public listener. WeldID trusts nothing in the request that names its own
+   address: absolute URLs come from `public_url`, and a request for any other
+   `Host` gets 421 (ARCHITECTURE § HTTP surface, rule 1).
+   `X-Forwarded-For` is used for the client IP only, `trusted_proxy_hops`
+   deep, and only feeds rate limits and the audit trail.
+2. **The ops listener.** `/healthz`, `/readyz` and `/metrics` on a separate
+   port with no Host check (ARCHITECTURE § Ops listener). It must never be
+   routed from the ingress; the chart exposes it only inside the cluster.
+3. **WeldID to Postgres.** Its own database, reached with credentials from the
+   environment. The database is trusted storage, but a stolen dump or backup
+   alone must not give access: tokens and codes are stored as hashes and
+   secrets are sealed with the master key, which is not in the database.
+4. **WeldID to Valkey (optional).** Rate-limit counters only; no secrets and
+   no sessions. A compromised Valkey can lift or trip rate limits, nothing more.
+5. **WeldID to SMTP.** Emails carry codes. The MTA is trusted to deliver
+   them; the links in them are built from `public_url` only.
+6. **WeldID to outside IdPs (phase 3 and 5).** Every response from an IdP is
+   untrusted input: tokens and assertions are verified, and discovery and JWKS
+   URLs go through one outbound client that refuses internal addresses
+   (rules 7 and 11).
+7. **Browser to WeldID.** Cookies are `__Host-` prefixed, every POST carries a
+   CSRF token, every page sends a strict CSP (ARCHITECTURE § Sign-in UI).
+8. **Relying parties to WeldID.** Plain OAuth 2.0 and OpenID Connect, with
+   exact redirect URIs and PKCE.
+9. **WeldSuite backend to the admin API.** `client_credentials` with
+   `private_key_jwt`, audience `weldid-admin`, a scope per route
+   (ARCHITECTURE § Admin API).
+
+## Threats by component (STRIDE)
+
+S spoofing, T tampering, R repudiation, I information disclosure, D denial of
+service, E elevation of privilege.
+
+### Authorize and token endpoints
+
+ARCHITECTURE § OIDC. Includes userinfo, revoke, discovery and JWKS.
+
+| | Threat | Counter |
+|---|---|---|
+| S | Code injection: a stolen or leaked code is redeemed by another client or with another redirect URI | Code bound to client, redirect URI, PKCE verifier (S256, required for every client) and session; 60 seconds; reuse revokes what it issued (rule 8) |
+| S | A refresh token stolen from one client is used by another | Refresh tokens bound to their client and session, rotated, reuse revokes the family (rule 8) |
+| S | A client authenticates with a replayed `private_key_jwt` assertion, or one signed with a removed key | `jti` replay cache, `exp` and audience checked, keys only from the current config (rule 8) |
+| T | A token is truncated or edited and still accepted | Opaque tokens looked up by the SHA-256 of the whole value; JWTs verified with ES256 against keys inside their validity window; no encrypted-but-unsigned tokens (rule 8) |
+| T | `redirect_uri` is changed to an attacker's URL | Exact match on registered values; an unknown client or bad redirect gets an error page, never a redirect (rule 9) |
+| R | A user denies a sign-in, or a client denies receiving tokens | `audit_events` records every sign-in, token issuance and failure, append-only, shipped to Loki |
+| I | Tokens carry more than the client's scopes allow | Claims chosen per scope from a fixed list; no workspace claim; `sub` is a random id |
+| I | An error response reveals internal details | Fixed error codes, generic `server_error` (rule 19) |
+| D | Token endpoint flooding; every `client_secret_basic` request costs an Argon2id verify | Per-client rate limit (600 per minute), applied before the secret is checked; request size and time limits. Clients that call often should use `private_key_jwt` |
+| E | A session that has not proven the required factors gets tokens, e.g. by abandoning the second-factor step, or with `prompt=none` | `assess()` runs at code issuance and again at the token endpoint and at refresh, never cached; `prompt=none` without a satisfied session returns `login_required` (rule 2) |
+| E | A deleted user or removed client keeps getting tokens | User and client re-read at every issuance and refresh (rule 16) |
+| E | A platform token is accepted by the staff console | Separate issuers with separate keys, users and clients; `iss` differs (rule 13) |
+| E | A grant type WeldID doesn't intend to support (token exchange, device code, password) is accepted | Only `authorization_code`, `refresh_token` and `client_credentials`; anything else is `unsupported_grant_type` (rule 17) |
+
+### Sign-in UI
+
+ARCHITECTURE § Sign-in UI, § Flows.
+
+| | Threat | Counter |
+|---|---|---|
+| S | Session fixation: an attacker plants a session cookie, the victim signs in on it | `__Host-` cookie that no subdomain can set; the session token rotates when the first factor is proven; a session of another user is revoked, never reused (rule 5) |
+| S | Login CSRF: the victim's browser is made to finish the attacker's sign-in | CSRF token on every POST, `Origin` checked; flows bound to the session; federation state bound to the browser (rules 5 and 6) |
+| S | Brute force of passwords and codes, including parallel requests | 5 attempts per code counted atomically, limits per account and per IP, constant-time comparison (rule 4) |
+| S | Password reset link points to an attacker's host | Links built from `public_url` only; `Host` checked (rule 1) |
+| T | A flow step is skipped or replayed (verify, reset), or a step's proof is forged | A flow is a server-side row bound to one session, refused when expired or consumed; "verified" set only by the code check (rule 14) |
+| T | Script injection through parameters, names or `login_hint` | Autoescaping templates, CSP with nonces, no uploaded content (rule 10) |
+| R | A user says they never signed in | Audit trail with IP and user agent; "new sign-in" email |
+| I | Account enumeration through answers or timing | Same pages, codes and similar timing for known and unknown emails; dummy Argon2id verify; one normalisation (rule 15) |
+| I | Codes leak through a response or a log | No API returns a code; secrets never logged (rule 4) |
+| D | Mass sign-ups, code emails as a spam cannon | Sign-ups per IP (10 per hour), code sends per email (5 per hour); lockouts are temporary only, so an attacker can delay a user but not lock them out for good |
+| E | Acting on an account after typing only its email (enrolling a factor, renaming, linking) | An identified user lives in the flow, not the session; every change needs a proven factor (rules 3 and 12) |
+| E | A policy switched off in the config (self-registration, a method) is still reachable by direct request | Checked by the handler that does the work (rule 2) |
+
+### Account pages
+
+ARCHITECTURE § Sign-in UI (`P/account`).
+
+| | Threat | Counter |
+|---|---|---|
+| S | Someone at an unlocked, signed-in browser changes the password, email or factors | Sensitive actions need a factor proven in the last 10 minutes; adding or removing a factor sends the user an email (rule 3) |
+| T | A link or cross-site form changes settings (enrolling a factor on page load) | POST only, CSRF token, `Origin` check, explicit user action; a GET never changes state (rule 3) |
+| T | The email is changed to an address the user does not control and marked verified | The code goes to the new address; only the code check sets `email_verified` (rule 14) |
+| R | A user denies changing a factor | Audit trail; factor added and removed emails |
+| I | The session list shows another user's sessions | Queries filter on issuer and on the user from the session (rule 13) |
+| D | Signing out every other session by mistake | Only the user's own sessions; the current one stays |
+| E | A user reaches another user's account data through an id in the request | No account route takes a user id; the user comes from the session (rule 13) |
+
+### Admin API
+
+ARCHITECTURE § Admin API. Platform issuer only.
+
+| | Threat | Counter |
+|---|---|---|
+| S | A forged or replayed client assertion | `private_key_jwt` with `jti` replay cache; access tokens from `client_credentials` with `aud` containing `weldid-admin` |
+| T | The backend's credential is used to change what it should not (mark an email verified, set a password) | PATCH accepts only name fields, locale, picture and metadata; no route sets credentials or factors (rule 14) |
+| R | Who changed or deleted a user | Every admin call is in the audit trail with the client id |
+| I | Bulk export of users, totals, other issuers' users | Lookup by id or exact email only, platform issuer only, scope per route, no totals (rule 13) |
+| I | The event feed leaks more than the backend needs | Outbox kinds are fixed (`user.created`, `user.updated`, `user.email_changed`, `user.deleted`, `session.revoked`) and carry ids and profile fields, no credentials |
+| D | A runaway backend job hammers the API | Per-client rate limit on the token endpoint; page size limit on lists and the feed |
+| E | A token without the right scope, or for another audience, reaches a route | Scope checked per route; route inventory test (rule 12) |
+
+Residual: a stolen backend credential can delete users and revoke sessions.
+That is a denial of service on accounts, not a takeover: the API cannot set
+passwords, factors or verified emails. Rotate the key in the config to cut it
+off.
+
+### Federation (phase 3 social, phase 5 enterprise SSO)
+
+Not in ARCHITECTURE.md yet. Design in the plan (`weldid-auth-server.md`,
+Federation).
+
+| | Threat | Counter |
+|---|---|---|
+| S | An attacker's IdP identity is linked to a victim's account by email | No automatic linking by email; sign in to the existing account first. Exception: an SSO connection on its DNS-proven domain (rule 6) |
+| S | A callback started in the attacker's browser is finished in the victim's (login CSRF), or replayed | State is single use, 10 minutes, bound to the session cookie and provider (rule 6) |
+| S | An ID token or SAML assertion from one IdP is accepted for another connection | Issuer, audience and signing key bound to the connection the sign-in started with (rule 7) |
+| T | A token without `exp`, `iat` or `aud`, or a SAML response with two assertions | Missing claims are rejected; exactly one signed assertion; exact audience and destination; replay cache; fuzzed parsers (rule 7) |
+| R | A workspace admin denies changing an SSO connection | Audit trail of connection changes made through the admin API |
+| I | A hostile customer IdP's discovery URL points into the cluster | One outbound client that refuses internal addresses after DNS and on redirects, NetworkPolicy egress limits (rule 11) |
+| D | A slow or huge IdP response ties up workers | Timeouts and response size limits on the outbound client |
+| E | A workspace claims a domain it does not own and takes over its users | Domain proven by DNS TXT record before the connection is used for routing or linking |
+
+### Key management
+
+ARCHITECTURE § Signing keys, § Configuration.
+
+| | Threat | Counter |
+|---|---|---|
+| S | Tokens signed with a key an attacker holds | Only keys WeldID generated are used; JWKS publishes only keys inside their validity window (rule 8) |
+| T | A sealed key row is swapped for another key's row | AES-256-GCM with AAD `weldid:signing-key:{kid}`: a row moved to another id fails to decrypt |
+| R | Which key signed a token | `kid` in every JWT; a retired key stays in JWKS for one day after it stops signing |
+| I | A database dump or backup reveals private keys | Private keys are sealed with the master key, which lives outside the database |
+| I | The master key leaks into logs, errors or the config | Read from the environment only; never logged (ARCHITECTURE § Crates) |
+| D | Rotation fails and the current key expires | The next key is created and published 7 days before the current one retires; an hourly check; `weldid keys rotate` forces a rotation; `/readyz` fails when no key is loaded |
+| E | A retired key keeps signing | Validity windows enforced at signing and at verification (rule 8) |
+
+## Residual risks and assumptions
+
+- **The passkey RP ID is permanent.** Passkeys are bound to `passkeys.rp_id`.
+  Changing it orphans every passkey, so the chart refuses to change it after
+  first start. Choosing it wrong at install time can only be fixed by having
+  every user enrol again.
+- **The RP ID is the registrable domain.** Any origin under it, such as the
+  app's host, can ask the browser for an assertion for that RP ID. WeldID
+  accepts an assertion only when its client data names WeldID's own origin,
+  but a compromised sibling host can still phish a user with a passkey prompt.
+- **Losing the master key loses every sealed secret.** Signing keys (new ones
+  can be generated; every signed-in user signs in again), TOTP secrets (users
+  enrol again), federation secrets (entered again). Back it up outside the
+  cluster. Rotating the master key is not designed yet.
+- **The master key plus a database dump is everything.** Whoever has both can
+  sign tokens and read sealed secrets. They still cannot read passwords
+  (Argon2id) or redeem codes and tokens (stored as hashes).
+- **Access tokens can't be revoked.** They are self-contained JWTs. A deleted
+  user, revoked session or rotated refresh family keeps a valid access token
+  for at most 10 minutes. Resource servers that need faster revocation must
+  check with WeldSuite's own session or membership state.
+- **Without Valkey, rate limits are per replica.** With N replicas an attacker
+  gets up to N times the limit, and counters reset when a pod restarts. Code
+  attempts are counted in Postgres, so the 5-attempt limit per code holds
+  regardless.
+- **Timing is similar, not constant.** Known and unknown emails run the same
+  work, but network jitter and database caching can still leak a small
+  signal over many requests. Rate limits bound how many requests that takes.
+- **Email is a recovery channel.** Whoever controls a user's mailbox can reset
+  their password. With a second factor enrolled, the assessment still asks for
+  it after the reset.
+- **One region, one database.** An outage of Postgres or of the cluster stops
+  every sign-in. Access tokens already issued keep working until they expire.
+- **The operator is trusted.** Someone with database superuser rights can
+  bypass the append-only trigger on `audit_events`. Shipping events to Loki
+  keeps a copy outside the database.
+- **Traefik is trusted to set `X-Forwarded-For` correctly.** A wrong
+  `trusted_proxy_hops` lets clients choose the IP that rate limits and the
+  audit trail see. It never affects URLs or authentication.
+- **The ops listener must stay internal.** It has no Host check and no
+  authentication. Routing it from the ingress exposes metrics and readiness.
+- **Clocks.** Token lifetimes, code expiry and key rotation assume synchronised
+  clocks (NTP on the nodes).
+- **Volumetric denial of service** is handled in front of WeldID, not by it.
+  Argon2id makes each password check expensive by design.
+- **Social providers are US companies.** Whether an install shows Google,
+  Microsoft and Apple is an install setting (OPS-012); the EU default is open.
+- **Dependencies are trusted.** rustls on aws-lc-rs, RustCrypto `argon2`,
+  `jsonwebtoken`, `sqlx`, `minijinja`, and later `webauthn-rs`,
+  `openidconnect` and `samael`. cargo-deny, a daily cargo-audit and Renovate
+  keep them current (rule 18).
+- **Not built yet.** Most of this document describes the design. Until the
+  tests in docs/rules.md exist, a rule is a decision, not a guarantee.

@@ -1,0 +1,21 @@
+# Every change needs a review from an owner. The later lines name the paths
+# where a mistake is an authentication bug (see docs/rules.md). They have the
+# same owner today; they exist so a second reviewer can be added there first.
+
+* @GertvandenBerg
+
+# The one function that decides whether a session is good enough.
+/crates/weldid-core/src/assessment.rs @GertvandenBerg
+
+# OIDC endpoints: authorize, token, userinfo, revoke, logout, discovery, JWKS.
+/crates/weldid-server/src/oidc/ @GertvandenBerg
+
+# Database schema. A merged migration is never edited.
+/crates/weldid-store/migrations/ @GertvandenBerg
+
+# The security rules and how they are checked.
+/docs/rules.md @GertvandenBerg
+/THREAT-MODEL.md @GertvandenBerg
+/SECURITY.md @GertvandenBerg
+/deny.toml @GertvandenBerg
+/.github/ @GertvandenBerg

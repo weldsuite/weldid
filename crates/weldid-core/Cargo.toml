@@ -21,3 +21,7 @@ unicode-normalization.workspace = true
 url.workspace = true
 toml.workspace = true
 hex.workspace = true
+# Email domains to ASCII (UTS 46). Already in the lock file through `url`.
+idna = "1.1.0"
+# Wipes key material and passwords from memory when they are dropped.
+zeroize = "1.9.1"

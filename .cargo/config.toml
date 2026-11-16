@@ -1,0 +1,4 @@
+[env]
+# aws-lc-sys (behind jsonwebtoken and rustls) needs NASM to build on Windows.
+# Use its prebuilt NASM objects instead. Ignored on Linux and macOS.
+AWS_LC_SYS_PREBUILT_NASM = "1"

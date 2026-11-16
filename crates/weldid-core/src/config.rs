@@ -1,1 +1,2028 @@
-//! See ARCHITECTURE.md. Implemented by the core work package.
+//! Configuration: `weldid.toml` plus secrets from the environment. See
+//! ARCHITECTURE.md ("Configuration").
+//!
+//! Parsing and validation happen together in [`Config::from_toml_str`]; the
+//! server refuses to start on an invalid config and `weldid check-config`
+//! prints why. Unknown keys are errors, so a typo (`mfa_policy` for `mfa`)
+//! fails loudly instead of silently falling back to a default. Error
+//! messages name fields and variables, never secret values.
+
+use std::collections::{HashMap, HashSet};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+
+use serde::{Deserialize, Serialize};
+use time::Duration;
+use url::{Host, Url};
+use zeroize::Zeroizing;
+
+use crate::assessment::{MfaPolicy, Policy};
+use crate::crypto::MasterKey;
+use crate::email::NormalizedEmail;
+use crate::error::{Error, Result};
+use crate::issuer::Issuer;
+use crate::password::PasswordPolicy;
+
+/// The validated configuration.
+#[derive(Debug)]
+pub struct Config {
+    /// Scheme and authority only (`https://auth.example.com`), no trailing
+    /// slash: the only source of absolute URLs, and the origin POSTs must
+    /// come from.
+    pub public_url: String,
+    pub listen: SocketAddr,
+    pub ops_listen: SocketAddr,
+    /// How many `X-Forwarded-For` hops to trust when working out the client
+    /// IP (for rate limits and audit only). 0 trusts none.
+    pub trusted_proxy_hops: u8,
+    pub branding: BrandingConfig,
+    pub mail: MailConfig,
+    pub passkeys: PasskeysConfig,
+    pub sessions: SessionsConfig,
+    pub tokens: TokensConfig,
+    pub issuers: IssuersConfig,
+    pub clients: Vec<ClientConfig>,
+    pub secrets: Secrets,
+    /// `host[:port]` of `public_url`, as it appears in a `Host` header.
+    public_host: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrandingConfig {
+    pub product_name: String,
+    /// `#rgb` or `#rrggbb`. Validated because it is written into CSS.
+    pub accent: Option<String>,
+    /// A file inside the image, served as the logo. Never uploaded.
+    pub logo_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MailConfig {
+    /// `Name <address>` or a bare address.
+    pub from: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasskeysConfig {
+    /// `WebAuthn` relying party id: the public host or a registrable parent
+    /// of it. Passkeys are bound to it, so it must not change once users
+    /// have registered any. Defaults to the public host.
+    pub rp_id: String,
+}
+
+/// Browser session lifetimes, in whole days.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SessionsConfig {
+    pub idle_days: u32,
+    pub absolute_days: u32,
+}
+
+impl Default for SessionsConfig {
+    fn default() -> SessionsConfig {
+        SessionsConfig {
+            idle_days: 7,
+            absolute_days: 30,
+        }
+    }
+}
+
+impl SessionsConfig {
+    pub fn idle(&self) -> Duration {
+        Duration::days(i64::from(self.idle_days))
+    }
+
+    pub fn absolute(&self) -> Duration {
+        Duration::days(i64::from(self.absolute_days))
+    }
+}
+
+/// Token lifetimes: access tokens in minutes, refresh tokens in days.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TokensConfig {
+    pub access_token_minutes: u32,
+    pub refresh_idle_days: u32,
+    pub refresh_absolute_days: u32,
+}
+
+impl Default for TokensConfig {
+    fn default() -> TokensConfig {
+        TokensConfig {
+            access_token_minutes: 10,
+            refresh_idle_days: 30,
+            refresh_absolute_days: 90,
+        }
+    }
+}
+
+impl TokensConfig {
+    pub fn access_token(&self) -> Duration {
+        Duration::minutes(i64::from(self.access_token_minutes))
+    }
+
+    pub fn refresh_idle(&self) -> Duration {
+        Duration::days(i64::from(self.refresh_idle_days))
+    }
+
+    pub fn refresh_absolute(&self) -> Duration {
+        Duration::days(i64::from(self.refresh_absolute_days))
+    }
+}
+
+/// One issuer's rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IssuerPolicy {
+    pub self_registration: bool,
+    pub mfa: MfaPolicy,
+    pub password_min_length: usize,
+}
+
+impl IssuerPolicy {
+    /// ARCHITECTURE.md defaults: platform has open sign-up and optional
+    /// MFA; staff has neither, because staff accounts reach every workspace.
+    pub fn default_for(issuer: Issuer) -> IssuerPolicy {
+        match issuer {
+            Issuer::Platform => IssuerPolicy {
+                self_registration: true,
+                mfa: MfaPolicy::Optional,
+                password_min_length: 10,
+            },
+            Issuer::Staff => IssuerPolicy {
+                self_registration: false,
+                mfa: MfaPolicy::Required,
+                password_min_length: 12,
+            },
+        }
+    }
+
+    /// The policy the assessment applies. Verified email is always
+    /// required: an address nobody proved control of must not be able to
+    /// receive tokens that carry it.
+    pub fn assessment_policy(&self) -> Policy {
+        Policy {
+            mfa: self.mfa,
+            require_verified_email: true,
+        }
+    }
+
+    pub fn password_policy(&self) -> PasswordPolicy {
+        PasswordPolicy::new(self.password_min_length)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IssuersConfig {
+    pub platform: IssuerPolicy,
+    pub staff: IssuerPolicy,
+}
+
+impl IssuersConfig {
+    pub fn get(&self, issuer: Issuer) -> &IssuerPolicy {
+        match issuer {
+            Issuer::Platform => &self.platform,
+            Issuer::Staff => &self.staff,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientKind {
+    /// Can't keep a secret (SPA, mobile app): PKCE only.
+    Public,
+    /// Authenticates to the token endpoint.
+    Confidential,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientAuthMethod {
+    PrivateKeyJwt,
+    ClientSecretBasic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantType {
+    AuthorizationCode,
+    RefreshToken,
+    ClientCredentials,
+}
+
+/// The algorithm of the ID tokens a client gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum IdTokenAlg {
+    /// The default: OIDC Core 15.1 requires every provider to support it,
+    /// and some relying parties accept nothing else.
+    #[default]
+    RS256,
+    ES256,
+}
+
+impl IdTokenAlg {
+    /// The JOSE `alg` value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IdTokenAlg::RS256 => "RS256",
+            IdTokenAlg::ES256 => "ES256",
+        }
+    }
+}
+
+/// A JWK Set of public keys (for `private_key_jwt`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jwks {
+    pub keys: Vec<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// A registered client.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClientConfig {
+    pub issuer: Issuer,
+    pub id: String,
+    pub kind: ClientKind,
+    /// `None` exactly when the client is public.
+    pub auth_method: Option<ClientAuthMethod>,
+    /// Set exactly when `auth_method` is `private_key_jwt`.
+    pub jwks: Option<Jwks>,
+    /// Compared as exact strings.
+    pub redirect_uris: Vec<String>,
+    /// Compared as exact strings.
+    pub post_logout_redirect_uris: Vec<String>,
+    pub grant_types: Vec<GrantType>,
+    pub scopes: Vec<String>,
+    /// `aud` of the access tokens this client gets.
+    pub audience: Vec<String>,
+    /// Skips the consent screen.
+    pub first_party: bool,
+    /// PKCE (S256) on every authorization request. Always true for public
+    /// clients, which have nothing else protecting their codes; a
+    /// confidential client may turn it off (only the conformance suite's
+    /// clients do).
+    pub require_pkce: bool,
+    pub id_token_alg: IdTokenAlg,
+}
+
+impl ClientConfig {
+    pub fn is_public(&self) -> bool {
+        self.kind == ClientKind::Public
+    }
+
+    pub fn allows_grant(&self, grant: GrantType) -> bool {
+        self.grant_types.contains(&grant)
+    }
+
+    /// Exact string match: no normalisation, no prefix or wildcard matching,
+    /// which is where most redirect-URI vulnerabilities come from.
+    pub fn has_redirect_uri(&self, uri: &str) -> bool {
+        self.redirect_uris
+            .iter()
+            .any(|registered| registered == uri)
+    }
+
+    /// Exact string match, as for redirect URIs.
+    pub fn has_post_logout_redirect_uri(&self, uri: &str) -> bool {
+        self.post_logout_redirect_uris
+            .iter()
+            .any(|registered| registered == uri)
+    }
+
+    pub fn allows_scope(&self, scope: &str) -> bool {
+        self.scopes.iter().any(|allowed| allowed == scope)
+    }
+
+    /// The environment variable holding this client's secret:
+    /// `WELDID_CLIENT_SECRET_` + the id uppercased, non-alphanumerics as `_`.
+    pub fn secret_env_var(&self) -> String {
+        client_secret_env_var(&self.id)
+    }
+}
+
+fn client_secret_env_var(client_id: &str) -> String {
+    let suffix: String = client_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("WELDID_CLIENT_SECRET_{suffix}")
+}
+
+/// A secret string from the environment. Wiped from memory on drop;
+/// `Debug` prints a placeholder and there is no `Display`, so it can't end
+/// up in a log line by accident.
+#[derive(Clone)]
+pub struct Secret(Zeroizing<String>);
+
+impl Secret {
+    pub fn new(value: String) -> Secret {
+        Secret(Zeroizing::new(value))
+    }
+
+    /// The value. Use it where it is needed (a connection, a comparison),
+    /// never in a message.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(<redacted>)")
+    }
+}
+
+/// Secrets from the environment.
+pub struct Secrets {
+    /// `WELDID_DATABASE_URL`.
+    pub database_url: Secret,
+    /// `WELDID_MASTER_KEY`.
+    pub master_key: MasterKey,
+    /// `WELDID_SMTP_URL`.
+    pub smtp_url: Secret,
+    /// `WELDID_VALKEY_URL`; without it rate limits are per replica.
+    pub valkey_url: Option<Secret>,
+    /// Raw `client_secret_basic` secrets. The server hashes them at start
+    /// and keeps only the hashes.
+    by_client: HashMap<(Issuer, String), Secret>,
+}
+
+impl Secrets {
+    /// The secret of a `client_secret_basic` client.
+    pub fn client_secret(&self, issuer: Issuer, client_id: &str) -> Option<&Secret> {
+        self.by_client.get(&(issuer, client_id.to_owned()))
+    }
+
+    /// Every `client_secret_basic` secret, for hashing at start.
+    pub fn client_secrets(&self) -> impl Iterator<Item = (Issuer, &str, &Secret)> {
+        self.by_client
+            .iter()
+            .map(|((issuer, id), secret)| (*issuer, id.as_str(), secret))
+    }
+}
+
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut client_ids: Vec<String> = self
+            .by_client
+            .keys()
+            .map(|(issuer, id)| format!("{issuer}/{id}"))
+            .collect();
+        client_ids.sort();
+        f.debug_struct("Secrets")
+            .field("database_url", &self.database_url)
+            .field("master_key", &self.master_key)
+            .field("smtp_url", &self.smtp_url)
+            .field("valkey_url", &self.valkey_url)
+            .field("client_secrets_for", &client_ids)
+            .finish()
+    }
+}
+
+impl Config {
+    /// Parses `weldid.toml`, applies defaults, loads secrets through `env`
+    /// (the process environment in production, a map in tests) and
+    /// validates everything. All problems are reported at once.
+    pub fn from_toml_str(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Config> {
+        let raw: RawConfig =
+            toml::from_str(text).map_err(|e| Error::Config(describe_toml_error(text, &e)))?;
+        let mut problems = Problems::default();
+
+        let public = validate_public_url(&raw.public_url, &mut problems);
+        let (public_host, host_only) = public.unwrap_or_default();
+
+        if raw.listen == raw.ops_listen {
+            problems.push("listen and ops_listen must differ: the ops listener has no Host check");
+        }
+        if raw.trusted_proxy_hops > 10 {
+            problems.push("trusted_proxy_hops must be at most 10");
+        }
+
+        let branding = validate_branding(&raw.branding, &mut problems);
+        validate_mail(&raw.mail, &mut problems);
+        let passkeys = validate_passkeys(raw.passkeys, &host_only, &mut problems);
+        validate_lifetimes(raw.sessions, raw.tokens, &mut problems);
+        let issuers = resolve_issuers(raw.issuers, &mut problems);
+        let clients = validate_clients(raw.clients, &mut problems);
+        let secrets = load_secrets(&clients, env, &mut problems);
+
+        problems.into_result()?;
+        let secrets =
+            secrets.ok_or_else(|| Error::Config("secrets could not be loaded".to_owned()))?;
+        Ok(Config {
+            public_url: raw.public_url,
+            listen: raw.listen,
+            ops_listen: raw.ops_listen,
+            trusted_proxy_hops: raw.trusted_proxy_hops,
+            branding,
+            mail: raw.mail,
+            passkeys,
+            sessions: raw.sessions,
+            tokens: raw.tokens,
+            issuers,
+            clients,
+            secrets,
+            public_host,
+        })
+    }
+
+    /// Parses with secrets from the process environment.
+    pub fn from_toml_str_with_process_env(text: &str) -> Result<Config> {
+        Config::from_toml_str(text, &|name| std::env::var(name).ok())
+    }
+
+    /// `host[:port]` of `public_url`, as a `Host` header carries it. Requests
+    /// for any other host are refused (421).
+    pub fn public_host(&self) -> &str {
+        &self.public_host
+    }
+
+    /// The issuer URL (`iss`): `public_url` plus the issuer's path prefix.
+    pub fn issuer_url(&self, issuer: Issuer) -> String {
+        issuer.url(&self.public_url)
+    }
+
+    pub fn client(&self, issuer: Issuer, client_id: &str) -> Option<&ClientConfig> {
+        self.clients
+            .iter()
+            .find(|client| client.issuer == issuer && client.id == client_id)
+    }
+
+    pub fn clients_of(&self, issuer: Issuer) -> impl Iterator<Item = &ClientConfig> {
+        self.clients
+            .iter()
+            .filter(move |client| client.issuer == issuer)
+    }
+
+    pub fn issuer_policy(&self, issuer: Issuer) -> &IssuerPolicy {
+        self.issuers.get(issuer)
+    }
+}
+
+// ---- Raw TOML ----------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    public_url: String,
+    #[serde(default = "default_listen")]
+    listen: SocketAddr,
+    #[serde(default = "default_ops_listen")]
+    ops_listen: SocketAddr,
+    #[serde(default)]
+    trusted_proxy_hops: u8,
+    #[serde(default)]
+    branding: RawBranding,
+    mail: MailConfig,
+    #[serde(default)]
+    passkeys: RawPasskeys,
+    #[serde(default)]
+    sessions: SessionsConfig,
+    #[serde(default)]
+    tokens: TokensConfig,
+    #[serde(default)]
+    issuers: RawIssuers,
+    #[serde(default)]
+    clients: Vec<RawClient>,
+}
+
+fn default_listen() -> SocketAddr {
+    SocketAddr::from(([0, 0, 0, 0], 8080))
+}
+
+fn default_ops_listen() -> SocketAddr {
+    SocketAddr::from(([0, 0, 0, 0], 9090))
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawBranding {
+    product_name: String,
+    accent: String,
+    logo_path: String,
+}
+
+impl Default for RawBranding {
+    fn default() -> RawBranding {
+        RawBranding {
+            product_name: "WeldSuite".to_owned(),
+            accent: String::new(),
+            logo_path: String::new(),
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawPasskeys {
+    rp_id: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawIssuers {
+    platform: Option<RawIssuerPolicy>,
+    staff: Option<RawIssuerPolicy>,
+}
+
+/// Each key falls back to that issuer's own default, so `[issuers.staff]`
+/// with only `password_min_length` keeps staff's required MFA.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawIssuerPolicy {
+    self_registration: Option<bool>,
+    mfa: Option<MfaPolicy>,
+    password_min_length: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawClient {
+    issuer: Issuer,
+    id: String,
+    kind: ClientKind,
+    auth_method: Option<ClientAuthMethod>,
+    jwks: Option<RawJwks>,
+    #[serde(default)]
+    redirect_uris: Vec<String>,
+    #[serde(default)]
+    post_logout_redirect_uris: Vec<String>,
+    grant_types: Vec<GrantType>,
+    #[serde(default)]
+    scopes: Vec<String>,
+    #[serde(default)]
+    audience: Vec<String>,
+    #[serde(default)]
+    first_party: bool,
+    #[serde(default = "default_require_pkce")]
+    require_pkce: bool,
+    #[serde(default)]
+    id_token_alg: IdTokenAlg,
+}
+
+fn default_require_pkce() -> bool {
+    true
+}
+
+/// A JWK Set written as a TOML table, or as a JSON string (easier to paste).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawJwks {
+    Table(Jwks),
+    Json(String),
+}
+
+// ---- Validation --------------------------------------------------------------
+
+/// The parser's message and line, without the parser's quote of the
+/// offending line: a secret pasted into the file by mistake should not be
+/// repeated into logs.
+fn describe_toml_error(text: &str, error: &toml::de::Error) -> String {
+    let message = error.message().trim();
+    match error.span().and_then(|span| text.get(..span.start)) {
+        Some(before) => format!(
+            "weldid.toml line {}: {message}",
+            before.matches('\n').count() + 1
+        ),
+        None => format!("weldid.toml: {message}"),
+    }
+}
+
+#[derive(Default)]
+struct Problems(Vec<String>);
+
+impl Problems {
+    fn push(&mut self, problem: impl Into<String>) {
+        self.0.push(problem.into());
+    }
+
+    fn into_result(self) -> Result<()> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Config(self.0.join("; ")))
+        }
+    }
+}
+
+fn is_loopback(host: &Host<&str>) -> bool {
+    match host {
+        Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        Host::Ipv4(ip) => *ip == Ipv4Addr::LOCALHOST,
+        Host::Ipv6(ip) => *ip == Ipv6Addr::LOCALHOST,
+    }
+}
+
+/// Returns `(host[:port], host)` when valid.
+fn validate_public_url(raw: &str, problems: &mut Problems) -> Option<(String, String)> {
+    let Ok(url) = Url::parse(raw) else {
+        problems.push("public_url must be an absolute URL such as https://auth.example.com");
+        return None;
+    };
+    let Some(host) = url.host() else {
+        problems.push("public_url must have a host");
+        return None;
+    };
+    let mut ok = true;
+    match url.scheme() {
+        "https" => {}
+        "http" if is_loopback(&host) => {}
+        _ => {
+            problems
+                .push("public_url must use https (http only for localhost, 127.0.0.1 or [::1])");
+            ok = false;
+        }
+    }
+    if raw.ends_with('/') {
+        problems.push("public_url must not end with a slash");
+        ok = false;
+    } else if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        problems.push("public_url must not have a path, query or fragment (the staff issuer adds /staff itself)");
+        ok = false;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        problems.push("public_url must not contain credentials");
+        ok = false;
+    }
+    if ok {
+        // Lowercase host, punycode, no default port: issuer URLs are
+        // compared as exact strings by every client, so only one spelling
+        // may exist.
+        let canonical = url.as_str().trim_end_matches('/');
+        if canonical != raw {
+            problems.push(format!(
+                "public_url must be written in canonical form: {canonical}"
+            ));
+            ok = false;
+        }
+    }
+    if !ok {
+        return None;
+    }
+    let host_only = url.host_str()?.to_owned();
+    let authority = match url.port() {
+        Some(port) => format!("{host_only}:{port}"),
+        None => host_only.clone(),
+    };
+    Some((authority, host_only))
+}
+
+fn validate_branding(raw: &RawBranding, problems: &mut Problems) -> BrandingConfig {
+    let product_name = raw.product_name.trim().to_owned();
+    if product_name.is_empty()
+        || product_name.chars().count() > 64
+        || product_name.chars().any(char::is_control)
+    {
+        problems
+            .push("branding.product_name must be 1 to 64 characters without control characters");
+    }
+    let accent = Some(raw.accent.trim().to_owned()).filter(|accent| !accent.is_empty());
+    if let Some(accent) = &accent {
+        let hex = accent.strip_prefix('#').unwrap_or("");
+        if !matches!(hex.len(), 3 | 6) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            problems.push("branding.accent must be a hex colour such as #4f46e5");
+        }
+    }
+    let logo_path = Some(raw.logo_path.trim().to_owned()).filter(|path| !path.is_empty());
+    if let Some(path) = &logo_path {
+        let traverses = path.split(['/', '\\']).any(|part| part == "..");
+        if traverses || path.contains('\0') {
+            problems.push("branding.logo_path must not contain '..' or NUL");
+        }
+    }
+    BrandingConfig {
+        product_name,
+        accent,
+        logo_path,
+    }
+}
+
+fn validate_mail(mail: &MailConfig, problems: &mut Problems) {
+    let from = mail.from.trim();
+    // `Name <address>` or a bare address.
+    let address = match (from.rfind('<'), from.ends_with('>')) {
+        (Some(open), true) => from.get(open + 1..from.len() - 1),
+        (None, false) => Some(from),
+        _ => None,
+    };
+    let valid = !from.chars().any(char::is_control)
+        && address.is_some_and(|address| NormalizedEmail::parse(address).is_ok());
+    if !valid {
+        problems.push("mail.from must be an address or `Name <address>`, without line breaks");
+    }
+}
+
+fn validate_passkeys(
+    raw: RawPasskeys,
+    public_host: &str,
+    problems: &mut Problems,
+) -> PasskeysConfig {
+    let Some(rp_id) = raw.rp_id else {
+        return PasskeysConfig {
+            rp_id: public_host.to_owned(),
+        };
+    };
+    // WebAuthn: the RP id must be the origin's host or a registrable suffix
+    // of it; anything else makes every passkey ceremony fail.
+    let suffix_ok = public_host == rp_id
+        || public_host
+            .strip_suffix(rp_id.as_str())
+            .is_some_and(|prefix| prefix.ends_with('.'));
+    let well_formed = !rp_id.is_empty()
+        && !rp_id.starts_with('.')
+        && !rp_id.ends_with('.')
+        && rp_id == rp_id.to_ascii_lowercase();
+    if !public_host.is_empty() && (!suffix_ok || !well_formed) {
+        problems.push(
+            "passkeys.rp_id must be public_url's host or a parent domain of it, in lowercase",
+        );
+    }
+    PasskeysConfig { rp_id }
+}
+
+fn validate_lifetimes(sessions: SessionsConfig, tokens: TokensConfig, problems: &mut Problems) {
+    if sessions.idle_days == 0
+        || sessions.idle_days > sessions.absolute_days
+        || sessions.absolute_days > 365
+    {
+        problems.push("sessions: need 1 <= idle_days <= absolute_days <= 365");
+    }
+    // Access tokens are JWTs nobody checks back with us: keep them short.
+    if !(1..=60).contains(&tokens.access_token_minutes) {
+        problems.push("tokens.access_token_minutes must be 1 to 60");
+    }
+    if tokens.refresh_idle_days == 0
+        || tokens.refresh_idle_days > tokens.refresh_absolute_days
+        || tokens.refresh_absolute_days > 365
+    {
+        problems.push("tokens: need 1 <= refresh_idle_days <= refresh_absolute_days <= 365");
+    }
+}
+
+fn resolve_issuers(raw: RawIssuers, problems: &mut Problems) -> IssuersConfig {
+    let mut resolve = |issuer: Issuer, raw: Option<RawIssuerPolicy>| {
+        let default = IssuerPolicy::default_for(issuer);
+        let raw = raw.unwrap_or_default();
+        let policy = IssuerPolicy {
+            self_registration: raw.self_registration.unwrap_or(default.self_registration),
+            mfa: raw.mfa.unwrap_or(default.mfa),
+            password_min_length: raw
+                .password_min_length
+                .unwrap_or(default.password_min_length),
+        };
+        // NIST SP 800-63B: at least 8; and the minimum must leave room under
+        // the maximum.
+        if !(8..=PasswordPolicy::MAX_LENGTH).contains(&policy.password_min_length) {
+            problems.push(format!(
+                "issuers.{issuer}.password_min_length must be 8 to {}",
+                PasswordPolicy::MAX_LENGTH
+            ));
+        }
+        policy
+    };
+    IssuersConfig {
+        platform: resolve(Issuer::Platform, raw.platform),
+        staff: resolve(Issuer::Staff, raw.staff),
+    }
+}
+
+fn validate_clients(raw: Vec<RawClient>, problems: &mut Problems) -> Vec<ClientConfig> {
+    let mut seen: HashSet<(Issuer, String)> = HashSet::new();
+    let mut clients = Vec::with_capacity(raw.len());
+    for raw in raw {
+        let label = format!("client {}/{}", raw.issuer, raw.id);
+        if !is_valid_client_id(&raw.id) {
+            problems.push(format!(
+                "{label}: id must be 1 to 128 characters of A-Z a-z 0-9 . _ -"
+            ));
+        }
+        if !seen.insert((raw.issuer, raw.id.clone())) {
+            problems.push(format!("{label}: duplicate id for this issuer"));
+        }
+        let jwks = raw.jwks.and_then(|jwks| match jwks {
+            RawJwks::Table(jwks) => Some(jwks),
+            RawJwks::Json(json) => {
+                let parsed = serde_json::from_str::<Jwks>(&json).ok();
+                if parsed.is_none() {
+                    problems.push(format!("{label}: jwks is not a JSON Web Key Set"));
+                }
+                parsed
+            }
+        });
+        let client = ClientConfig {
+            issuer: raw.issuer,
+            id: raw.id,
+            kind: raw.kind,
+            auth_method: raw.auth_method,
+            jwks,
+            redirect_uris: raw.redirect_uris,
+            post_logout_redirect_uris: raw.post_logout_redirect_uris,
+            grant_types: raw.grant_types,
+            scopes: raw.scopes,
+            audience: raw.audience,
+            first_party: raw.first_party,
+            require_pkce: raw.require_pkce,
+            id_token_alg: raw.id_token_alg,
+        };
+        validate_client(&client, &label, problems);
+        clients.push(client);
+    }
+    clients
+}
+
+fn is_valid_client_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn validate_client(client: &ClientConfig, label: &str, problems: &mut Problems) {
+    validate_client_auth(client, label, problems);
+
+    if client.grant_types.is_empty() {
+        problems.push(format!("{label}: grant_types must not be empty"));
+    }
+    let code_flow = client.allows_grant(GrantType::AuthorizationCode);
+    if client.allows_grant(GrantType::RefreshToken) && !code_flow {
+        problems.push(format!("{label}: refresh_token needs authorization_code"));
+    }
+    if code_flow && client.redirect_uris.is_empty() {
+        problems.push(format!(
+            "{label}: authorization_code needs at least one redirect_uri"
+        ));
+    }
+    if !code_flow
+        && (!client.redirect_uris.is_empty() || !client.post_logout_redirect_uris.is_empty())
+    {
+        problems.push(format!(
+            "{label}: redirect URIs are only for authorization_code clients"
+        ));
+    }
+    for (field, uris) in [
+        ("redirect_uris", &client.redirect_uris),
+        (
+            "post_logout_redirect_uris",
+            &client.post_logout_redirect_uris,
+        ),
+    ] {
+        for uri in uris {
+            if let Err(problem) = validate_redirect_uri(uri, client.kind) {
+                problems.push(format!("{label}: {field}: {uri:?} {problem}"));
+            }
+        }
+    }
+    for scope in &client.scopes {
+        // RFC 6749 section 3.3 scope-token.
+        let valid = !scope.is_empty()
+            && scope
+                .bytes()
+                .all(|b| b == 0x21 || (0x23..=0x5b).contains(&b) || (0x5d..=0x7e).contains(&b));
+        if !valid {
+            problems.push(format!(
+                "{label}: scope {scope:?} is not a valid scope token"
+            ));
+        }
+    }
+    for audience in &client.audience {
+        if audience.is_empty()
+            || audience
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            problems.push(format!(
+                "{label}: audience {audience:?} must be a non-empty string without spaces"
+            ));
+        }
+    }
+}
+
+fn validate_client_auth(client: &ClientConfig, label: &str, problems: &mut Problems) {
+    // Without PKCE, a public client's authorization code is a bearer
+    // credential for whoever intercepts the redirect.
+    if client.is_public() && !client.require_pkce {
+        problems.push(format!(
+            "{label}: require_pkce = false is only allowed on confidential clients"
+        ));
+    }
+    match (client.kind, client.auth_method) {
+        (ClientKind::Public, Some(_)) => {
+            problems.push(format!("{label}: a public client has no auth_method"));
+        }
+        (ClientKind::Public, None) => {
+            if client.allows_grant(GrantType::ClientCredentials) {
+                problems.push(format!(
+                    "{label}: a public client cannot use client_credentials"
+                ));
+            }
+            if client.jwks.is_some() {
+                problems.push(format!("{label}: a public client has no jwks"));
+            }
+        }
+        (ClientKind::Confidential, None) => {
+            problems.push(format!("{label}: a confidential client needs auth_method"));
+        }
+        (ClientKind::Confidential, Some(ClientAuthMethod::PrivateKeyJwt)) => match &client.jwks {
+            None => problems.push(format!(
+                "{label}: private_key_jwt needs jwks with at least one key"
+            )),
+            Some(jwks) if jwks.keys.is_empty() => {
+                problems.push(format!(
+                    "{label}: private_key_jwt needs jwks with at least one key"
+                ));
+            }
+            Some(jwks) => {
+                for (index, key) in jwks.keys.iter().enumerate() {
+                    if let Err(problem) = validate_public_jwk(key) {
+                        problems.push(format!("{label}: jwks key {index}: {problem}"));
+                    }
+                }
+            }
+        },
+        (ClientKind::Confidential, Some(ClientAuthMethod::ClientSecretBasic)) => {
+            if client.jwks.is_some() {
+                problems.push(format!("{label}: jwks is only for private_key_jwt"));
+            }
+        }
+    }
+}
+
+/// A public signing key: an asymmetric key type, no private members (a
+/// private key in a config map would be leaked to everyone who can read it),
+/// and `use` = `sig` if present.
+fn validate_public_jwk(
+    key: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), &'static str> {
+    const PRIVATE_MEMBERS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];
+    match key.get("kty").and_then(serde_json::Value::as_str) {
+        Some("EC" | "RSA" | "OKP") => {}
+        _ => return Err("kty must be EC, RSA or OKP"),
+    }
+    if PRIVATE_MEMBERS
+        .iter()
+        .any(|member| key.contains_key(*member))
+    {
+        return Err("contains private key material; configure only the public key");
+    }
+    if key
+        .get("use")
+        .is_some_and(|value| value.as_str() != Some("sig"))
+    {
+        return Err("use must be sig");
+    }
+    Ok(())
+}
+
+/// Schemes that must never be a redirect target: script and local-content
+/// schemes, and the web schemes (handled separately).
+const DENIED_SCHEMES: [&str; 13] = [
+    "javascript",
+    "data",
+    "file",
+    "vbscript",
+    "blob",
+    "about",
+    "http",
+    "https",
+    "filesystem",
+    "view-source",
+    "ws",
+    "wss",
+    "ftp",
+];
+
+/// Redirect URI rules: exact strings, absolute, no fragment, no wildcard,
+/// no userinfo, no whitespace or backslashes (which URL parsers repair in
+/// different ways). `https` anywhere; `http` only to a loopback host for
+/// public (native) clients, per RFC 8252; custom schemes (mobile apps,
+/// `weldmail://sso-callback`) in lowercase, never a script or local scheme.
+fn validate_redirect_uri(uri: &str, kind: ClientKind) -> Result<(), &'static str> {
+    if uri.is_empty() || uri.len() > 2_000 {
+        return Err("must be 1 to 2000 characters");
+    }
+    if uri.contains('*') {
+        return Err("must not contain wildcards");
+    }
+    if uri
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return Err("must not contain whitespace, control characters or backslashes");
+    }
+    if uri.contains('#') {
+        return Err("must not have a fragment");
+    }
+    let scheme = uri.split_once(':').map_or("", |(scheme, _)| scheme);
+    let mut chars = scheme.chars();
+    let scheme_ok = chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '.' | '-'));
+    if !scheme_ok {
+        return Err("must start with a lowercase scheme");
+    }
+    // URL parsers repair `https:/host` and `https:host` into `https://host/`,
+    // but the redirect is sent as configured; only the plain form is allowed.
+    if matches!(scheme, "http" | "https") && !uri[scheme.len()..].starts_with("://") {
+        return Err("must start with http:// or https://");
+    }
+    let Ok(url) = Url::parse(uri) else {
+        return Err("must be an absolute URI");
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("must not contain credentials");
+    }
+    match scheme {
+        "https" => Ok(()),
+        "http" => match url.host() {
+            Some(host) if is_loopback(&host) && kind == ClientKind::Public => Ok(()),
+            _ => Err("http is only allowed to localhost, 127.0.0.1 or [::1], for public clients"),
+        },
+        denied if DENIED_SCHEMES.contains(&denied) => Err("uses a scheme that is not allowed"),
+        _ => Ok(()),
+    }
+}
+
+fn load_secrets(
+    clients: &[ClientConfig],
+    env: &dyn Fn(&str) -> Option<String>,
+    problems: &mut Problems,
+) -> Option<Secrets> {
+    let read = |name: &str| {
+        env(name)
+            .filter(|value| !value.trim().is_empty())
+            .map(Secret::new)
+    };
+    let required = |name: &str, problems: &mut Problems| {
+        let value = read(name);
+        if value.is_none() {
+            problems.push(format!("{name} is not set"));
+        }
+        value
+    };
+
+    let database_url = required("WELDID_DATABASE_URL", problems);
+    if database_url
+        .as_ref()
+        .is_some_and(|url| !has_scheme(url, &["postgres", "postgresql"]))
+    {
+        problems.push("WELDID_DATABASE_URL must be a postgres:// or postgresql:// URL");
+    }
+    let master_key = required("WELDID_MASTER_KEY", problems).and_then(|value| {
+        let key = MasterKey::from_base64(value.expose()).ok();
+        if key.is_none() {
+            problems.push("WELDID_MASTER_KEY must be 32 random bytes, base64-encoded");
+        }
+        key
+    });
+    let smtp_url = required("WELDID_SMTP_URL", problems);
+    if smtp_url
+        .as_ref()
+        .is_some_and(|url| !has_scheme(url, &["smtp", "smtps"]))
+    {
+        problems.push("WELDID_SMTP_URL must be an smtp:// or smtps:// URL");
+    }
+    let valkey_url = read("WELDID_VALKEY_URL");
+    if valkey_url.as_ref().is_some_and(|url| {
+        !has_scheme(
+            url,
+            &["redis", "rediss", "valkey", "valkeys", "redis+unix", "unix"],
+        )
+    }) {
+        problems
+            .push("WELDID_VALKEY_URL must be a redis://, rediss://, valkey:// or valkeys:// URL");
+    }
+
+    let mut client_secrets = HashMap::new();
+    let mut env_owner: HashMap<String, String> = HashMap::new();
+    for client in clients
+        .iter()
+        .filter(|c| c.auth_method == Some(ClientAuthMethod::ClientSecretBasic))
+    {
+        let name = client.secret_env_var();
+        let label = format!("{}/{}", client.issuer, client.id);
+        if let Some(other) = env_owner.insert(name.clone(), label.clone()) {
+            problems.push(format!(
+                "clients {other} and {label} would share {name}; give one another id"
+            ));
+            continue;
+        }
+        match read(&name) {
+            None => problems.push(format!(
+                "{name} is not set (client {label} uses client_secret_basic)"
+            )),
+            // A secret people can guess is no secret: require what a
+            // generator produces (32 random bytes encode to 43+ characters).
+            Some(secret) if secret.expose().chars().count() < 32 => {
+                problems.push(format!("{name} must be at least 32 characters"));
+            }
+            Some(secret) => {
+                client_secrets.insert((client.issuer, client.id.clone()), secret);
+            }
+        }
+    }
+
+    Some(Secrets {
+        database_url: database_url?,
+        master_key: master_key?,
+        smtp_url: smtp_url?,
+        valkey_url,
+        by_client: client_secrets,
+    })
+}
+
+fn has_scheme(url: &Secret, schemes: &[&str]) -> bool {
+    url.expose()
+        .trim()
+        .split_once("://")
+        .is_some_and(|(scheme, _)| {
+            schemes
+                .iter()
+                .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+        })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use base64::Engine as _;
+
+    const MASTER_KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const CLIENT_SECRET: &str = "s3cr3t-value-that-is-long-enough-1234567890";
+
+    fn env_with(extra: &[(&str, &str)]) -> HashMap<String, String> {
+        let mut env: HashMap<String, String> = [
+            (
+                "WELDID_DATABASE_URL",
+                "postgres://weldid:db-password-xyz@db:5432/weldid",
+            ),
+            ("WELDID_MASTER_KEY", MASTER_KEY),
+            (
+                "WELDID_SMTP_URL",
+                "smtps://mailer:smtp-password-xyz@smtp.example.com:465",
+            ),
+        ]
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+        for (key, value) in extra {
+            env.insert((*key).to_owned(), (*value).to_owned());
+        }
+        env
+    }
+
+    fn parse_with(text: &str, env: &HashMap<String, String>) -> Result<Config> {
+        Config::from_toml_str(text, &|name| env.get(name).cloned())
+    }
+
+    fn parse(text: &str) -> Result<Config> {
+        parse_with(
+            text,
+            &env_with(&[("WELDID_CLIENT_SECRET_WELDSUITE_LEGACY", CLIENT_SECRET)]),
+        )
+    }
+
+    fn error_of(text: &str) -> String {
+        match parse(text) {
+            Ok(_) => panic!("accepted:\n{text}"),
+            Err(Error::Config(message)) => message,
+            Err(other) => panic!("unexpected error {other:?}"),
+        }
+    }
+
+    const MINIMAL: &str = r#"
+public_url = "https://auth.example.com"
+[mail]
+from = "WeldSuite <no-reply@example.com>"
+"#;
+
+    const FULL: &str = r##"
+public_url = "https://auth.example.com"
+listen = "0.0.0.0:8080"
+ops_listen = "0.0.0.0:9090"
+trusted_proxy_hops = 1
+
+[branding]
+product_name = "WeldSuite"
+accent = "#4f46e5"
+logo_path = ""
+
+[mail]
+from = "WeldSuite <no-reply@example.com>"
+
+[passkeys]
+rp_id = "example.com"
+
+[sessions]
+idle_days = 7
+absolute_days = 30
+
+[tokens]
+access_token_minutes = 10
+refresh_idle_days = 30
+refresh_absolute_days = 90
+
+[issuers.platform]
+self_registration = true
+mfa = "optional"
+password_min_length = 10
+
+[issuers.staff]
+self_registration = false
+mfa = "required"
+password_min_length = 12
+
+[[clients]]
+issuer = "platform"
+id = "weldsuite-web"
+kind = "public"
+redirect_uris = ["https://app.example.com/auth/sso-callback", "weldmail://sso-callback", "http://127.0.0.1:3000/cb"]
+post_logout_redirect_uris = ["https://app.example.com/"]
+grant_types = ["authorization_code", "refresh_token"]
+scopes = ["openid", "profile", "email", "offline_access"]
+audience = ["weldsuite-api"]
+first_party = true
+
+[[clients]]
+issuer = "platform"
+id = "weldsuite-backend"
+kind = "confidential"
+auth_method = "private_key_jwt"
+jwks = { keys = [{ kty = "EC", crv = "P-256", x = "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU", y = "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0", use = "sig", kid = "1" }] }
+grant_types = ["client_credentials"]
+scopes = ["weldid:users.read", "weldid:users.write", "weldid:sessions", "weldid:events.read"]
+audience = ["weldid-admin"]
+
+[[clients]]
+issuer = "staff"
+id = "weldsuite.legacy"
+kind = "confidential"
+auth_method = "client_secret_basic"
+grant_types = ["client_credentials"]
+audience = ["weldid-admin"]
+"##;
+
+    #[test]
+    fn architecture_example_parses() {
+        let config = parse(FULL).unwrap();
+        assert_eq!(config.public_url, "https://auth.example.com");
+        assert_eq!(config.public_host(), "auth.example.com");
+        assert_eq!(
+            config.issuer_url(Issuer::Platform),
+            "https://auth.example.com"
+        );
+        assert_eq!(
+            config.issuer_url(Issuer::Staff),
+            "https://auth.example.com/staff"
+        );
+        assert_eq!(config.trusted_proxy_hops, 1);
+        assert_eq!(config.branding.accent.as_deref(), Some("#4f46e5"));
+        assert_eq!(config.branding.logo_path, None);
+        assert_eq!(config.passkeys.rp_id, "example.com");
+        assert_eq!(config.sessions.idle(), Duration::days(7));
+        assert_eq!(config.tokens.access_token(), Duration::minutes(10));
+        assert_eq!(config.tokens.refresh_absolute(), Duration::days(90));
+        assert_eq!(config.issuer_policy(Issuer::Staff).mfa, MfaPolicy::Required);
+        assert!(
+            config
+                .issuer_policy(Issuer::Staff)
+                .assessment_policy()
+                .require_verified_email
+        );
+        assert_eq!(
+            config
+                .issuer_policy(Issuer::Platform)
+                .password_policy()
+                .min_length,
+            10
+        );
+
+        let web = config.client(Issuer::Platform, "weldsuite-web").unwrap();
+        assert!(web.is_public());
+        assert!(web.first_party);
+        assert!(web.require_pkce, "PKCE is on by default");
+        assert_eq!(web.id_token_alg, IdTokenAlg::RS256, "RS256 by default");
+        assert!(web.has_redirect_uri("https://app.example.com/auth/sso-callback"));
+        assert!(!web.has_redirect_uri("https://app.example.com/auth/sso-callback/"));
+        assert!(!web.has_redirect_uri("https://APP.example.com/auth/sso-callback"));
+        assert!(web.has_post_logout_redirect_uri("https://app.example.com/"));
+        assert!(web.allows_grant(GrantType::RefreshToken));
+        assert!(!web.allows_grant(GrantType::ClientCredentials));
+        assert!(web.allows_scope("offline_access"));
+        assert!(
+            config.client(Issuer::Staff, "weldsuite-web").is_none(),
+            "clients are per issuer"
+        );
+
+        let backend = config
+            .client(Issuer::Platform, "weldsuite-backend")
+            .unwrap();
+        assert_eq!(backend.jwks.as_ref().unwrap().keys.len(), 1);
+
+        let legacy = config.client(Issuer::Staff, "weldsuite.legacy").unwrap();
+        assert_eq!(
+            legacy.secret_env_var(),
+            "WELDID_CLIENT_SECRET_WELDSUITE_LEGACY"
+        );
+        assert_eq!(
+            config
+                .secrets
+                .client_secret(Issuer::Staff, "weldsuite.legacy")
+                .unwrap()
+                .expose(),
+            CLIENT_SECRET
+        );
+        assert!(
+            config
+                .secrets
+                .client_secret(Issuer::Platform, "weldsuite.legacy")
+                .is_none()
+        );
+        assert_eq!(config.secrets.client_secrets().count(), 1);
+        assert_eq!(config.clients_of(Issuer::Platform).count(), 2);
+        assert!(
+            config
+                .secrets
+                .database_url
+                .expose()
+                .starts_with("postgres://")
+        );
+        assert!(config.secrets.valkey_url.is_none());
+    }
+
+    #[test]
+    fn defaults() {
+        let config = parse(MINIMAL).unwrap();
+        assert_eq!(config.listen, "0.0.0.0:8080".parse().unwrap());
+        assert_eq!(config.ops_listen, "0.0.0.0:9090".parse().unwrap());
+        assert_eq!(config.trusted_proxy_hops, 0);
+        assert_eq!(config.branding.product_name, "WeldSuite");
+        assert_eq!(config.branding.accent, None);
+        assert_eq!(config.passkeys.rp_id, "auth.example.com");
+        assert_eq!(
+            config.sessions,
+            SessionsConfig {
+                idle_days: 7,
+                absolute_days: 30
+            }
+        );
+        assert_eq!(
+            config.tokens,
+            TokensConfig {
+                access_token_minutes: 10,
+                refresh_idle_days: 30,
+                refresh_absolute_days: 90
+            }
+        );
+        assert_eq!(
+            *config.issuer_policy(Issuer::Platform),
+            IssuerPolicy::default_for(Issuer::Platform)
+        );
+        assert_eq!(
+            *config.issuer_policy(Issuer::Platform),
+            IssuerPolicy {
+                self_registration: true,
+                mfa: MfaPolicy::Optional,
+                password_min_length: 10
+            }
+        );
+        assert_eq!(
+            *config.issuer_policy(Issuer::Staff),
+            IssuerPolicy {
+                self_registration: false,
+                mfa: MfaPolicy::Required,
+                password_min_length: 12
+            }
+        );
+        assert_eq!(config.clients, Vec::new());
+    }
+
+    #[test]
+    fn partial_issuer_section_keeps_that_issuers_defaults() {
+        let config = parse(&format!(
+            "{MINIMAL}\n[issuers.staff]\npassword_min_length = 16\n"
+        ))
+        .unwrap();
+        let staff = config.issuer_policy(Issuer::Staff);
+        assert_eq!(staff.password_min_length, 16);
+        assert_eq!(staff.mfa, MfaPolicy::Required);
+        assert!(!staff.self_registration);
+    }
+
+    #[test]
+    fn unknown_keys_fail() {
+        for text in [
+            format!("public_ur = \"x\"\n{MINIMAL}"),
+            format!("{MINIMAL}\n[issuers.platform]\nmfa_policy = \"required\"\n"),
+            format!("{MINIMAL}\n[issuers.partner]\nmfa = \"required\"\n"),
+            format!("{MINIMAL}\n[sessions]\nidle_hours = 3\n"),
+            format!("{MINIMAL}\n[tokens]\naccess_token_ttl = 3\n"),
+            format!("{MINIMAL}\n[branding]\ncolour = \"#fff\"\n"),
+            format!("{MINIMAL}\n[passkeys]\nrpid = \"example.com\"\n"),
+            format!(
+                "{MINIMAL}\n[[clients]]\nissuer = \"platform\"\nid = \"x\"\nkind = \"public\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"https://a.example.com/cb\"]\nclient_secret = \"oops\"\n"
+            ),
+            MINIMAL.replace("[mail]", "[mail]\nreply_to = \"x@example.com\""),
+        ] {
+            assert!(parse(&text).is_err(), "accepted:\n{text}");
+        }
+        // Wrong enum values fail too.
+        assert!(
+            parse(&format!(
+                "{MINIMAL}\n[issuers.platform]\nmfa = \"always\"\n"
+            ))
+            .is_err()
+        );
+        assert!(
+            parse("public_url = \"https://auth.example.com\"").is_err(),
+            "[mail] is required"
+        );
+    }
+
+    #[test]
+    fn public_url_rules() {
+        for good in [
+            "https://auth.example.com",
+            "https://auth.example.com:8443",
+            "http://localhost:8080",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+        ] {
+            let config = parse(&MINIMAL.replace("https://auth.example.com", good))
+                .unwrap_or_else(|e| panic!("{good}: {e}"));
+            assert_eq!(config.public_url, good);
+        }
+        assert_eq!(
+            parse(&MINIMAL.replace("https://auth.example.com", "https://auth.example.com:8443"))
+                .unwrap()
+                .public_host(),
+            "auth.example.com:8443"
+        );
+        assert_eq!(
+            parse(&MINIMAL.replace("https://auth.example.com", "http://[::1]:8080"))
+                .unwrap()
+                .public_host(),
+            "[::1]:8080"
+        );
+        for bad in [
+            "https://auth.example.com/",
+            "https://auth.example.com/auth",
+            "https://auth.example.com?x=1",
+            "https://auth.example.com#x",
+            "http://auth.example.com",
+            "http://localhost.example.com",
+            "ftp://auth.example.com",
+            "https://user:pw@auth.example.com",
+            "https://Auth.Example.com",
+            "https://auth.example.com:443",
+            "auth.example.com",
+            "/relative",
+            "",
+        ] {
+            let message = error_of(&MINIMAL.replace("https://auth.example.com", bad));
+            assert!(message.contains("public_url"), "{bad}: {message}");
+        }
+        assert!(
+            error_of(&MINIMAL.replace("https://auth.example.com", "https://Auth.Example.com"))
+                .contains("https://auth.example.com")
+        );
+    }
+
+    #[test]
+    fn missing_or_bad_secrets_are_named_but_never_printed() {
+        let env = HashMap::new();
+        let message = match parse_with(MINIMAL, &env) {
+            Err(Error::Config(message)) => message,
+            other => panic!("{other:?}"),
+        };
+        for name in [
+            "WELDID_DATABASE_URL",
+            "WELDID_MASTER_KEY",
+            "WELDID_SMTP_URL",
+        ] {
+            assert!(message.contains(name), "{message}");
+        }
+        assert!(
+            !message.contains("WELDID_VALKEY_URL"),
+            "optional: {message}"
+        );
+
+        let env = env_with(&[
+            (
+                "WELDID_DATABASE_URL",
+                "mysql://root:db-password-xyz@db/weldid",
+            ),
+            ("WELDID_MASTER_KEY", "c2hvcnQta2V5LXZhbHVl"),
+            (
+                "WELDID_SMTP_URL",
+                "http://smtp-password-xyz@smtp.example.com",
+            ),
+            ("WELDID_VALKEY_URL", "memcached://valkey-password-xyz@cache"),
+        ]);
+        let message = match parse_with(MINIMAL, &env) {
+            Err(Error::Config(message)) => message,
+            other => panic!("{other:?}"),
+        };
+        for name in [
+            "WELDID_DATABASE_URL",
+            "WELDID_MASTER_KEY",
+            "WELDID_SMTP_URL",
+            "WELDID_VALKEY_URL",
+        ] {
+            assert!(message.contains(name), "{message}");
+        }
+        for secret in [
+            "db-password-xyz",
+            "c2hvcnQta2V5LXZhbHVl",
+            "smtp-password-xyz",
+            "valkey-password-xyz",
+        ] {
+            assert!(!message.contains(secret), "leaked {secret}: {message}");
+        }
+
+        // Empty values count as unset.
+        let env = env_with(&[("WELDID_SMTP_URL", "  ")]);
+        assert!(
+            matches!(parse_with(MINIMAL, &env), Err(Error::Config(m)) if m.contains("WELDID_SMTP_URL is not set"))
+        );
+
+        let env = env_with(&[(
+            "WELDID_VALKEY_URL",
+            "rediss://:valkey-password-xyz@cache:6380",
+        )]);
+        let config = parse_with(MINIMAL, &env).unwrap();
+        assert!(config.secrets.valkey_url.is_some());
+    }
+
+    #[test]
+    fn debug_output_contains_no_secrets() {
+        let env = env_with(&[
+            (
+                "WELDID_VALKEY_URL",
+                "rediss://:valkey-password-xyz@cache:6380",
+            ),
+            ("WELDID_CLIENT_SECRET_WELDSUITE_LEGACY", CLIENT_SECRET),
+        ]);
+        let config = parse_with(FULL, &env).unwrap();
+        let printed = format!("{config:?} {:?} {:#?}", config.secrets, config);
+        let key_bytes = base64::engine::general_purpose::STANDARD
+            .decode(MASTER_KEY)
+            .unwrap();
+        for secret in [
+            "db-password-xyz",
+            "smtp-password-xyz",
+            "valkey-password-xyz",
+            CLIENT_SECRET,
+            MASTER_KEY,
+            &format!("{key_bytes:?}")[1..20],
+        ] {
+            assert!(!printed.contains(secret), "leaked {secret}");
+        }
+        assert!(printed.contains("redacted"));
+        assert!(
+            printed.contains("staff/weldsuite.legacy"),
+            "client ids are not secret"
+        );
+    }
+
+    fn client(body: &str) -> String {
+        format!("{MINIMAL}\n[[clients]]\n{body}\n")
+    }
+
+    const PUBLIC: &str = "issuer = \"platform\"\nid = \"app\"\nkind = \"public\"\ngrant_types = [\"authorization_code\"]";
+
+    fn with_redirect(uri: &str) -> String {
+        client(&format!(
+            "{PUBLIC}\nredirect_uris = [{}]",
+            toml::Value::String(uri.to_owned())
+        ))
+    }
+
+    #[test]
+    fn redirect_uri_rules() {
+        for good in [
+            "https://app.example.com/auth/sso-callback",
+            "https://app.example.com/cb?tenant=a",
+            "https://127.0.0.1/cb",
+            "http://localhost:3000/cb",
+            "http://127.0.0.1:51234/cb",
+            "http://[::1]:51234/cb",
+            "weldmail://sso-callback",
+            "com.example.app:/oauth2redirect",
+            "x-my.app+1://cb",
+        ] {
+            parse(&with_redirect(good)).unwrap_or_else(|e| panic!("{good}: {e}"));
+        }
+        for bad in [
+            "",
+            "/relative/cb",
+            "app.example.com/cb",
+            "https://*.example.com/cb",
+            "https://app.example.com/*",
+            "https://app.example.com/cb#frag",
+            "https://app.example.com/cb#",
+            "https://user:pw@app.example.com/cb",
+            "https://app.example.com\\@evil.com/cb",
+            "https://app.example.com/c b",
+            "https://app.example.com/cb\n",
+            "http://app.example.com/cb",
+            "http://localhost.evil.com/cb",
+            "http://127.0.0.2/cb",
+            "HTTPS://app.example.com/cb",
+            "Weldmail://sso-callback",
+            "javascript:alert(1)",
+            "javascript://%0aalert(1)",
+            "data:text/html,hi",
+            "file:///etc/passwd",
+            "vbscript:msgbox",
+            "blob:https://app.example.com/x",
+            "about:blank",
+            "view-source:https://app.example.com",
+            "https:/app.example.com/cb",
+            "https:app.example.com/cb",
+            "http:/localhost:3000/cb",
+            "1app://cb",
+            "we!rd://cb",
+        ] {
+            let message = error_of(&with_redirect(bad));
+            assert!(message.contains("redirect_uris"), "{bad}: {message}");
+        }
+    }
+
+    #[test]
+    fn http_loopback_is_for_public_clients_only() {
+        let text = client(
+            "issuer = \"platform\"\nid = \"weldsuite.legacy\"\nkind = \"confidential\"\nauth_method = \"client_secret_basic\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"http://localhost:3000/cb\"]",
+        );
+        assert!(error_of(&text).contains("http is only allowed"));
+    }
+
+    #[test]
+    fn post_logout_redirect_uris_follow_the_same_rules() {
+        let text = client(&format!(
+            "{PUBLIC}\nredirect_uris = [\"https://app.example.com/cb\"]\npost_logout_redirect_uris = [\"https://*.example.com/\"]"
+        ));
+        assert!(error_of(&text).contains("post_logout_redirect_uris"));
+    }
+
+    #[test]
+    fn client_kind_rules() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"public\"\nauth_method = \"client_secret_basic\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"https://a.example.com/cb\"]",
+                "no auth_method",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"public\"\ngrant_types = [\"client_credentials\"]",
+                "cannot use client_credentials",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"confidential\"\ngrant_types = [\"client_credentials\"]",
+                "needs auth_method",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"confidential\"\nauth_method = \"private_key_jwt\"\ngrant_types = [\"client_credentials\"]",
+                "at least one key",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"confidential\"\nauth_method = \"private_key_jwt\"\njwks = { keys = [] }\ngrant_types = [\"client_credentials\"]",
+                "at least one key",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"confidential\"\nauth_method = \"client_secret_basic\"\ngrant_types = [\"client_credentials\"]",
+                "WELDID_CLIENT_SECRET_APP is not set",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"public\"\ngrant_types = []",
+                "grant_types must not be empty",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"public\"\ngrant_types = [\"refresh_token\"]",
+                "refresh_token needs authorization_code",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"public\"\ngrant_types = [\"authorization_code\"]",
+                "at least one redirect_uri",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"confidential\"\nauth_method = \"private_key_jwt\"\njwks = { keys = [{ kty = \"EC\", crv = \"P-256\", x = \"a\", y = \"b\" }] }\ngrant_types = [\"client_credentials\"]\nredirect_uris = [\"https://a.example.com/cb\"]",
+                "only for authorization_code clients",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"has space\"\nkind = \"public\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"https://a.example.com/cb\"]",
+                "id must be",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"\"\nkind = \"public\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"https://a.example.com/cb\"]",
+                "id must be",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"public\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"https://a.example.com/cb\"]\nscopes = [\"open id\"]",
+                "valid scope token",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"public\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"https://a.example.com/cb\"]\naudience = [\"\"]",
+                "audience",
+            ),
+        ];
+        for (body, expected) in cases {
+            let message = error_of(&client(body));
+            assert!(
+                message.contains(expected),
+                "expected {expected:?} in {message:?} for\n{body}"
+            );
+        }
+        // Unknown issuer and kind fail at parse time.
+        assert!(parse(&client("issuer = \"partner\"\nid = \"app\"\nkind = \"public\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"https://a.example.com/cb\"]")).is_err());
+        assert!(parse(&client("issuer = \"platform\"\nid = \"app\"\nkind = \"secret\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"https://a.example.com/cb\"]")).is_err());
+        assert!(parse(&client("issuer = \"platform\"\nid = \"app\"\nkind = \"public\"\ngrant_types = [\"implicit\"]\nredirect_uris = [\"https://a.example.com/cb\"]")).is_err());
+    }
+
+    #[test]
+    fn pkce_can_be_turned_off_only_for_confidential_clients() {
+        let public = format!("{PUBLIC}\nredirect_uris = [\"https://a.example.com/cb\"]");
+        let message = error_of(&client(&format!("{public}\nrequire_pkce = false")));
+        assert!(message.contains("require_pkce"), "{message}");
+        let config = parse(&client(&format!("{public}\nrequire_pkce = true"))).unwrap();
+        assert!(config.client(Issuer::Platform, "app").unwrap().require_pkce);
+
+        let confidential = "issuer = \"staff\"\nid = \"weldsuite.legacy\"\nkind = \"confidential\"\nauth_method = \"client_secret_basic\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"https://rp.example.com/cb\"]";
+        let config = parse(&client(&format!("{confidential}\nrequire_pkce = false"))).unwrap();
+        let rp = config.client(Issuer::Staff, "weldsuite.legacy").unwrap();
+        assert!(!rp.require_pkce);
+        let config = parse(&client(confidential)).unwrap();
+        assert!(
+            config
+                .client(Issuer::Staff, "weldsuite.legacy")
+                .unwrap()
+                .require_pkce,
+            "on unless turned off"
+        );
+    }
+
+    #[test]
+    fn id_token_alg() {
+        let public = format!("{PUBLIC}\nredirect_uris = [\"https://a.example.com/cb\"]");
+        let config = parse(&client(&format!("{public}\nid_token_alg = \"ES256\""))).unwrap();
+        let app = config.client(Issuer::Platform, "app").unwrap();
+        assert_eq!(app.id_token_alg, IdTokenAlg::ES256);
+        assert_eq!(app.id_token_alg.as_str(), "ES256");
+        let config = parse(&client(&format!("{public}\nid_token_alg = \"RS256\""))).unwrap();
+        assert_eq!(
+            config.client(Issuer::Platform, "app").unwrap().id_token_alg,
+            IdTokenAlg::RS256
+        );
+        assert_eq!(IdTokenAlg::default().as_str(), "RS256");
+        // Only the two algorithms the server signs with; never `none` or HMAC.
+        for bad in ["HS256", "none", "rs256", "PS256", ""] {
+            let text = client(&format!("{public}\nid_token_alg = \"{bad}\""));
+            assert!(parse(&text).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn jwks_must_hold_public_signing_keys() {
+        let body = |jwks: &str| {
+            client(&format!(
+                "issuer = \"platform\"\nid = \"svc\"\nkind = \"confidential\"\nauth_method = \"private_key_jwt\"\njwks = {jwks}\ngrant_types = [\"client_credentials\"]"
+            ))
+        };
+        let message = error_of(&body(
+            "{ keys = [{ kty = \"EC\", crv = \"P-256\", x = \"a\", y = \"b\", d = \"private-scalar-xyz\" }] }",
+        ));
+        assert!(message.contains("private key material"), "{message}");
+        assert!(!message.contains("private-scalar-xyz"), "{message}");
+        assert!(
+            error_of(&body("{ keys = [{ kty = \"oct\", k = \"c2VjcmV0\" }] }")).contains("kty")
+        );
+        assert!(error_of(&body("{ keys = [{ crv = \"P-256\" }] }")).contains("kty"));
+        assert!(
+            error_of(&body(
+                "{ keys = [{ kty = \"RSA\", n = \"a\", e = \"AQAB\", use = \"enc\" }] }"
+            ))
+            .contains("use must be sig")
+        );
+        // A JSON string works as well as a table.
+        let json = r#"'{"keys":[{"kty":"OKP","crv":"Ed25519","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}]}'"#;
+        let config = parse(&body(json)).unwrap();
+        assert_eq!(
+            config
+                .client(Issuer::Platform, "svc")
+                .unwrap()
+                .jwks
+                .as_ref()
+                .unwrap()
+                .keys[0]["kty"],
+            "OKP"
+        );
+        assert!(error_of(&body("'not json'")).contains("not a JSON Web Key Set"));
+    }
+
+    #[test]
+    fn duplicate_ids_and_secret_collisions() {
+        let web = "issuer = \"platform\"\nid = \"app\"\nkind = \"public\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"https://a.example.com/cb\"]";
+        let text = format!("{}\n[[clients]]\n{web}\n", client(web));
+        assert!(error_of(&text).contains("duplicate id"));
+        // The same id under the other issuer is a different client.
+        let staff = web.replace("platform", "staff");
+        assert!(parse(&format!("{}\n[[clients]]\n{staff}\n", client(web))).is_ok());
+
+        // Two secret clients whose ids map to one variable.
+        let secret = |issuer: &str, id: &str| {
+            format!(
+                "[[clients]]\nissuer = \"{issuer}\"\nid = \"{id}\"\nkind = \"confidential\"\nauth_method = \"client_secret_basic\"\ngrant_types = [\"client_credentials\"]\n"
+            )
+        };
+        let env = env_with(&[("WELDID_CLIENT_SECRET_SVC_A", CLIENT_SECRET)]);
+        for text in [
+            format!(
+                "{MINIMAL}\n{}\n{}",
+                secret("platform", "svc.a"),
+                secret("platform", "svc_a")
+            ),
+            format!(
+                "{MINIMAL}\n{}\n{}",
+                secret("platform", "svc-a"),
+                secret("staff", "svc-a")
+            ),
+        ] {
+            assert!(
+                matches!(parse_with(&text, &env), Err(Error::Config(m)) if m.contains("would share WELDID_CLIENT_SECRET_SVC_A"))
+            );
+        }
+        // A short secret is refused, and not echoed.
+        let env = env_with(&[("WELDID_CLIENT_SECRET_SVC_A", "short-secret-xyz")]);
+        let text = format!("{MINIMAL}\n{}", secret("platform", "svc-a"));
+        match parse_with(&text, &env) {
+            Err(Error::Config(message)) => {
+                assert!(message.contains("at least 32 characters"), "{message}");
+                assert!(!message.contains("short-secret-xyz"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn lifetime_issuer_and_listener_validation() {
+        for (text, expected) in [
+            (
+                format!("{MINIMAL}\n[sessions]\nidle_days = 40\nabsolute_days = 30\n"),
+                "sessions",
+            ),
+            (
+                format!("{MINIMAL}\n[sessions]\nidle_days = 0\n"),
+                "sessions",
+            ),
+            (
+                format!("{MINIMAL}\n[tokens]\naccess_token_minutes = 0\n"),
+                "access_token_minutes",
+            ),
+            (
+                format!("{MINIMAL}\n[tokens]\naccess_token_minutes = 600\n"),
+                "access_token_minutes",
+            ),
+            (
+                format!("{MINIMAL}\n[tokens]\nrefresh_idle_days = 100\n"),
+                "refresh_idle_days",
+            ),
+            (
+                format!("{MINIMAL}\n[issuers.platform]\npassword_min_length = 6\n"),
+                "password_min_length",
+            ),
+            (
+                format!("{MINIMAL}\n[issuers.staff]\npassword_min_length = 300\n"),
+                "password_min_length",
+            ),
+            (
+                format!("listen = \"0.0.0.0:9090\"\n{MINIMAL}"),
+                "ops_listen",
+            ),
+            (
+                format!("trusted_proxy_hops = 11\n{MINIMAL}"),
+                "trusted_proxy_hops",
+            ),
+        ] {
+            let message = error_of(&text);
+            assert!(
+                message.contains(expected),
+                "expected {expected:?} in {message:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn branding_passkeys_and_mail_validation() {
+        for (text, expected) in [
+            (
+                format!("{MINIMAL}\n[branding]\naccent = \"red; background: url(x)\"\n"),
+                "accent",
+            ),
+            (
+                format!("{MINIMAL}\n[branding]\naccent = \"#12345\"\n"),
+                "accent",
+            ),
+            (
+                format!("{MINIMAL}\n[branding]\nproduct_name = \"\"\n"),
+                "product_name",
+            ),
+            (
+                format!("{MINIMAL}\n[branding]\nlogo_path = \"../../etc/passwd\"\n"),
+                "logo_path",
+            ),
+            (
+                format!("{MINIMAL}\n[passkeys]\nrp_id = \"evil.com\"\n"),
+                "rp_id",
+            ),
+            (
+                format!("{MINIMAL}\n[passkeys]\nrp_id = \"ple.com\"\n"),
+                "rp_id",
+            ),
+            (
+                format!("{MINIMAL}\n[passkeys]\nrp_id = \"Example.com\"\n"),
+                "rp_id",
+            ),
+            (
+                MINIMAL.replace("WeldSuite <no-reply@example.com>", "no-reply"),
+                "mail.from",
+            ),
+            (
+                MINIMAL.replace(
+                    "WeldSuite <no-reply@example.com>",
+                    "WeldSuite <no-reply@example.com",
+                ),
+                "mail.from",
+            ),
+            (
+                MINIMAL.replace(
+                    "WeldSuite <no-reply@example.com>",
+                    "WeldSuite\\r\\nBcc: x@evil.com <no-reply@example.com>",
+                ),
+                "mail.from",
+            ),
+        ] {
+            let message = error_of(&text);
+            assert!(
+                message.contains(expected),
+                "expected {expected:?} in {message:?}"
+            );
+        }
+        assert!(
+            parse(&MINIMAL.replace("WeldSuite <no-reply@example.com>", "no-reply@example.com"))
+                .is_ok()
+        );
+        assert!(
+            parse(&format!(
+                "{MINIMAL}\n[branding]\naccent = \"#FFF\"\nlogo_path = \"/branding/logo.svg\"\n"
+            ))
+            .is_ok()
+        );
+        assert!(
+            parse(&format!(
+                "{MINIMAL}\n[passkeys]\nrp_id = \"auth.example.com\"\n"
+            ))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn all_problems_are_reported_together() {
+        let text = format!(
+            "{MINIMAL}\n[tokens]\naccess_token_minutes = 0\n[branding]\naccent = \"nope\"\n"
+        );
+        let message = parse_with(&text, &HashMap::new())
+            .err()
+            .map(|e| e.to_string())
+            .unwrap();
+        assert!(
+            message.contains("access_token_minutes")
+                && message.contains("accent")
+                && message.contains("WELDID_DATABASE_URL"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn secret_env_var_names() {
+        assert_eq!(
+            client_secret_env_var("weldsuite-backend"),
+            "WELDID_CLIENT_SECRET_WELDSUITE_BACKEND"
+        );
+        assert_eq!(
+            client_secret_env_var("a.b_c-D9"),
+            "WELDID_CLIENT_SECRET_A_B_C_D9"
+        );
+    }
+
+    #[test]
+    fn secret_debug_is_redacted() {
+        let secret = Secret::new("hunter2-value".to_owned());
+        assert_eq!(format!("{secret:?}"), "Secret(<redacted>)");
+        assert_eq!(secret.expose(), "hunter2-value");
+    }
+}

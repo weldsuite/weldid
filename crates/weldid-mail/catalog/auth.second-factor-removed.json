@@ -1,0 +1,79 @@
+{
+  "$comment": "Hand-written in the format of weldsuite/rust/catalogs/emails/templates (which `pnpm rust:emails` exports from the React Email templates in packages/core/emails), from the same building blocks (Kicker, Heading, Paragraph, Code, Details) and wrapped in the same layout (layouts.json). AGPL-3.0, same owner. A follow-up exports these templates from @weldsuite/emails instead of hand-writing them; until then, keep the markup identical to the export.",
+  "fields": [
+    "product_name"
+  ],
+  "flags": [
+    "authenticator_app",
+    "passkey",
+    "recovery_codes"
+  ],
+  "id": "auth.second-factor-removed",
+  "multiline": [],
+  "variants": {
+    "en": {
+      "authenticator_app": {
+        "footer": null,
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Security</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Authenticator app removed</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">An authenticator app was removed from your {{ product_name }} account. Its codes no longer work for signing in.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">If you didn&#x27;t do this, change your password right away and check the security settings of your account.</p>",
+        "preview": "An authenticator app was removed from your account.",
+        "subject": "An authenticator app was removed from your {{ product_name }} account",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nSecurity\n\nAuthenticator app removed\n\nAn authenticator app was removed from your {{ product_name|collapse }} account. Its codes no longer work for signing in.\n\nIf you didn't do this, change your password right away and check the security settings of your account.\n\nSent via WeldSuite",
+          "workspace_logo": "Security\n\nAuthenticator app removed\n\nAn authenticator app was removed from your {{ product_name|collapse }} account. Its codes no longer work for signing in.\n\nIf you didn't do this, change your password right away and check the security settings of your account.\n\nSent via WeldSuite"
+        }
+      },
+      "passkey": {
+        "footer": null,
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Security</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Passkey removed</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">A passkey was removed from your {{ product_name }} account. It can no longer be used to sign in.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">If you didn&#x27;t do this, change your password right away and check the security settings of your account.</p>",
+        "preview": "A passkey was removed from your account.",
+        "subject": "A passkey was removed from your {{ product_name }} account",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nSecurity\n\nPasskey removed\n\nA passkey was removed from your {{ product_name|collapse }} account. It can no longer be used to sign in.\n\nIf you didn't do this, change your password right away and check the security settings of your account.\n\nSent via WeldSuite",
+          "workspace_logo": "Security\n\nPasskey removed\n\nA passkey was removed from your {{ product_name|collapse }} account. It can no longer be used to sign in.\n\nIf you didn't do this, change your password right away and check the security settings of your account.\n\nSent via WeldSuite"
+        }
+      },
+      "recovery_codes": {
+        "footer": null,
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Security</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Recovery codes removed</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">The recovery codes of your {{ product_name }} account were removed. They can no longer be used to sign in.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">If you didn&#x27;t do this, change your password right away and check the security settings of your account.</p>",
+        "preview": "Your recovery codes were removed.",
+        "subject": "The recovery codes of your {{ product_name }} account were removed",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nSecurity\n\nRecovery codes removed\n\nThe recovery codes of your {{ product_name|collapse }} account were removed. They can no longer be used to sign in.\n\nIf you didn't do this, change your password right away and check the security settings of your account.\n\nSent via WeldSuite",
+          "workspace_logo": "Security\n\nRecovery codes removed\n\nThe recovery codes of your {{ product_name|collapse }} account were removed. They can no longer be used to sign in.\n\nIf you didn't do this, change your password right away and check the security settings of your account.\n\nSent via WeldSuite"
+        }
+      }
+    },
+    "nl": {
+      "authenticator_app": {
+        "footer": null,
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Beveiliging</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Authenticator-app verwijderd</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Er is een authenticator-app uit je {{ product_name }}-account verwijderd. De codes uit die app werken niet meer om in te loggen.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Heb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.</p>",
+        "preview": "Er is een authenticator-app uit je account verwijderd.",
+        "subject": "Er is een authenticator-app verwijderd uit je {{ product_name }}-account",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nBeveiliging\n\nAuthenticator-app verwijderd\n\nEr is een authenticator-app uit je {{ product_name|collapse }}-account verwijderd. De codes uit die app werken niet meer om in te loggen.\n\nHeb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.\n\nVerzonden via WeldSuite",
+          "workspace_logo": "Beveiliging\n\nAuthenticator-app verwijderd\n\nEr is een authenticator-app uit je {{ product_name|collapse }}-account verwijderd. De codes uit die app werken niet meer om in te loggen.\n\nHeb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.\n\nVerzonden via WeldSuite"
+        }
+      },
+      "passkey": {
+        "footer": null,
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Beveiliging</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Passkey verwijderd</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Er is een passkey uit je {{ product_name }}-account verwijderd. Je kunt er niet meer mee inloggen.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Heb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.</p>",
+        "preview": "Er is een passkey uit je account verwijderd.",
+        "subject": "Er is een passkey verwijderd uit je {{ product_name }}-account",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nBeveiliging\n\nPasskey verwijderd\n\nEr is een passkey uit je {{ product_name|collapse }}-account verwijderd. Je kunt er niet meer mee inloggen.\n\nHeb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.\n\nVerzonden via WeldSuite",
+          "workspace_logo": "Beveiliging\n\nPasskey verwijderd\n\nEr is een passkey uit je {{ product_name|collapse }}-account verwijderd. Je kunt er niet meer mee inloggen.\n\nHeb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.\n\nVerzonden via WeldSuite"
+        }
+      },
+      "recovery_codes": {
+        "footer": null,
+        "html": "<p style=\"font-size:14px;line-height:1.6;margin:0 0 8px;color:#71717a;margin-top:0;margin-right:0;margin-bottom:8px;margin-left:0\">Beveiliging</p><h1 style=\"margin:0 0 24px;font-size:24px;line-height:1.25;font-weight:600;letter-spacing:-0.02em;color:#09090b;text-decoration:none\">Herstelcodes verwijderd</h1><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">De herstelcodes van je {{ product_name }}-account zijn verwijderd. Je kunt er niet meer mee inloggen.</p><p style=\"font-size:15px;line-height:1.6;margin:0 0 16px;color:#3f3f46;margin-top:0;margin-right:0;margin-bottom:16px;margin-left:0\">Heb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.</p>",
+        "preview": "Je herstelcodes zijn verwijderd.",
+        "subject": "De herstelcodes van je {{ product_name }}-account zijn verwijderd",
+        "text": {
+          "workspace": "{{ __brand_name|collapse }}\n\nBeveiliging\n\nHerstelcodes verwijderd\n\nDe herstelcodes van je {{ product_name|collapse }}-account zijn verwijderd. Je kunt er niet meer mee inloggen.\n\nHeb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.\n\nVerzonden via WeldSuite",
+          "workspace_logo": "Beveiliging\n\nHerstelcodes verwijderd\n\nDe herstelcodes van je {{ product_name|collapse }}-account zijn verwijderd. Je kunt er niet meer mee inloggen.\n\nHeb je dit niet zelf gedaan? Wijzig dan direct je wachtwoord en controleer de beveiligingsinstellingen van je account.\n\nVerzonden via WeldSuite"
+        }
+      }
+    }
+  }
+}

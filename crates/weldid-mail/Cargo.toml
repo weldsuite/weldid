@@ -16,4 +16,9 @@ minijinja.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+time.workspace = true
+# The SMTP pool's upkeep task needs a Tokio runtime; `SmtpMailer::from_url`
+# checks for one instead of letting lettre panic.
+tokio.workspace = true
 tracing.workspace = true
+url.workspace = true
