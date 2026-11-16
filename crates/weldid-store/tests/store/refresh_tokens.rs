@@ -1,0 +1,301 @@
+use time::Duration;
+use weldid_core::ids::RefreshTokenId;
+use weldid_store::Issuer;
+use weldid_store::refresh_tokens::{RotateResult, Rotation};
+use weldid_store::testing::TestDb;
+
+use crate::support::{hash, is_revoked, minutes, refresh_token, signed_in_session, t0, user};
+
+const P: Issuer = Issuer::Platform;
+const CLIENT: &str = "weldsuite-web";
+
+fn rotation(idle_expires_at: time::OffsetDateTime) -> Rotation {
+    Rotation {
+        id: RefreshTokenId::generate(),
+        token_hash: hash(),
+        idle_expires_at,
+    }
+}
+
+#[tokio::test]
+async fn rotation_replaces_the_token_within_the_family() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let (session, _) = signed_in_session(s, P, &ada).await;
+    let old = refresh_token(s, P, &ada, Some(&session.id)).await;
+    let at = t0() + minutes(10);
+    let next = rotation(at + Duration::days(30));
+
+    let RotateResult::Rotated(new) = s
+        .rotate_refresh_token(s.pool(), P, &old.token_hash, CLIENT, &next, at)
+        .await
+        .unwrap()
+    else {
+        panic!("rotation");
+    };
+    assert_eq!(new.id, next.id);
+    assert_eq!(new.family_id, old.family_id);
+    assert_eq!(new.expires_at, old.expires_at);
+    assert_eq!(new.idle_expires_at, at + Duration::days(30));
+    assert_eq!(new.session_id.as_ref(), Some(&session.id));
+    assert_eq!(
+        (new.scope.as_str(), new.amr.clone(), new.auth_time),
+        (old.scope.as_str(), old.amr.clone(), old.auth_time)
+    );
+    assert!(
+        s.find_active_refresh_token(P, &old.token_hash, at)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        s.find_active_refresh_token(P, &new.token_hash, at)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // The idle expiry never passes the family's absolute expiry.
+    let late = t0() + Duration::days(20);
+    let capped = rotation(late + Duration::days(80));
+    let RotateResult::Rotated(last) = s
+        .rotate_refresh_token(s.pool(), P, &new.token_hash, CLIENT, &capped, late)
+        .await
+        .unwrap()
+    else {
+        panic!("rotation");
+    };
+    assert_eq!(last.idle_expires_at, old.expires_at);
+}
+
+#[tokio::test]
+async fn reusing_a_rotated_token_revokes_the_family() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let old = refresh_token(s, P, &ada, None).await;
+    let other_family = refresh_token(s, P, &ada, None).await;
+    let RotateResult::Rotated(new) = s
+        .rotate_refresh_token(
+            s.pool(),
+            P,
+            &old.token_hash,
+            CLIENT,
+            &rotation(t0() + minutes(60)),
+            t0(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("rotation");
+    };
+
+    let replay = s
+        .rotate_refresh_token(
+            s.pool(),
+            P,
+            &old.token_hash,
+            CLIENT,
+            &rotation(t0() + minutes(60)),
+            t0(),
+        )
+        .await
+        .unwrap();
+    let RotateResult::ReuseDetected {
+        family_id, user_id, ..
+    } = replay
+    else {
+        panic!("reuse expected, got {replay:?}");
+    };
+    assert_eq!(
+        (family_id, user_id),
+        (old.family_id.clone(), ada.id.clone())
+    );
+    assert!(is_revoked(s, &new.id).await);
+    assert!(
+        s.find_active_refresh_token(P, &new.token_hash, t0())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!is_revoked(s, &other_family.id).await);
+
+    // The legitimate holder of the successor is out too.
+    let after = s
+        .rotate_refresh_token(
+            s.pool(),
+            P,
+            &new.token_hash,
+            CLIENT,
+            &rotation(t0() + minutes(60)),
+            t0(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(after, RotateResult::ReuseDetected { .. }),
+        "{after:?}"
+    );
+}
+
+#[tokio::test]
+async fn presenting_a_revoked_token_revokes_the_family() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let token = refresh_token(s, P, &ada, None).await;
+    assert_eq!(
+        s.revoke_refresh_token(s.pool(), P, &token.token_hash, CLIENT, t0())
+            .await
+            .unwrap(),
+        Some(token.family_id.clone())
+    );
+    let outcome = s
+        .rotate_refresh_token(
+            s.pool(),
+            P,
+            &token.token_hash,
+            CLIENT,
+            &rotation(t0() + minutes(60)),
+            t0(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, RotateResult::ReuseDetected { .. }),
+        "{outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn expired_unknown_or_foreign_tokens_change_nothing() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let token = refresh_token(s, P, &ada, None).await;
+    let next = rotation(t0() + minutes(60));
+
+    let unknown = s
+        .rotate_refresh_token(s.pool(), P, &hash(), CLIENT, &next, t0())
+        .await
+        .unwrap();
+    assert!(matches!(unknown, RotateResult::NotFound));
+    let foreign = s
+        .rotate_refresh_token(s.pool(), P, &token.token_hash, "other-client", &next, t0())
+        .await
+        .unwrap();
+    assert!(matches!(foreign, RotateResult::NotFound));
+    let idle_expired = t0() + Duration::days(30);
+    let expired = s
+        .rotate_refresh_token(s.pool(), P, &token.token_hash, CLIENT, &next, idle_expired)
+        .await
+        .unwrap();
+    assert!(matches!(expired, RotateResult::NotFound));
+
+    assert!(
+        s.find_active_refresh_token(P, &token.token_hash, t0())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        s.find_active_refresh_token(P, &token.token_hash, idle_expired)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        s.revoke_refresh_token(s.pool(), P, &token.token_hash, "other-client", t0())
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(!is_revoked(s, &token.id).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_rotations_of_one_token_rotate_it_once() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let token = refresh_token(s, P, &ada, None).await;
+    let tasks: Vec<_> = (0..5)
+        .map(|_| {
+            let (s, presented) = (s.clone(), token.token_hash.clone());
+            tokio::spawn(async move {
+                s.rotate_refresh_token(
+                    s.pool(),
+                    P,
+                    &presented,
+                    CLIENT,
+                    &rotation(t0() + minutes(60)),
+                    t0(),
+                )
+                .await
+                .unwrap()
+            })
+        })
+        .collect();
+    let mut rotated = 0;
+    for task in tasks {
+        match task.await.unwrap() {
+            RotateResult::Rotated(_) => rotated += 1,
+            RotateResult::ReuseDetected { .. } => {}
+            RotateResult::NotFound => panic!("the token exists"),
+        }
+    }
+    assert_eq!(rotated, 1);
+    // The racing replays revoked the family, the new token included.
+    let live: i64 = sqlx::query_scalar(
+        "select count(*) from refresh_tokens where family_id = $1 and revoked_at is null",
+    )
+    .bind(token.family_id.as_str())
+    .fetch_one(s.pool())
+    .await
+    .unwrap();
+    assert_eq!(live, 0);
+}
+
+#[tokio::test]
+async fn bulk_revocations() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let bob = user(s, P, "bob@example.com").await;
+    let (session, _) = signed_in_session(s, P, &ada).await;
+    let in_session = refresh_token(s, P, &ada, Some(&session.id)).await;
+    let detached = refresh_token(s, P, &ada, None).await;
+    let bobs = refresh_token(s, P, &bob, None).await;
+
+    assert_eq!(
+        s.revoke_refresh_tokens_for_session(s.pool(), P, &session.id, t0())
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(is_revoked(s, &in_session.id).await);
+    assert!(!is_revoked(s, &detached.id).await);
+
+    assert_eq!(
+        s.revoke_refresh_family(s.pool(), P, &detached.family_id, t0())
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(is_revoked(s, &detached.id).await);
+
+    let another = refresh_token(s, P, &ada, None).await;
+    assert_eq!(
+        s.revoke_refresh_tokens_for_user(s.pool(), P, &ada.id, t0())
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(is_revoked(s, &another.id).await);
+    assert!(!is_revoked(s, &bobs.id).await);
+    assert!(
+        !format!("{another:?}").contains("token_hash"),
+        "Debug leaves the hash out"
+    );
+}

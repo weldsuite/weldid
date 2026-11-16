@@ -9,6 +9,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The test database harness (`weldid_store::testing`). Other crates enable it
+# from their dev-dependencies; this crate's own tests get it through the
+# dev-dependency on itself below.
+testing = ["dep:postgresql_embedded", "dep:tokio"]
+
 [dependencies]
 weldid-core.workspace = true
 sqlx.workspace = true
@@ -17,3 +23,9 @@ serde_json.workspace = true
 time.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+tokio = { workspace = true, optional = true }
+postgresql_embedded = { version = "0.22.0", default-features = false, features = ["tokio", "theseus", "tls-rustls-aws-lc-rs"], optional = true }
+
+[dev-dependencies]
+weldid-store = { path = ".", features = ["testing"] }
+tokio.workspace = true

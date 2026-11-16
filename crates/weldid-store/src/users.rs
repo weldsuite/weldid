@@ -1,0 +1,382 @@
+//! `users`: people who sign in to one issuer.
+//!
+//! Lookups skip deleted users: a deleted user is anonymised and treated as
+//! if it never existed. Writes never touch a deleted user either.
+
+use serde_json::Value;
+use sqlx::{Acquire, PgExecutor, Postgres};
+use time::OffsetDateTime;
+use weldid_core::Issuer;
+use weldid_core::ids::UserId;
+use weldid_core::locale::Locale;
+
+use crate::row::{OptText, Text, UnknownValue};
+use crate::{Result, Store, StoreError};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserStatus {
+    Active,
+    Disabled,
+    Deleted,
+}
+
+impl UserStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UserStatus::Active => "active",
+            UserStatus::Disabled => "disabled",
+            UserStatus::Deleted => "deleted",
+        }
+    }
+}
+
+impl TryFrom<Text> for UserStatus {
+    type Error = UnknownValue;
+
+    fn try_from(value: Text) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "active" => Ok(UserStatus::Active),
+            "disabled" => Ok(UserStatus::Disabled),
+            "deleted" => Ok(UserStatus::Deleted),
+            _ => Err(UnknownValue),
+        }
+    }
+}
+
+#[derive(Clone, sqlx::FromRow)]
+pub struct User {
+    #[sqlx(try_from = "Text")]
+    pub id: UserId,
+    #[sqlx(try_from = "Text")]
+    pub issuer: Issuer,
+    pub email: String,
+    pub email_normalized: String,
+    pub email_verified_at: Option<OffsetDateTime>,
+    pub name: String,
+    pub given_name: Option<String>,
+    pub family_name: Option<String>,
+    pub picture_url: Option<String>,
+    #[sqlx(try_from = "OptText")]
+    pub locale: Option<Locale>,
+    #[sqlx(try_from = "Text")]
+    pub status: UserStatus,
+    /// Argon2id PHC string; `None` for a user without a password.
+    pub password_hash: Option<String>,
+    pub password_changed_at: Option<OffsetDateTime>,
+    pub metadata: Value,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+    pub deleted_at: Option<OffsetDateTime>,
+}
+
+impl std::fmt::Debug for User {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("User")
+            .field("id", &self.id)
+            .field("issuer", &self.issuer)
+            .field("email", &self.email)
+            .field("email_verified_at", &self.email_verified_at)
+            .field("status", &self.status)
+            .field(
+                "password_hash",
+                &self.password_hash.as_ref().map(|_| "[redacted]"),
+            )
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .field("deleted_at", &self.deleted_at)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
+pub struct NewUser {
+    pub id: UserId,
+    pub email: String,
+    /// `weldid_core::email` normalisation of `email`; unique per issuer.
+    pub email_normalized: String,
+    pub email_verified_at: Option<OffsetDateTime>,
+    pub name: String,
+    pub given_name: Option<String>,
+    pub family_name: Option<String>,
+    pub picture_url: Option<String>,
+    pub locale: Option<Locale>,
+    /// Argon2id PHC string; `Debug` redacts it.
+    pub password_hash: Option<String>,
+    pub metadata: Value,
+}
+
+impl std::fmt::Debug for NewUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewUser")
+            .field("id", &self.id)
+            .field("email", &self.email)
+            .field("email_verified_at", &self.email_verified_at)
+            .field(
+                "password_hash",
+                &self.password_hash.as_ref().map(|_| "[redacted]"),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// A partial profile update: `None` leaves a field alone, `Some(None)`
+/// clears a nullable one.
+#[derive(Debug, Clone, Default)]
+pub struct ProfileUpdate {
+    pub name: Option<String>,
+    pub given_name: Option<Option<String>>,
+    pub family_name: Option<Option<String>>,
+    pub picture_url: Option<Option<String>>,
+    pub locale: Option<Option<Locale>>,
+    pub metadata: Option<Value>,
+}
+
+#[allow(
+    clippy::unused_self,
+    reason = "writes run on the caller's executor; they are Store methods for one namespace"
+)]
+impl Store {
+    /// Inserts a user. [`StoreError::EmailTaken`] when a live user of the
+    /// issuer has the same normalised email.
+    pub async fn create_user<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        new: &NewUser,
+        now: OffsetDateTime,
+    ) -> Result<User> {
+        let user = sqlx::query_as::<_, User>(
+            "insert into users (id, issuer, email, email_normalized, email_verified_at, name, given_name,
+                 family_name, picture_url, locale, password_hash, password_changed_at, metadata,
+                 created_at, updated_at)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+                 case when $11::text is null then null else $12 end, $13, $12, $12)
+             returning *",
+        )
+        .bind(new.id.as_str())
+        .bind(issuer.as_str())
+        .bind(&new.email)
+        .bind(&new.email_normalized)
+        .bind(new.email_verified_at)
+        .bind(&new.name)
+        .bind(new.given_name.as_deref())
+        .bind(new.family_name.as_deref())
+        .bind(new.picture_url.as_deref())
+        .bind(new.locale.map(Locale::as_str))
+        .bind(new.password_hash.as_deref())
+        .bind(now)
+        .bind(&new.metadata)
+        .fetch_one(ex)
+        .await?;
+        Ok(user)
+    }
+
+    /// Finds a live user by id.
+    pub async fn find_user_by_id(&self, issuer: Issuer, id: &UserId) -> Result<Option<User>> {
+        let user = sqlx::query_as::<_, User>(
+            "select * from users where id = $1 and issuer = $2 and deleted_at is null",
+        )
+        .bind(id.as_str())
+        .bind(issuer.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(user)
+    }
+
+    /// Finds a live user by normalised email.
+    pub async fn find_user_by_email(
+        &self,
+        issuer: Issuer,
+        email_normalized: &str,
+    ) -> Result<Option<User>> {
+        let user = sqlx::query_as::<_, User>(
+            "select * from users where issuer = $1 and email_normalized = $2 and deleted_at is null",
+        )
+        .bind(issuer.as_str())
+        .bind(email_normalized)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(user)
+    }
+
+    /// Applies a partial profile update; `None` when there is no live user.
+    pub async fn update_user_profile<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        id: &UserId,
+        update: &ProfileUpdate,
+        now: OffsetDateTime,
+    ) -> Result<Option<User>> {
+        let user = sqlx::query_as::<_, User>(
+            "update users set
+                 name = coalesce($3, name),
+                 given_name = case when $4 then $5 else given_name end,
+                 family_name = case when $6 then $7 else family_name end,
+                 picture_url = case when $8 then $9 else picture_url end,
+                 locale = case when $10 then $11 else locale end,
+                 metadata = coalesce($12, metadata),
+                 updated_at = $13
+             where id = $1 and issuer = $2 and deleted_at is null
+             returning *",
+        )
+        .bind(id.as_str())
+        .bind(issuer.as_str())
+        .bind(update.name.as_deref())
+        .bind(update.given_name.is_some())
+        .bind(update.given_name.as_ref().and_then(Option::as_deref))
+        .bind(update.family_name.is_some())
+        .bind(update.family_name.as_ref().and_then(Option::as_deref))
+        .bind(update.picture_url.is_some())
+        .bind(update.picture_url.as_ref().and_then(Option::as_deref))
+        .bind(update.locale.is_some())
+        .bind(update.locale.flatten().map(Locale::as_str))
+        .bind(update.metadata.as_ref())
+        .bind(now)
+        .fetch_optional(ex)
+        .await?;
+        Ok(user)
+    }
+
+    /// Sets (or, with `None`, removes) the password hash. False when there
+    /// is no live user.
+    pub async fn set_user_password<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        id: &UserId,
+        password_hash: Option<&str>,
+        changed_at: OffsetDateTime,
+    ) -> Result<bool> {
+        let done = sqlx::query(
+            "update users set password_hash = $3, password_changed_at = $4, updated_at = $4
+             where id = $1 and issuer = $2 and deleted_at is null",
+        )
+        .bind(id.as_str())
+        .bind(issuer.as_str())
+        .bind(password_hash)
+        .bind(changed_at)
+        .execute(ex)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Marks the email verified, but only while it is still
+    /// `email_normalized` (the address the code went to). Keeps the first
+    /// verification time. False when the user or the address doesn't match.
+    pub async fn mark_user_email_verified<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        id: &UserId,
+        email_normalized: &str,
+        at: OffsetDateTime,
+    ) -> Result<bool> {
+        let done = sqlx::query(
+            "update users set email_verified_at = coalesce(email_verified_at, $4), updated_at = $4
+             where id = $1 and issuer = $2 and email_normalized = $3 and deleted_at is null",
+        )
+        .bind(id.as_str())
+        .bind(issuer.as_str())
+        .bind(email_normalized)
+        .bind(at)
+        .execute(ex)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Replaces the email. `verified_at` is when the new address was proven
+    /// (`None` leaves it unverified). [`StoreError::EmailTaken`] when another
+    /// live user has it; `None` when there is no live user.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the one address change, spelled out"
+    )]
+    pub async fn change_user_email<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        id: &UserId,
+        email: &str,
+        email_normalized: &str,
+        verified_at: Option<OffsetDateTime>,
+        now: OffsetDateTime,
+    ) -> Result<Option<User>> {
+        let user = sqlx::query_as::<_, User>(
+            "update users set email = $3, email_normalized = $4, email_verified_at = $5, updated_at = $6
+             where id = $1 and issuer = $2 and deleted_at is null
+             returning *",
+        )
+        .bind(id.as_str())
+        .bind(issuer.as_str())
+        .bind(email)
+        .bind(email_normalized)
+        .bind(verified_at)
+        .bind(now)
+        .fetch_optional(ex)
+        .await?;
+        Ok(user)
+    }
+
+    /// Activates or disables a live user. Deleting goes through
+    /// [`Store::soft_delete_user`]; asking for `Deleted` here is refused.
+    pub async fn set_user_status<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        id: &UserId,
+        status: UserStatus,
+        now: OffsetDateTime,
+    ) -> Result<bool> {
+        if status == UserStatus::Deleted {
+            return Err(StoreError::Invalid("delete a user with soft_delete_user"));
+        }
+        let done = sqlx::query(
+            "update users set status = $3, updated_at = $4
+             where id = $1 and issuer = $2 and deleted_at is null",
+        )
+        .bind(id.as_str())
+        .bind(issuer.as_str())
+        .bind(status.as_str())
+        .bind(now)
+        .execute(ex)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Deletes a user: anonymises the row (email `deleted+<id>@invalid`, no
+    /// name, password, picture, locale or metadata, status `deleted`) and
+    /// revokes every session and refresh token of the user, in one
+    /// transaction. The id stays, so audit events keep pointing at it. False
+    /// when there is no live user.
+    pub async fn soft_delete_user<'a>(
+        &self,
+        db: impl Acquire<'a, Database = Postgres>,
+        issuer: Issuer,
+        id: &UserId,
+        now: OffsetDateTime,
+    ) -> Result<bool> {
+        let mut tx = db.begin().await?;
+        let done = sqlx::query(
+            "update users set
+                 email = 'deleted+' || id || '@invalid',
+                 email_normalized = 'deleted+' || id || '@invalid',
+                 email_verified_at = null,
+                 name = '', given_name = null, family_name = null, picture_url = null, locale = null,
+                 password_hash = null, password_changed_at = null, metadata = '{}',
+                 status = 'deleted', deleted_at = $3, updated_at = $3
+             where id = $1 and issuer = $2 and deleted_at is null",
+        )
+        .bind(id.as_str())
+        .bind(issuer.as_str())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Ok(false);
+        }
+        crate::sessions::revoke_user_sessions_in(&mut tx, issuer, id, None, now).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+}
