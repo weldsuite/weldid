@@ -1,0 +1,26 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("reset.title") }}{% endblock %}
+{% block card %}
+<div class="card-head">
+  <h1>{{ t("reset.title") }}</h1>
+  <p class="lead">{{ tb("reset.lead", email=page.email) }}</p>
+</div>
+{{ ui.notice(page.notice) }}
+{{ ui.errors(page.errors) }}
+<form method="post" action="{{ prefix }}/reset" class="stack">
+  {{ ui.hidden(flow=page.flow) }}
+  {{ ui.username(page.email) }}
+  {{ ui.code_field(t("field.code"), autosubmit=false) }}
+  {{ ui.field("password", t("field.new_password"), type="password", autocomplete="new-password", icon_name="lock", toggle=true, min_length=page.password_min_length) }}
+  {{ ui.submit(t("reset.submit")) }}
+  <p class="fine-print">{{ t("reset.signs_out_others") }}</p>
+</form>
+{{ ui.resend(prefix ~ "/reset/resend", page.flow) }}
+{% endblock %}
+{% block card_foot %}
+<div class="card-foot">
+  <span>{{ t("reset.remembered") }}</span>
+  <a class="link" href="{{ href("/login") }}">{{ t("action.sign_in") }}</a>
+</div>
+{% endblock %}

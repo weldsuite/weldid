@@ -1,0 +1,18 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("code.title") }}{% endblock %}
+{% block card %}
+<a class="back" href="{{ href("/login") }}">{{ ui.icon("chevron-left") }}<span>{{ t("code.back") }}</span></a>
+<div class="card-head">
+  <h1>{{ t("code.title") }}</h1>
+  <p class="lead">{{ tb("code.lead", email=page.email) }}</p>
+</div>
+{{ ui.notice(page.notice) }}
+{{ ui.errors(page.errors) }}
+<form method="post" action="{{ prefix }}/login/code" class="stack">
+  {{ ui.hidden(flow=page.flow) }}
+  {{ ui.code_field(t("field.code")) }}
+  {{ ui.submit(t("action.sign_in")) }}
+</form>
+{{ ui.resend(prefix ~ "/login/code/send", page.flow) }}
+{% endblock %}

@@ -11,7 +11,9 @@ workspace = true
 
 [dependencies]
 weldid-core.workspace = true
-minijinja.workspace = true
+minijinja = { workspace = true, features = ["macros"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+aws-lc-rs.workspace = true
+time.workspace = true

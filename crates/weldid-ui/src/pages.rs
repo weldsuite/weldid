@@ -1,0 +1,455 @@
+//! The pages and their contexts. Plain data: strings, options, vectors and
+//! booleans. Every message is an i18n key (see `locales/en.json`), never free
+//! text, so a page can't show an untranslated or attacker-chosen sentence.
+
+use serde::Serialize;
+
+use crate::links;
+
+/// One field's error: the input's `name` and the message key.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct FieldError {
+    pub field: String,
+    pub key: String,
+}
+
+/// What went wrong with a submitted form. Form-level messages are shown at
+/// the top (an `aria-live` summary); field messages under their field, and
+/// linked from the summary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Errors {
+    pub form: Vec<String>,
+    pub fields: Vec<FieldError>,
+}
+
+impl Errors {
+    pub fn none() -> Errors {
+        Errors::default()
+    }
+
+    /// One form-level message.
+    pub fn form(key: impl Into<String>) -> Errors {
+        Errors {
+            form: vec![key.into()],
+            fields: Vec::new(),
+        }
+    }
+
+    /// One message under the field `field`.
+    pub fn field(field: impl Into<String>, key: impl Into<String>) -> Errors {
+        Errors::none().and_field(field, key)
+    }
+
+    #[must_use]
+    pub fn and_form(mut self, key: impl Into<String>) -> Errors {
+        self.form.push(key.into());
+        self
+    }
+
+    #[must_use]
+    pub fn and_field(mut self, field: impl Into<String>, key: impl Into<String>) -> Errors {
+        self.fields.push(FieldError {
+            field: field.into(),
+            key: key.into(),
+        });
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.form.is_empty() && self.fields.is_empty()
+    }
+
+    fn first_field(&self) -> Option<&str> {
+        self.fields.first().map(|error| error.field.as_str())
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &str> {
+        self.form
+            .iter()
+            .map(String::as_str)
+            .chain(self.fields.iter().map(|error| error.key.as_str()))
+    }
+}
+
+/// `P/login`: the email step. `email` is the `login_hint`, or what was typed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LoginEmail {
+    pub email: String,
+    /// A success message key, e.g. `notice.signed_out` or
+    /// `notice.password_reset`.
+    pub notice: Option<String>,
+    pub errors: Errors,
+}
+
+/// The second step: password, or an emailed code. Known and unknown emails
+/// get this same page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LoginMethods {
+    pub flow: String,
+    pub email: String,
+    pub errors: Errors,
+}
+
+/// Enter the emailed sign-in code.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LoginCode {
+    pub flow: String,
+    pub email: String,
+    /// A success message key, e.g. `notice.code_sent` after a resend.
+    pub notice: Option<String>,
+    pub errors: Errors,
+}
+
+/// `P/signup`. Shown only when the issuer allows self-registration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Signup {
+    pub given_name: String,
+    pub family_name: String,
+    pub email: String,
+    pub password_min_length: u32,
+    pub errors: Errors,
+}
+
+/// `P/verify`: the code sent to a new account's address.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct VerifyEmail {
+    pub flow: String,
+    pub email: String,
+    pub notice: Option<String>,
+    pub errors: Errors,
+}
+
+/// `P/forgot`: the address to send a reset code to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Forgot {
+    pub email: String,
+    pub errors: Errors,
+}
+
+/// `P/reset`: the code and a new password. Worded so it doesn't say whether
+/// the address has an account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Reset {
+    pub flow: String,
+    pub email: String,
+    pub password_min_length: u32,
+    pub notice: Option<String>,
+    pub errors: Errors,
+}
+
+/// "If an account exists for {email}, we've sent you an email."
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct CheckEmail {
+    pub email: String,
+    /// Path under the issuer prefix for "Enter the code" (`/reset?flow=…`).
+    pub continue_path: Option<String>,
+    /// Path under the issuer prefix for "Use a different email".
+    pub retry_path: Option<String>,
+}
+
+/// A hidden form field carried through a confirmation page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct HiddenField {
+    pub name: String,
+    pub value: String,
+}
+
+/// `P/logout`: confirm signing out (a POST, never a GET side effect).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LogoutConfirm {
+    pub email: Option<String>,
+    /// Posted back with the confirmation (e.g. the logout request id).
+    pub hidden: Vec<HiddenField>,
+    /// "Stay signed in": a local path or an http(s) URL. Defaults to the
+    /// account page.
+    pub cancel_href: Option<String>,
+}
+
+/// A link button on the error page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ErrorAction {
+    /// A local path (`/login?ar=…`) or an http(s) URL; anything else is
+    /// dropped.
+    pub href: String,
+    /// Message key of the label.
+    pub label: String,
+}
+
+/// A full-page error (bad client, expired flow, …).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ErrorPage {
+    /// Message key of the heading.
+    pub title: String,
+    /// Message key of the explanation.
+    pub message: String,
+    pub action: Option<ErrorAction>,
+    /// Shown as a reference for support.
+    pub request_id: Option<String>,
+}
+
+/// `P/account`: profile name, email address and links to the other pages.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AccountOverview {
+    pub given_name: String,
+    pub family_name: String,
+    pub email: String,
+    pub email_verified: bool,
+    /// The change-email field's value after a failed attempt.
+    pub new_email: String,
+    pub notice: Option<String>,
+    pub errors: Errors,
+}
+
+/// `P/account/password`. The username for password managers comes from
+/// `Common::user_email`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AccountPassword {
+    /// False for an account that only ever signed in with codes: no
+    /// "current password" field.
+    pub has_password: bool,
+    pub password_min_length: u32,
+    pub notice: Option<String>,
+    pub errors: Errors,
+}
+
+/// The code sent to a new email address.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AccountEmailVerify {
+    pub flow: String,
+    pub new_email: String,
+    pub notice: Option<String>,
+    pub errors: Errors,
+}
+
+/// One signed-in browser.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SessionItem {
+    /// The session id posted to revoke it (`ses_…`).
+    pub id: String,
+    /// "Chrome", "Firefox", … (parsed from the user agent by the server).
+    pub browser: Option<String>,
+    /// "Windows", "macOS", "iOS", …
+    pub os: Option<String>,
+    pub mobile: bool,
+    pub ip: Option<String>,
+    /// Unix seconds.
+    pub signed_in_at: i64,
+    /// Unix seconds.
+    pub last_seen_at: i64,
+    /// The session of this request ("This device").
+    pub current: bool,
+}
+
+/// `P/account/sessions`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AccountSessions {
+    /// Unix seconds; relative times ("5 minutes ago") are measured from it.
+    pub now: i64,
+    pub sessions: Vec<SessionItem>,
+    pub notice: Option<String>,
+    pub errors: Errors,
+}
+
+/// One entry of the security activity list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SecurityEvent {
+    /// Audit kind: `sign_in`, `sign_in_failed`, `sign_out`,
+    /// `password_changed`, `password_reset`, `email_changed`,
+    /// `email_verified`, `session_revoked`, `sessions_revoked`,
+    /// `profile_updated`, `account_created`, `locked_out`. Others show as a
+    /// generic "Account activity".
+    pub kind: String,
+    /// Unix seconds.
+    pub at: i64,
+    pub ip: Option<String>,
+    pub browser: Option<String>,
+    pub os: Option<String>,
+}
+
+/// `P/account/security`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AccountSecurity {
+    /// Unix seconds; relative times are measured from it.
+    pub now: i64,
+    pub events: Vec<SecurityEvent>,
+}
+
+/// Every page WeldID renders, with its context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Page {
+    LoginEmail(LoginEmail),
+    LoginMethods(LoginMethods),
+    LoginCode(LoginCode),
+    Signup(Signup),
+    VerifyEmail(VerifyEmail),
+    Forgot(Forgot),
+    Reset(Reset),
+    CheckEmail(CheckEmail),
+    LogoutConfirm(LogoutConfirm),
+    Error(ErrorPage),
+    AccountOverview(AccountOverview),
+    AccountPassword(AccountPassword),
+    AccountEmailVerify(AccountEmailVerify),
+    AccountSessions(AccountSessions),
+    AccountSecurity(AccountSecurity),
+}
+
+impl Page {
+    /// Stable page name (the template's file stem), used by previews.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Page::LoginEmail(_) => "login_email",
+            Page::LoginMethods(_) => "login_methods",
+            Page::LoginCode(_) => "login_code",
+            Page::Signup(_) => "signup",
+            Page::VerifyEmail(_) => "verify_email",
+            Page::Forgot(_) => "forgot",
+            Page::Reset(_) => "reset",
+            Page::CheckEmail(_) => "check_email",
+            Page::LogoutConfirm(_) => "logout_confirm",
+            Page::Error(_) => "error",
+            Page::AccountOverview(_) => "account_overview",
+            Page::AccountPassword(_) => "account_password",
+            Page::AccountEmailVerify(_) => "account_email_verify",
+            Page::AccountSessions(_) => "account_sessions",
+            Page::AccountSecurity(_) => "account_security",
+        }
+    }
+
+    pub(crate) fn template(&self) -> String {
+        format!("{}.html", self.name())
+    }
+
+    /// The account navigation item to highlight.
+    pub(crate) fn section(&self) -> Option<&'static str> {
+        match self {
+            Page::AccountOverview(_) | Page::AccountEmailVerify(_) => Some("profile"),
+            Page::AccountPassword(_) => Some("password"),
+            Page::AccountSessions(_) => Some("sessions"),
+            Page::AccountSecurity(_) => Some("security"),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn now(&self) -> i64 {
+        match self {
+            Page::AccountSessions(page) => page.now,
+            Page::AccountSecurity(page) => page.now,
+            _ => 0,
+        }
+    }
+
+    fn errors(&self) -> Option<&Errors> {
+        match self {
+            Page::LoginEmail(page) => Some(&page.errors),
+            Page::LoginMethods(page) => Some(&page.errors),
+            Page::LoginCode(page) => Some(&page.errors),
+            Page::Signup(page) => Some(&page.errors),
+            Page::VerifyEmail(page) => Some(&page.errors),
+            Page::Forgot(page) => Some(&page.errors),
+            Page::Reset(page) => Some(&page.errors),
+            Page::AccountOverview(page) => Some(&page.errors),
+            Page::AccountPassword(page) => Some(&page.errors),
+            Page::AccountEmailVerify(page) => Some(&page.errors),
+            Page::AccountSessions(page) => Some(&page.errors),
+            Page::CheckEmail(_)
+            | Page::LogoutConfirm(_)
+            | Page::Error(_)
+            | Page::AccountSecurity(_) => None,
+        }
+    }
+
+    /// The field that gets `autofocus`: the first one with an error, else
+    /// the page's first field. Account overview only focuses on an error, so
+    /// a settings page doesn't open with a caret in it.
+    pub(crate) fn focus(&self) -> Option<String> {
+        if let Some(field) = self.errors().and_then(Errors::first_field) {
+            return Some(field.to_owned());
+        }
+        let first = match self {
+            Page::LoginEmail(_) | Page::Forgot(_) => "email",
+            Page::LoginMethods(_) => "password",
+            Page::LoginCode(_)
+            | Page::VerifyEmail(_)
+            | Page::Reset(_)
+            | Page::AccountEmailVerify(_) => "code",
+            Page::Signup(_) => "given_name",
+            Page::AccountPassword(page) if page.has_password => "current_password",
+            Page::AccountPassword(_) => "new_password",
+            _ => return None,
+        };
+        Some(first.to_owned())
+    }
+
+    /// Every message key the page will look up, for validation.
+    pub(crate) fn message_keys(&self) -> Vec<&str> {
+        let mut keys: Vec<&str> = self
+            .errors()
+            .map(|errors| errors.keys().collect())
+            .unwrap_or_default();
+        let notice = match self {
+            Page::LoginEmail(page) => page.notice.as_deref(),
+            Page::LoginCode(page) => page.notice.as_deref(),
+            Page::VerifyEmail(page) => page.notice.as_deref(),
+            Page::Reset(page) => page.notice.as_deref(),
+            Page::AccountOverview(page) => page.notice.as_deref(),
+            Page::AccountPassword(page) => page.notice.as_deref(),
+            Page::AccountEmailVerify(page) => page.notice.as_deref(),
+            Page::AccountSessions(page) => page.notice.as_deref(),
+            _ => None,
+        };
+        keys.extend(notice);
+        if let Page::Error(page) = self {
+            keys.push(&page.title);
+            keys.push(&page.message);
+            if let Some(action) = &page.action {
+                keys.push(&action.label);
+            }
+        }
+        keys
+    }
+
+    /// Drops links that aren't local paths or http(s) URLs, so a context
+    /// built from request data can't produce a `javascript:` link or a
+    /// protocol-relative one to another host.
+    pub(crate) fn sanitize(&mut self) {
+        match self {
+            Page::Error(page) => {
+                if page
+                    .action
+                    .as_ref()
+                    .is_some_and(|action| !links::is_safe_href(&action.href))
+                {
+                    page.action = None;
+                }
+            }
+            Page::LogoutConfirm(page) => {
+                if page
+                    .cancel_href
+                    .as_deref()
+                    .is_some_and(|href| !links::is_safe_href(href))
+                {
+                    page.cancel_href = None;
+                }
+            }
+            Page::CheckEmail(page) => {
+                if page
+                    .continue_path
+                    .as_deref()
+                    .is_some_and(|path| !links::is_local_path(path))
+                {
+                    page.continue_path = None;
+                }
+                if page
+                    .retry_path
+                    .as_deref()
+                    .is_some_and(|path| !links::is_local_path(path))
+                {
+                    page.retry_path = None;
+                }
+            }
+            _ => {}
+        }
+    }
+}

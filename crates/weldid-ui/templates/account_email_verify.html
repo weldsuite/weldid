@@ -1,0 +1,25 @@
+{% extends "account.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("email_verify.title") }}{% endblock %}
+{% block content %}
+<a class="back" href="{{ prefix }}/account">{{ ui.icon("chevron-left") }}<span>{{ t("email_verify.back") }}</span></a>
+<div class="page-head">
+  <h1>{{ t("email_verify.title") }}</h1>
+  <p>{{ tb("email_verify.lead", email=page.new_email) }}</p>
+</div>
+{{ ui.notice(page.notice) }}
+{{ ui.errors(page.errors) }}
+<section class="section">
+  <form method="post" action="{{ prefix }}/account/email/verify">
+    {{ ui.hidden(flow=page.flow) }}
+    <div class="section-body stack narrow">
+      {{ ui.code_field(t("field.code")) }}
+    </div>
+    <div class="section-foot">
+      <a class="btn btn-ghost btn-sm" href="{{ prefix }}/account">{{ t("action.cancel") }}</a>
+      {{ ui.submit(t("email_verify.submit"), "btn-primary btn-sm") }}
+    </div>
+  </form>
+</section>
+{{ ui.resend(prefix ~ "/account/email/resend", page.flow) }}
+{% endblock %}

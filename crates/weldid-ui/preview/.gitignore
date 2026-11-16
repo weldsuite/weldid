@@ -1,0 +1,25 @@
+# The full screenshot set (every page, en and nl, light and dark: ~9 MB) is
+# regenerated locally:
+#   cargo run -p weldid-ui --example preview -- <pages_dir>
+#   node crates/weldid-ui/tools/screenshots.cjs <pages_dir> crates/weldid-ui/preview
+# Only this representative set (~1.4 MB) is committed.
+*.png
+!login_email.en.light.png
+!login_email.nl.dark.png
+!login_methods.en.light.png
+!login_methods.en.dark.png
+!login_code-errors.nl.light.png
+!signup-errors.en.light.png
+!signup.nl.dark.png
+!reset.en.dark.png
+!check_email.nl.light.png
+!logout_confirm.en.light.png
+!error.en.dark.png
+!account_overview.en.light.png
+!account_overview-errors.en.dark.png
+!account_sessions.en.light.png
+!account_sessions.nl.dark.png
+!account_security.nl.light.png
+!login_methods-brand.en.light.png
+!login_methods.en.phone.png
+!account_sessions.en.phone.png

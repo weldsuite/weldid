@@ -1,0 +1,49 @@
+{% extends "account.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("security.title") }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ t("security.title") }}</h1>
+  <p>{{ t("security.lead") }}</p>
+</div>
+<section class="section" aria-labelledby="events-title">
+  <div class="section-head">
+    <div>
+      <h2 id="events-title">{{ t("security.list_title") }}</h2>
+    </div>
+  </div>
+  {% if page.events %}
+  <ul class="rows">
+    {% for e in page.events %}
+    <li class="row">
+      <span class="row-icon{% if e.kind in ["sign_in_failed", "locked_out"] %} row-icon-danger{% endif %}">{{ ui.icon(event_icon(e.kind)) }}</span>
+      <span class="row-main">
+        <span class="row-title">{{ t(event_label(e.kind)) }}</span>
+        {% if e.browser or e.os or e.ip %}
+        <span class="row-meta">
+          {% if e.browser or e.os %}<span>{{ device(e.browser, e.os) }}</span>{% endif %}
+          {% if (e.browser or e.os) and e.ip %}<span class="sep" aria-hidden="true"></span>{% endif %}
+          {% if e.ip %}<span>{{ e.ip }}</span>{% endif %}
+        </span>
+        {% endif %}
+      </span>
+      <span class="row-time">{{ ui.time_ago(e.at) }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="empty">{{ ui.icon("shield-check") }}<p>{{ t("security.empty") }}</p></div>
+  {% endif %}
+</section>
+<div class="callout">
+  {{ ui.icon("shield-alert") }}
+  <div>
+    <p class="callout-title">{{ t("security.unfamiliar_title") }}</p>
+    <p>{{ t("security.unfamiliar_lead") }}</p>
+    <p class="callout-links">
+      <a class="link" href="{{ prefix }}/account/password">{{ t("security.change_password") }}</a>
+      <a class="link" href="{{ prefix }}/account/sessions">{{ t("security.review_sessions") }}</a>
+    </p>
+  </div>
+</div>
+{% endblock %}

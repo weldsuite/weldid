@@ -1,0 +1,29 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("check.title") }}{% endblock %}
+{% block card %}
+<div class="status-icon">{{ ui.icon("mail-check") }}</div>
+<div class="card-head">
+  <h1>{{ t("check.title") }}</h1>
+  <p class="lead">{{ tb("check.lead", email=page.email) }}</p>
+</div>
+<ul class="tips">
+  <li>{{ ui.icon("check") }}<span>{{ t("check.tip_wait") }}</span></li>
+  <li>{{ ui.icon("check") }}<span>{{ t("check.tip_spam") }}</span></li>
+</ul>
+{% if page.continue_path or page.retry_path %}
+<div class="stack stack-tight">
+  {% if page.continue_path %}
+  <a class="btn btn-primary btn-block" href="{{ href(page.continue_path) }}">{{ t("check.continue") }}</a>
+  {% endif %}
+  {% if page.retry_path %}
+  <a class="btn btn-outline btn-block" href="{{ href(page.retry_path) }}">{{ t("check.retry") }}</a>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}
+{% block card_foot %}
+<div class="card-foot">
+  <a class="link" href="{{ href("/login") }}">{{ t("common.back_to_sign_in") }}</a>
+</div>
+{% endblock %}

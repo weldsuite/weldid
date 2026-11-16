@@ -1,0 +1,30 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("signup.title") }}{% endblock %}
+{% block card %}
+<div class="card-head">
+  <h1>{{ t("signup.title") }}</h1>
+  {% if client_name %}
+  <p class="lead">{{ tb("signup.lead_client", client=client_name) }}</p>
+  {% else %}
+  <p class="lead">{{ t("signup.lead", product=product_name) }}</p>
+  {% endif %}
+</div>
+{{ ui.errors(page.errors) }}
+<form method="post" action="{{ prefix }}/signup" class="stack">
+  {{ ui.hidden(with_ar=true) }}
+  <div class="grid-2">
+    {{ ui.field("given_name", t("field.given_name"), value=page.given_name, autocomplete="given-name") }}
+    {{ ui.field("family_name", t("field.family_name"), value=page.family_name, autocomplete="family-name", required=false, optional=true) }}
+  </div>
+  {{ ui.field("email", t("field.email"), type="email", value=page.email, autocomplete="email", icon_name="mail", placeholder=t("field.email_placeholder")) }}
+  {{ ui.field("password", t("field.password"), type="password", autocomplete="new-password", icon_name="lock", toggle=true, min_length=page.password_min_length) }}
+  {{ ui.submit(t("signup.submit")) }}
+</form>
+{% endblock %}
+{% block card_foot %}
+<div class="card-foot">
+  <span>{{ t("signup.have_account") }}</span>
+  <a class="link" href="{{ href("/login") }}">{{ t("action.sign_in") }}</a>
+</div>
+{% endblock %}

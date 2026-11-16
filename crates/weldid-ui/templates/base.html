@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="{{ locale }}" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex, nofollow">
+<title>{% block title %}{% endblock %} · {{ product_name }}</title>
+<link rel="icon" type="image/svg+xml" href="{{ assets.icon }}">
+<link rel="preload" href="{{ assets.font }}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{ assets.css }}">
+{% if assets.brand %}
+<link rel="stylesheet" href="{{ assets.brand }}">
+{% endif %}
+<script src="{{ assets.js }}" nonce="{{ nonce }}" defer></script>
+</head>
+<body class="layout-{{ layout }}">
+{% block body %}{% endblock %}
+</body>
+</html>

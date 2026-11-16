@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% import "macros.html" as ui %}
+{% block body %}
+<a class="skip-link" href="#main">{{ t("common.skip") }}</a>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="{{ prefix }}/account">{% include "brand.html" %}</a>
+    <div class="topbar-user">
+      {% if user_email %}
+      <span class="topbar-email">{{ user_email }}</span>
+      {% endif %}
+      <form method="post" action="{{ prefix }}/logout">
+        {{ ui.hidden() }}
+        {{ ui.submit(t("account.sign_out"), "btn-outline btn-sm", "log-out") }}
+      </form>
+    </div>
+  </div>
+</header>
+<div class="account">
+  <nav class="account-nav" aria-label="{{ t("account.nav_label") }}">
+    <p class="account-nav-title">{{ t("account.title") }}</p>
+    {{ ui.nav_item("/account", "user", t("account.nav.profile"), section == "profile") }}
+    {{ ui.nav_item("/account/password", "key-round", t("account.nav.password"), section == "password") }}
+    {{ ui.nav_item("/account/sessions", "laptop", t("account.nav.sessions"), section == "sessions") }}
+    {{ ui.nav_item("/account/security", "history", t("account.nav.security"), section == "security") }}
+  </nav>
+  <main class="account-main" id="main">
+{% block content %}{% endblock %}
+  </main>
+</div>
+{% include "footer.html" %}
+{% endblock %}

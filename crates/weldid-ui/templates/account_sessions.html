@@ -1,0 +1,58 @@
+{% extends "account.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("sessions.title") }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ t("sessions.title") }}</h1>
+  <p>{{ t("sessions.lead") }}</p>
+</div>
+{{ ui.notice(page.notice) }}
+{{ ui.errors(page.errors) }}
+<section class="section" aria-labelledby="sessions-title">
+  <div class="section-head">
+    <div>
+      <h2 id="sessions-title">{{ t("sessions.list_title") }}</h2>
+      <p>{{ t("sessions.count.one" if page.sessions|length == 1 else "sessions.count.other", count=page.sessions|length) }}</p>
+    </div>
+    {% if page.sessions|rejectattr("current")|list %}
+    <form method="post" action="{{ prefix }}/account/sessions/revoke-others">
+      {{ ui.hidden() }}
+      {{ ui.submit(t("sessions.revoke_others"), "btn-danger btn-sm", "log-out") }}
+    </form>
+    {% endif %}
+  </div>
+  {% if page.sessions %}
+  <ul class="rows">
+    {% for s in page.sessions %}
+    {% set label = device(s.browser, s.os) %}
+    <li class="row">
+      <span class="row-icon{% if s.current %} row-icon-current{% endif %}">{{ ui.icon("smartphone" if s.mobile else "laptop") }}</span>
+      <span class="row-main">
+        <span class="row-title">{{ label }}{% if s.current %} <span class="badge badge-success">{{ t("sessions.this_device") }}</span>{% endif %}</span>
+        <span class="row-meta">
+          {% if s.ip %}<span>{{ s.ip }}</span><span class="sep" aria-hidden="true"></span>{% endif %}
+          {% if s.current %}
+          <span>{{ t("sessions.active_now") }}</span>
+          {% else %}
+          <span>{{ t("sessions.last_active") }} {{ ui.time_ago(s.last_seen_at) }}</span>
+          {% endif %}
+          <span class="sep" aria-hidden="true"></span>
+          <span>{{ t("sessions.signed_in") }} {{ ui.time_ago(s.signed_in_at) }}</span>
+        </span>
+      </span>
+      {% if not s.current %}
+      <form method="post" action="{{ prefix }}/account/sessions/revoke" class="row-action">
+        {{ ui.hidden() }}
+        <input type="hidden" name="session_id" value="{{ s.id }}">
+        <button type="submit" class="btn btn-outline btn-sm" aria-label="{{ t("sessions.revoke_label", device=label) }}">{{ ui.spinner() }}<span>{{ t("sessions.revoke") }}</span></button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="empty">{{ ui.icon("laptop") }}<p>{{ t("sessions.empty") }}</p></div>
+  {% endif %}
+</section>
+<p class="aside-note">{{ ui.icon("info") }}<span>{{ t("sessions.note") }}</span></p>
+{% endblock %}

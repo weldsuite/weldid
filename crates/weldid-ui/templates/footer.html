@@ -1,0 +1,10 @@
+{% import "macros.html" as ui %}
+<footer class="site-foot">
+  <span class="site-foot-product">{{ product_name }}</span>
+  <nav class="lang" aria-label="{{ t("footer.language") }}">
+    {{ ui.icon("globe") }}
+    {% for language in languages %}
+    <a href="{{ language.href }}" hreflang="{{ language.code }}" lang="{{ language.code }}"{% if language.current %} aria-current="true"{% endif %}>{{ language.label }}</a>
+    {% endfor %}
+  </nav>
+</footer>

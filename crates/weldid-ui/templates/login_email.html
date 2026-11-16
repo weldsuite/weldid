@@ -1,0 +1,28 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("login.title") }}{% endblock %}
+{% block card %}
+<div class="card-head">
+  <h1>{{ t("login.title") }}</h1>
+  {% if client_name %}
+  <p class="lead">{{ tb("login.lead_client", client=client_name) }}</p>
+  {% else %}
+  <p class="lead">{{ t("login.lead", product=product_name) }}</p>
+  {% endif %}
+</div>
+{{ ui.notice(page.notice) }}
+{{ ui.errors(page.errors) }}
+<form method="post" action="{{ prefix }}/login" class="stack">
+  {{ ui.hidden(with_ar=true) }}
+  {{ ui.field("email", t("field.email"), type="email", value=page.email, autocomplete="username", icon_name="mail", placeholder=t("field.email_placeholder")) }}
+  {{ ui.submit(t("action.continue")) }}
+</form>
+{% endblock %}
+{% block card_foot %}
+{% if can_sign_up %}
+<div class="card-foot">
+  <span>{{ t("login.no_account") }}</span>
+  <a class="link" href="{{ href("/signup") }}">{{ t("login.create_account") }}</a>
+</div>
+{% endif %}
+{% endblock %}

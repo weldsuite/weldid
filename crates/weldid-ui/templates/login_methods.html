@@ -1,0 +1,30 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("methods.title") }}{% endblock %}
+{% block card %}
+<div class="card-head">
+  <h1>{{ t("methods.title") }}</h1>
+  {% if client_name %}
+  <p class="lead">{{ tb("login.lead_client", client=client_name) }}</p>
+  {% else %}
+  <p class="lead">{{ t("methods.lead") }}</p>
+  {% endif %}
+</div>
+<div class="identity">
+  <span class="avatar" aria-hidden="true">{{ page.email[:1]|upper }}</span>
+  <span class="identity-email">{{ page.email }}</span>
+  <a class="identity-switch" href="{{ href("/login") }}">{{ t("methods.not_you") }}</a>
+</div>
+{{ ui.errors(page.errors) }}
+<form method="post" action="{{ prefix }}/login/password" class="stack">
+  {{ ui.hidden(flow=page.flow) }}
+  {{ ui.username(page.email) }}
+  {{ ui.field("password", t("field.password"), type="password", autocomplete="current-password", icon_name="lock", toggle=true, aside_href=href("/forgot"), aside_label=t("methods.forgot")) }}
+  {{ ui.submit(t("action.sign_in")) }}
+</form>
+<div class="divider"><span>{{ t("common.or") }}</span></div>
+<form method="post" action="{{ prefix }}/login/code/send">
+  {{ ui.hidden(flow=page.flow) }}
+  {{ ui.submit(t("methods.email_code"), "btn-outline btn-block", "mail") }}
+</form>
+{% endblock %}

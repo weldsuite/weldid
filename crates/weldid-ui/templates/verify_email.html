@@ -1,0 +1,23 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("verify.title") }}{% endblock %}
+{% block card %}
+<div class="card-head">
+  <h1>{{ t("verify.title") }}</h1>
+  <p class="lead">{{ tb("verify.lead", email=page.email) }}</p>
+</div>
+{{ ui.notice(page.notice) }}
+{{ ui.errors(page.errors) }}
+<form method="post" action="{{ prefix }}/verify" class="stack">
+  {{ ui.hidden(flow=page.flow) }}
+  {{ ui.code_field(t("field.code")) }}
+  {{ ui.submit(t("verify.submit")) }}
+</form>
+{{ ui.resend(prefix ~ "/verify/resend", page.flow) }}
+{% endblock %}
+{% block card_foot %}
+<div class="card-foot">
+  <span>{{ t("verify.wrong_address") }}</span>
+  <a class="link" href="{{ href("/signup") }}">{{ t("verify.start_over") }}</a>
+</div>
+{% endblock %}

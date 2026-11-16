@@ -1,0 +1,8 @@
+{% if assets.logo %}
+<img class="brand-logo" src="{{ assets.logo }}" alt="{{ product_name }}">
+{% else %}
+{% include "logo.svg" %}
+{% endif %}
+{% if staff %}
+<span class="brand-tag">{{ t("brand.staff") }}</span>
+{% endif %}

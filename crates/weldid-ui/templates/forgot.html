@@ -1,0 +1,16 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("forgot.title") }}{% endblock %}
+{% block card %}
+<a class="back" href="{{ href("/login") }}">{{ ui.icon("chevron-left") }}<span>{{ t("common.back_to_sign_in") }}</span></a>
+<div class="card-head">
+  <h1>{{ t("forgot.title") }}</h1>
+  <p class="lead">{{ t("forgot.lead") }}</p>
+</div>
+{{ ui.errors(page.errors) }}
+<form method="post" action="{{ prefix }}/forgot" class="stack">
+  {{ ui.hidden(with_ar=true) }}
+  {{ ui.field("email", t("field.email"), type="email", value=page.email, autocomplete="email", icon_name="mail", placeholder=t("field.email_placeholder")) }}
+  {{ ui.submit(t("forgot.submit")) }}
+</form>
+{% endblock %}

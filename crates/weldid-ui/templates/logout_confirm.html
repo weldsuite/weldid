@@ -1,0 +1,25 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("logout.title") }}{% endblock %}
+{% block card %}
+<div class="status-icon">{{ ui.icon("log-out") }}</div>
+<div class="card-head">
+  <h1>{{ t("logout.title") }}</h1>
+  {% if page.email %}
+  <p class="lead">{{ tb("logout.lead_email", email=page.email) }}</p>
+  {% else %}
+  <p class="lead">{{ t("logout.lead") }}</p>
+  {% endif %}
+  {% if client_name %}
+  <p class="lead-note">{{ tb("logout.client", client=client_name) }}</p>
+  {% endif %}
+</div>
+<form method="post" action="{{ prefix }}/logout" class="stack stack-tight">
+  {{ ui.hidden() }}
+  {% for field in page.hidden %}
+  <input type="hidden" name="{{ field.name }}" value="{{ field.value }}">
+  {% endfor %}
+  {{ ui.submit(t("logout.submit")) }}
+  <a class="btn btn-ghost btn-block" href="{{ page.cancel_href or (prefix ~ "/account") }}">{{ t("logout.cancel") }}</a>
+</form>
+{% endblock %}
