@@ -16,6 +16,18 @@ on:
 permissions:
   contents: read
 
+env:
+  # The prebuilt cargo-audit from rustsec/rustsec's releases, checked against
+  # the sha256 GitHub lists for the asset. Without it the action compiles
+  # cargo-audit from source on every run: over 4 of the job's 5 minutes.
+  # Renovate doesn't track these two; bump them together, from
+  #   gh release view cargo-audit/vX.Y.Z -R rustsec/rustsec --json assets
+  # (the digest of cargo-audit-x86_64-unknown-linux-musl-vX.Y.Z.tgz). If an
+  # advisory-db format change makes this version fail to parse the database,
+  # the job fails; move to the release that reads it.
+  CARGO_AUDIT_VERSION: v0.23.0
+  CARGO_AUDIT_SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+
 jobs:
   audit:
     name: cargo audit
@@ -31,6 +43,21 @@ jobs:
           persist-credentials: false
       - name: Install the toolchain from rust-toolchain.toml
         run: rustup toolchain install
+      # The action uses a cargo-audit already on PATH and installs one only
+      # when there is none.
+      - name: Install cargo-audit
+        run: |
+          set -euo pipefail
+          name="cargo-audit-x86_64-unknown-linux-musl-${CARGO_AUDIT_VERSION}"
+          # The release URL redirects to GitHub's object storage; keep every
+          # hop on HTTPS.
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/cargo-audit.tgz" \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/${CARGO_AUDIT_VERSION}/${name}.tgz"
+          echo "${CARGO_AUDIT_SHA256}  $RUNNER_TEMP/cargo-audit.tgz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/cargo-audit"
+          tar -xzf "$RUNNER_TEMP/cargo-audit.tgz" -C "$RUNNER_TEMP/cargo-audit"
+          install -m 0755 "$(find "$RUNNER_TEMP/cargo-audit" -type f -name cargo-audit)" "$HOME/.cargo/bin/cargo-audit"
+          cargo audit --version
       # v2.0.0 is the latest release and runs on Node 20. The Node 24 update
       # is on the action's main branch, unreleased; move to the release that
       # contains it.
