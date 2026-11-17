@@ -49,7 +49,9 @@ jobs:
         run: |
           set -euo pipefail
           name="cargo-audit-x86_64-unknown-linux-musl-${CARGO_AUDIT_VERSION}"
-          curl -fsSL -o "$RUNNER_TEMP/cargo-audit.tgz" \
+          # The release URL redirects to GitHub's object storage; keep every
+          # hop on HTTPS.
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/cargo-audit.tgz" \
             "https://github.com/rustsec/rustsec/releases/download/cargo-audit/${CARGO_AUDIT_VERSION}/${name}.tgz"
           echo "${CARGO_AUDIT_SHA256}  $RUNNER_TEMP/cargo-audit.tgz" | sha256sum -c -
           mkdir "$RUNNER_TEMP/cargo-audit"
