@@ -1,8 +1,9 @@
 //! Enterprise SSO (phase 5): `sso_connections`, the identity providers of
-//! workspaces, and `sso_domains`, the email domains each serves and their
-//! DNS proof. Platform issuer only (the tables refuse any other). See
-//! `migrations/0006_sso_connections.sql` and ARCHITECTURE.md ("Enterprise
-//! SSO").
+//! workspaces (OpenID Connect or SAML 2.0), `sso_domains`, the email domains
+//! each serves and their DNS proof, and `saml_assertion_uses`, the SAML
+//! replay cache. Platform issuer only (the tables refuse any other). See
+//! `migrations/0006_sso_connections.sql`, `migrations/0007_sso_saml.sql`
+//! and ARCHITECTURE.md ("Enterprise SSO").
 //!
 //! Every read and write of a connection through the admin API names the
 //! workspace (`tenant_ref`) as well as the id, so one workspace can never
@@ -29,6 +30,11 @@ pub const DOMAIN_VERIFIED_CONSTRAINT: &str = "sso_domains_verified";
 /// A connection lists a domain once (`StoreError::Conflict`).
 pub const DOMAIN_OF_CONNECTION_CONSTRAINT: &str = "sso_domains_connection_domain";
 
+/// The protocol of an OpenID Connect connection.
+pub const PROTOCOL_OIDC: &str = "oidc";
+/// The protocol of a SAML 2.0 connection.
+pub const PROTOCOL_SAML: &str = "saml";
+
 /// A workspace's identity provider.
 #[derive(Clone, sqlx::FromRow)]
 pub struct SsoConnection {
@@ -38,7 +44,7 @@ pub struct SsoConnection {
     pub issuer: Issuer,
     /// The workspace (WeldSuite's `workspaces.id`), opaque here.
     pub tenant_ref: String,
-    /// `oidc` (SAML later).
+    /// `oidc` or `saml`.
     pub protocol: String,
     pub display_name: String,
     /// The IdP's issuer URL.
@@ -56,12 +62,31 @@ pub struct SsoConnection {
     pub enforce_sso: bool,
     pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
+    /// SAML: the IdP's entity id, the exact issuer of its assertions.
+    pub saml_idp_entity_id: Option<String>,
+    /// SAML: the IdP's single sign-on URL (HTTP-Redirect binding).
+    pub saml_sso_url: Option<String>,
+    /// SAML: the certificates (DER) whose keys may sign the IdP's
+    /// assertions (1 to 5, for rollover).
+    pub saml_certificates: Option<Vec<Vec<u8>>>,
+    /// SAML: where the IdP's metadata was fetched from, when it was a URL.
+    pub saml_metadata_url: Option<String>,
 }
 
 impl SsoConnection {
     /// The extra scopes, in order.
     pub fn scope_list(&self) -> Vec<String> {
         self.scopes.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// Whether this is a SAML connection (else OpenID Connect).
+    pub fn is_saml(&self) -> bool {
+        self.protocol == PROTOCOL_SAML
+    }
+
+    /// The SAML signing certificates (none for OpenID Connect).
+    pub fn saml_certificates(&self) -> &[Vec<u8>] {
+        self.saml_certificates.as_deref().unwrap_or_default()
     }
 }
 
@@ -75,6 +100,9 @@ impl std::fmt::Debug for SsoConnection {
             .field("oidc_issuer", &self.oidc_issuer)
             .field("client_id", &self.client_id)
             .field("has_client_secret", &self.client_secret_sealed.is_some())
+            .field("saml_idp_entity_id", &self.saml_idp_entity_id)
+            .field("saml_sso_url", &self.saml_sso_url)
+            .field("saml_certificates", &self.saml_certificates().len())
             .field("enabled", &self.enabled)
             .field("enforce_sso", &self.enforce_sso)
             .finish_non_exhaustive()
@@ -96,10 +124,27 @@ pub struct NewSsoConnection {
     pub enforce_sso: bool,
 }
 
-/// A change to a connection: `None` leaves a field as it is.
+/// A SAML connection being created, from its IdP's metadata.
+pub struct NewSamlConnection {
+    pub id: SsoConnectionId,
+    pub tenant_ref: String,
+    pub display_name: String,
+    pub idp_entity_id: String,
+    pub sso_url: String,
+    /// DER, 1 to 5.
+    pub certificates: Vec<Vec<u8>>,
+    pub metadata_url: Option<String>,
+    pub trust_emails: bool,
+    pub enabled: bool,
+    pub enforce_sso: bool,
+}
+
+/// A change to a connection: `None` leaves a field as it is. The OpenID
+/// Connect fields apply to an OpenID Connect connection, the SAML fields to
+/// a SAML one (the table refuses a mix).
 #[allow(
     clippy::option_option,
-    reason = "the secret is left, cleared or replaced: three different changes"
+    reason = "the secret and the metadata URL are left, cleared or replaced: three different changes"
 )]
 #[derive(Default)]
 pub struct SsoConnectionChange {
@@ -112,6 +157,11 @@ pub struct SsoConnectionChange {
     pub trust_emails: Option<bool>,
     pub enabled: Option<bool>,
     pub enforce_sso: Option<bool>,
+    pub saml_idp_entity_id: Option<String>,
+    pub saml_sso_url: Option<String>,
+    pub saml_certificates: Option<Vec<Vec<u8>>>,
+    /// `Some(None)`: the metadata now comes from an upload, not a URL.
+    pub saml_metadata_url: Option<Option<String>>,
 }
 
 impl SsoConnectionChange {
@@ -124,6 +174,10 @@ impl SsoConnectionChange {
             && self.trust_emails.is_none()
             && self.enabled.is_none()
             && self.enforce_sso.is_none()
+            && self.saml_idp_entity_id.is_none()
+            && self.saml_sso_url.is_none()
+            && self.saml_certificates.is_none()
+            && self.saml_metadata_url.is_none()
     }
 }
 
@@ -269,6 +323,81 @@ impl Store {
         Ok(row)
     }
 
+    /// Creates a SAML connection.
+    pub async fn create_saml_connection<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        new: &NewSamlConnection,
+        now: OffsetDateTime,
+    ) -> Result<SsoConnection> {
+        let row = sqlx::query_as::<_, SsoConnection>(
+            "insert into sso_connections (id, issuer, tenant_ref, protocol, display_name,
+                 saml_idp_entity_id, saml_sso_url, saml_certificates, saml_metadata_url,
+                 trust_emails, enabled, enforce_sso, created_at, updated_at)
+             values ($1, $2, $3, 'saml', $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
+             returning *",
+        )
+        .bind(new.id.as_str())
+        .bind(issuer.as_str())
+        .bind(&new.tenant_ref)
+        .bind(&new.display_name)
+        .bind(&new.idp_entity_id)
+        .bind(&new.sso_url)
+        .bind(&new.certificates)
+        .bind(new.metadata_url.as_deref())
+        .bind(new.trust_emails)
+        .bind(new.enabled)
+        .bind(new.enforce_sso)
+        .bind(now)
+        .fetch_one(ex)
+        .await?;
+        Ok(row)
+    }
+
+    /// Records the use of a SAML assertion at a connection: `false` when
+    /// that connection saw the assertion's ID already (a replay). The
+    /// insert is the check, so of two concurrent uses exactly one gets
+    /// `true`. Kept until `expires_at`.
+    pub async fn use_saml_assertion<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        connection_id: &SsoConnectionId,
+        assertion_id: &str,
+        now: OffsetDateTime,
+        expires_at: OffsetDateTime,
+    ) -> Result<bool> {
+        let done = sqlx::query(
+            "insert into saml_assertion_uses (issuer, connection_id, assertion_id, used_at, expires_at)
+             values ($1, $2, $3, $4, $5)
+             on conflict do nothing",
+        )
+        .bind(issuer.as_str())
+        .bind(connection_id.as_str())
+        .bind(assertion_id)
+        .bind(now)
+        .bind(expires_at)
+        .execute(ex)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Deletes the replay cache's entries that have expired.
+    pub async fn purge_saml_assertion_uses(
+        &self,
+        issuer: Issuer,
+        now: OffsetDateTime,
+    ) -> Result<u64> {
+        let done =
+            sqlx::query("delete from saml_assertion_uses where issuer = $1 and expires_at <= $2")
+                .bind(issuer.as_str())
+                .bind(now)
+                .execute(&self.pool)
+                .await?;
+        Ok(done.rows_affected())
+    }
+
     /// The connection `id` of the workspace `tenant_ref`; `None` for
     /// another workspace's.
     pub async fn find_sso_connection(
@@ -343,7 +472,11 @@ impl Store {
                  trust_emails = coalesce($10, trust_emails),
                  enabled = coalesce($11, enabled),
                  enforce_sso = coalesce($12, enforce_sso),
-                 updated_at = $13
+                 updated_at = $13,
+                 saml_idp_entity_id = coalesce($14, saml_idp_entity_id),
+                 saml_sso_url = coalesce($15, saml_sso_url),
+                 saml_certificates = coalesce($16, saml_certificates),
+                 saml_metadata_url = case when $17 then $18 else saml_metadata_url end
              where id = $1 and issuer = $2 and tenant_ref = $3
              returning *",
         )
@@ -360,6 +493,11 @@ impl Store {
         .bind(change.enabled)
         .bind(change.enforce_sso)
         .bind(now)
+        .bind(change.saml_idp_entity_id.as_deref())
+        .bind(change.saml_sso_url.as_deref())
+        .bind(change.saml_certificates.as_ref())
+        .bind(change.saml_metadata_url.is_some())
+        .bind(change.saml_metadata_url.clone().flatten())
         .fetch_optional(ex)
         .await?;
         Ok(row)

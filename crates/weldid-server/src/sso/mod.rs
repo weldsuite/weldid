@@ -1,5 +1,5 @@
-//! Enterprise SSO over OpenID Connect (phase 5a; SAML comes later). See
-//! ARCHITECTURE.md ("Enterprise SSO") and rules 6, 7, 11 and 13.
+//! Enterprise SSO over OpenID Connect (phase 5a) and SAML 2.0 (phase 5b).
+//! See ARCHITECTURE.md ("Enterprise SSO") and rules 6, 7, 11 and 13.
 //!
 //! A workspace of WeldSuite (`tenant_ref`) has connections to its own
 //! identity providers, managed through the admin API ([`crate::admin::sso`]).
@@ -26,9 +26,18 @@
 //!   the domain proof is what allows linking here), the session is bound
 //!   ([`FactorKind::Sso`](weldid_core::factor::FactorKind::Sso)) and
 //!   `sso.signed_in` goes to the outbox for WeldSuite.
+//! - **SAML** ([`saml`]): the same start, then the IdP's cross-site POST at
+//!   `P/sso/{connection}/saml/acs`, checked by the strict profile of
+//!   `weldid_federation::saml` against this connection and this sign-in's
+//!   request, used once (the replay cache), and finished in the browser's
+//!   session at `P/sso/{connection}/saml/finish` with the same domain rule
+//!   (SAML has no `email_verified`: only `trust_emails` vouches for an
+//!   address). WeldID's SP metadata for the connection is at
+//!   `P/sso/{connection}/saml/metadata`.
 
 pub mod dns;
 pub mod domains;
+pub mod saml;
 pub mod signin;
 
 use std::sync::Arc;
@@ -113,12 +122,18 @@ pub fn callback_uri(state: &AppState, id: &SsoConnectionId) -> String {
     format!("{}/sso/{id}/callback", state.config.public_url)
 }
 
-/// The federation crate's view of a connection: a generic OpenID Connect
-/// provider whose id is the connection id, with the secret opened.
+/// The federation crate's view of an OpenID Connect connection: a generic
+/// OpenID Connect provider whose id is the connection id, with the secret
+/// opened. An error for a SAML connection.
 pub fn provider_config(
     state: &AppState,
     connection: &SsoConnection,
 ) -> Result<ProviderConfig, AppError> {
+    if connection.is_saml() {
+        return Err(AppError::internal(
+            &"a SAML connection has no OpenID Connect provider",
+        ));
+    }
     let issuer = connection
         .oidc_issuer
         .clone()
@@ -193,9 +208,19 @@ pub async fn is_enforced(
 
 /// The CSP `form-action` sources of a page whose form starts a sign-in
 /// with `connection`: the origin of its authorization endpoint (from its
-/// discovery document, cached) and of its issuer.
+/// discovery document, cached) and of its issuer; for SAML, the origin of
+/// the IdP's single sign-on URL.
 pub async fn form_action_sources(state: &AppState, connection: &SsoConnection) -> Vec<String> {
     let mut sources = Vec::new();
+    if connection.is_saml() {
+        sources.extend(
+            connection
+                .saml_sso_url
+                .as_deref()
+                .and_then(form_action_source),
+        );
+        return sources;
+    }
     if let Some(source) = connection
         .oidc_issuer
         .as_deref()

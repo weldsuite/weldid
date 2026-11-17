@@ -74,8 +74,9 @@ pub async fn check_keys(state: &AppState) {
     }
 }
 
-/// Deletes expired auth requests, flows, codes, assertions, and dead
-/// sessions and refresh tokens.
+/// Deletes expired auth requests, flows, codes, assertions (client
+/// assertions and the SAML replay cache), and dead sessions and refresh
+/// tokens.
 pub async fn purge(state: &AppState) {
     for issuer in Issuer::ALL {
         match state.store.purge_expired(issuer, state.now()).await {
@@ -100,6 +101,16 @@ pub async fn purge(state: &AppState) {
             Ok(deleted) => tracing::debug!(%issuer, deleted, "second-factor leftovers purged"),
             Err(error) => tracing::error!(%issuer, error = %error, "second-factor purge failed"),
         }
+    }
+    // The SAML replay cache (platform only): assertion ids past the time
+    // their assertion could still pass.
+    match state
+        .store
+        .purge_saml_assertion_uses(Issuer::Platform, state.now())
+        .await
+    {
+        Ok(deleted) => tracing::debug!(deleted, "SAML assertion ids purged"),
+        Err(error) => tracing::error!(error = %error, "SAML replay cache purge failed"),
     }
     purge_unused_registered_clients(state).await;
 }

@@ -54,8 +54,13 @@ webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger
 # through the system's resolver (resolv.conf). No TLS features: plain DNS to
 # the cluster's resolver, and no second TLS stack.
 hickory-resolver = { version = "0.26.3", default-features = false, features = ["system-config", "tokio"] }
+# The SAML signing certificates an admin imports: read for their dates and
+# subject (already in the tree through webauthn-rs).
+x509-parser = { version = "0.18.1", default-features = false }
 
 [dev-dependencies]
 weldid-server = { path = ".", features = ["testing"] }
+# Inflating the SAML requests the tests read back.
+flate2 = "1.1.11"
 sqlx.workspace = true
 tokio.workspace = true

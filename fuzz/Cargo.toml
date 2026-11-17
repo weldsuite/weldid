@@ -1,0 +1,41 @@
+# Fuzz targets (cargo-fuzz, libFuzzer). Not a member of the main workspace:
+# cargo-fuzz builds them with a nightly toolchain and sanitizers.
+#
+#   cargo install cargo-fuzz
+#   cargo +nightly fuzz run saml_response
+#   cargo +nightly fuzz run saml_metadata
+#
+# Linux and macOS only (SAML signatures need xmlsec1, as in the main build).
+# See docs/rules.md, rule 7, and the plan's nightly fuzzing.
+
+[package]
+name = "weldid-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.10"
+time = { version = "0.3.55", features = ["macros"] }
+weldid-federation = { path = "../crates/weldid-federation", features = ["testing"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "saml_response"
+path = "fuzz_targets/saml_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "saml_metadata"
+path = "fuzz_targets/saml_metadata.rs"
+test = false
+doc = false
+bench = false

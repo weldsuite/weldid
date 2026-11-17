@@ -38,6 +38,10 @@ WeldID is written in Rust and licensed under AGPL-3.0-only.
   after an outside security review and before the first real person signs in.
 - 1.0 ships when all four groups of sign-in methods work (passwords and email
   codes; TOTP and passkeys; Google, Microsoft and Apple; enterprise SSO).
+  All four are built, enterprise SSO over OpenID Connect and SAML 2.0
+  included. Phase 5 ends with SSO through Entra ID (OpenID Connect and SAML)
+  and Google Workspace (SAML) on EU test; then phase 6 (1.0): the hardening
+  pass, the outside review (SAML in particular), OpenID certification.
 - The design and the reasons for it are in [ARCHITECTURE.md](ARCHITECTURE.md),
   [THREAT-MODEL.md](THREAT-MODEL.md) and [docs/rules.md](docs/rules.md). The
   decision record is SEC-019 in WeldSuite's documentation repository.
@@ -90,6 +94,14 @@ cargo deny check --warn unmaintained     # needs: cargo install cargo-deny --loc
 ```
 
 These are the checks CI runs on every pull request.
+
+SAML signatures go through `samael` on xmlsec1, so Linux and macOS builds
+need its C libraries: `apt install libxmlsec1-dev libxml2-dev libssl-dev
+pkg-config libclang-dev` (Debian, Ubuntu) or `brew install libxmlsec1
+pkg-config` (macOS). Windows builds leave SAML out: everything else builds
+and runs there, and a SAML sign-in is refused. The SAML tests run on Linux
+and macOS only; `fuzz/` holds the fuzz targets (`cargo +nightly fuzz run
+saml_response`).
 
 Build output goes to `target/` in the checkout. To keep it elsewhere, for
 example on a faster disk, set `CARGO_TARGET_DIR` in your own shell. The

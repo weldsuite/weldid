@@ -90,7 +90,9 @@ fn issuer_routes(state: &AppState, issuer: Issuer, extra: Router<AppState>) -> R
     // Enterprise SSO is the platform issuer's only: the staff issuer has
     // no such routes at all.
     if issuer == Issuer::Platform {
-        routes = routes.merge(sso::signin::routes());
+        routes = routes
+            .merge(sso::signin::routes())
+            .merge(sso::saml::routes());
     }
     for_issuer(issuer, routes.merge(extra))
 }
