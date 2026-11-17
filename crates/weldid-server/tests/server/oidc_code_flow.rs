@@ -360,6 +360,22 @@ async fn reused_code_revokes_issued_tokens() {
     .await;
     assert_eq!(first.status, StatusCode::OK);
     let refresh = first.json()["refresh_token"].as_str().unwrap().to_owned();
+    let access = first.json()["access_token"].as_str().unwrap().to_owned();
+    let userinfo = |token: String| {
+        let mut browser = app.client();
+        async move {
+            browser
+                .request(
+                    http::Request::get("/oauth/userinfo")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+        }
+    };
+    assert_eq!(userinfo(access.clone()).await.status, StatusCode::OK);
+    app.advance(Duration::seconds(30));
 
     let second = redeem_public(
         &mut browser,
@@ -371,9 +387,38 @@ async fn reused_code_revokes_issued_tokens() {
     )
     .await;
     assert_oauth_error(&second, 400, "invalid_grant");
-    // The refresh token the first redemption got is revoked.
+    // The refresh token the first redemption got is revoked, and userinfo
+    // no longer takes its access token (RFC 6749 4.1.2).
     let response = refresh_public(&mut browser, P, TestApp::PUBLIC_CLIENT, &refresh, None).await;
     assert_oauth_error(&response, 400, "invalid_grant");
+    let refused = userinfo(access).await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert!(
+        refused
+            .header("www-authenticate")
+            .is_some_and(|value| value.contains("invalid_token"))
+    );
+    // A token from a later code of the same client and session works.
+    app.advance(Duration::seconds(1));
+    let (later, later_verifier) = public_code(
+        &mut browser,
+        P,
+        TestApp::PUBLIC_CLIENT,
+        TestApp::PUBLIC_REDIRECT,
+        "openid",
+    )
+    .await;
+    let later = redeem_public(
+        &mut browser,
+        P,
+        TestApp::PUBLIC_CLIENT,
+        TestApp::PUBLIC_REDIRECT,
+        &later,
+        &later_verifier,
+    )
+    .await;
+    let later_access = later.json()["access_token"].as_str().unwrap().to_owned();
+    assert_eq!(userinfo(later_access).await.status, StatusCode::OK);
     let events = app
         .store()
         .list_audit_events_for_user(P, &ada.id, 50)

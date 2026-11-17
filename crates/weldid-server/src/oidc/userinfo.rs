@@ -5,7 +5,9 @@
 //! query). It must be one this issuer signed (a staff token fails on the
 //! platform issuer and the other way round), a user's (not a
 //! `client_credentials` token), with scope `openid`, and the user must
-//! still be active (rule 16). The claims are those of the granted scopes,
+//! still be active (rule 16). A token whose client used a code twice in its
+//! session since the token was issued is refused (rule 8: a reused code
+//! revokes what it issued). The claims are those of the granted scopes,
 //! read from the user now, plus `roles` on the staff issuer with scope
 //! `roles`. Errors carry `WWW-Authenticate: Bearer` (RFC 6750 3).
 
@@ -15,6 +17,7 @@ use axum::response::{IntoResponse, Response};
 use http::HeaderMap;
 use http::header::{AUTHORIZATION, CACHE_CONTROL, HeaderValue, PRAGMA};
 use serde_json::Value;
+use time::OffsetDateTime;
 use weldid_core::ids::UserId;
 use weldid_store::users::UserStatus;
 
@@ -120,6 +123,19 @@ pub async fn userinfo(
         .await?
         .filter(|user| user.status == UserStatus::Active && user.deleted_at.is_none())
         .ok_or_else(invalid)?;
+    // A code of this client and session used twice since the token was
+    // issued revokes it (RFC 6749 4.1.2). Tokens from the token endpoint
+    // always name their session.
+    if let Some(sid) = claims.sid.as_deref() {
+        let issued_at = OffsetDateTime::from_unix_timestamp(claims.iat).map_err(|_| invalid())?;
+        if state
+            .store
+            .code_reused_since(issuer, sid, &claims.client_id, issued_at)
+            .await?
+        {
+            return Err(invalid().into());
+        }
+    }
 
     let mut body = user_claims(&user, &claims.scope);
     body.insert("sub".to_owned(), Value::from(user.id.as_str()));
