@@ -24,8 +24,11 @@ pub const LOGIN_PATH: &str = "/login";
 
 /// What an auth request asks of the session, on top of the issuer's policy:
 /// `max_age`, `prompt=login` (a factor proven after the request was made)
-/// and `acr_values` containing `mfa`. The authorize endpoint and [`finish`]
-/// use this same function, so both judge a request alike.
+/// and `acr_values` that leave only `mfa`. `acr_values` lists the values
+/// the client accepts, in order of preference (OIDC Core 3.1.2.1): `mfa`
+/// requires a second factor unless `1` is listed too; values WeldID doesn't
+/// issue are ignored. The authorize endpoint and [`finish`] use this same
+/// function, so both judge a request alike.
 pub fn requirement_for(auth_request: &AuthRequest) -> Requirement {
     let has = |list: &Option<String>, value: &str| {
         list.as_deref()
@@ -36,7 +39,7 @@ pub fn requirement_for(auth_request: &AuthRequest) -> Requirement {
             .max_age
             .map(|seconds| Duration::seconds(i64::from(seconds.max(0)))),
         factor_after: has(&auth_request.prompt, "login").then_some(auth_request.created_at),
-        require_mfa: has(&auth_request.acr_values, "mfa"),
+        require_mfa: has(&auth_request.acr_values, "mfa") && !has(&auth_request.acr_values, "1"),
         recent: None,
     }
 }
