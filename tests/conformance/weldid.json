@@ -319,6 +319,30 @@
         }
       ]
     },
+    "oidcc-ensure-request-object-with-redirect-uri": {
+      "browser": [
+        {
+          "comment": "request objects aren't supported, so the invalid redirect_uri outside it gets the error page, never a redirect",
+          "match": "https://weldid.test/oauth/authorize*",
+          "tasks": [
+            {
+              "task": "Expect the error page",
+              "match": "https://weldid.test/oauth/authorize*",
+              "commands": [
+                [
+                  "wait",
+                  "xpath",
+                  "//*",
+                  10,
+                  "return address",
+                  "update-image-placeholder"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
     "oidcc-redirect-uri-query-added": {
       "browser": [
         {

@@ -3,12 +3,24 @@
     "test-name": "oidcc-scope-address",
     "variant": "*",
     "configuration-filename": "*",
-    "comment": "WeldID has no address claim or scope (scopes_supported lists openid, profile, email, offline_access)"
+    "comment": "WeldID has no address claim or scope (docs/rules.md rule 17; scopes_supported lists openid, profile, email, offline_access)"
   },
   {
     "test-name": "oidcc-scope-phone",
     "variant": "*",
     "configuration-filename": "*",
-    "comment": "WeldID has no phone claims or scope"
+    "comment": "WeldID has no phone claims or scope (docs/rules.md rule 17)"
+  },
+  {
+    "test-name": "oidcc-scope-all",
+    "variant": "*",
+    "configuration-filename": "*",
+    "comment": "Asks for the address and phone scopes too, which WeldID doesn't have (docs/rules.md rule 17)"
+  },
+  {
+    "test-name": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported",
+    "variant": "*",
+    "configuration-filename": "*",
+    "comment": "WeldID doesn't support request objects (docs/rules.md rule 17; discovery says request_parameter_supported: false), so the suite skips the test"
   }
 ]

@@ -1,1 +1,38 @@
-[]
+[
+  {
+    "test-name": "oidcc-scope-profile",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "",
+    "condition": "VerifyScopesReturnedInUserInfoClaims",
+    "expected-result": "warning",
+    "comment": "WeldID keeps only name, given_name, family_name, picture and locale of the profile claims (docs/rules.md rule 17); the suite warns that the others (nickname, birthdate, zoneinfo, ...) are missing from userinfo"
+  },
+  {
+    "test-name": "oidcc-scope-email",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "Verify authorization endpoint response",
+    "condition": "EnsureIdTokenDoesNotContainEmailForScopeEmail",
+    "expected-result": "warning",
+    "comment": "By design, the ID token carries the claims of the granted scopes (ARCHITECTURE.md, 'OIDC'): the WeldSuite platform app reads the signed-in person from it. OIDC Core 5.4 allows this; the suite only warns"
+  },
+  {
+    "test-name": "oidcc-alternate-happy-flow",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "Verify authorization endpoint response",
+    "condition": "EnsureIdTokenDoesNotContainEmailForScopeEmail",
+    "expected-result": "warning",
+    "comment": "As oidcc-scope-email: the ID token carries the email claim for scope email, by design"
+  },
+  {
+    "test-name": "oidcc-claims-essential",
+    "variant": "*",
+    "configuration-filename": "*",
+    "current-block": "",
+    "condition": "EnsureUserInfoContainsName",
+    "expected-result": "warning",
+    "comment": "WeldID doesn't support the claims request parameter (docs/rules.md rule 17; discovery says claims_parameter_supported: false), so a name asked for that way with scope openid only isn't returned"
+  }
+]

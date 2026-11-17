@@ -3,15 +3,17 @@
 WeldID's OIDC endpoints are tested with the OpenID Foundation's conformance
 suite, the same suite used for OpenID certification. This document describes
 which test plans run, how the suite is started, what WeldID is configured
-with, and what still has to be confirmed on the first run.
+with, and what the first runs settled.
 
 The workflow is `.github/workflows/conformance.yml`; the files it uses are in
-`tests/conformance/`. It runs when started by hand. It has not run yet (it
-needs Docker, and the server's sign-in pages landed with it): once a run is
-green and the expected results are reviewed, it also runs on pull requests
-that touch `crates/weldid-server/src/oidc/`, `crates/weldid-server/src/signin/`,
-`crates/weldid-core/`, the sign-in templates or `tests/conformance/`, and
-nightly on `main`.
+`tests/conformance/`. It runs on pull requests that touch the protocol code
+(`crates/weldid-server/src/oidc/`, `signin/`, `middleware/`, `clients.rs`,
+`keys.rs`, `tokens.rs`, `crates/weldid-core/`, the migrations, the sign-in
+templates, `tests/conformance/` and the workflow), once a week on `main`
+(Monday morning), and by hand. Not nightly: a run takes about 20 runner
+minutes, and Actions minutes in this private repository cost money; the pull
+request runs catch what a change breaks, and the weekly run catches the rest
+(a new suite image, a dependency).
 
 ## The suite
 
@@ -128,21 +130,34 @@ doesn't support them; those tests are expected skips.
   then the sign-in page). Each uploads a placeholder image
   (`update-image-placeholder`), as the suite's own CI does.
 
-To be confirmed on the first run (with `--verbose`, which prints a template
-for every unexpected result):
+What the first runs settled:
 
-- `oidcc-rp-initiated-logout-no-id-token-hint`: the override assumes the
-  suite sends `post_logout_redirect_uri` without `client_id`, which WeldID
-  answers with the error page (it can't check the URI). If the suite sends
-  `client_id`, WeldID asks for confirmation and then redirects, and the
-  override needs the confirmation click instead.
-- The code reuse tests (`oidcc-codereuse`, `oidcc-codereuse-30seconds`):
-  WeldID revokes the refresh tokens a reused code issued, but its access
-  tokens are self-contained JWTs (ARCHITECTURE.md) and keep working until they
-  expire. If the suite warns about that, the warning is an expected failure,
-  with that reason.
-- The exact form of `expected-skips.json` entries (`variant` and
-  `configuration-filename` written as `*`).
+- `oidcc-rp-initiated-logout-no-id-token-hint`: the suite sends
+  `post_logout_redirect_uri` and `state` without `client_id`, which WeldID
+  answers with the error page, as the override expects.
+- `oidcc-ensure-request-object-with-redirect-uri` sends a request object with
+  a valid `redirect_uri` and an invalid one outside it. WeldID doesn't read
+  request objects, so it shows the error page (allowed by the test); an
+  override expects it, as for the other redirect URI tests.
+- The code reuse tests pass: a second use of a code marks it, and userinfo
+  then refuses the access tokens its client got in that session up to the
+  reuse (`oidcc-codereuse-30seconds` checks that).
+- The suite signs in about fifty times from one address in a few minutes.
+  WeldID counts every credential check against the sign-in limits before it
+  runs and gives the count back when it succeeds (rule 4), so only failed
+  guesses add up.
+- `acr_values=1 mfa` (`oidcc-ensure-request-with-acr-values-succeeds`) lists
+  the values the client accepts: `1` is among them, so a password is enough.
+- `expected-failures.json` and `expected-skips.json` take `variant` and
+  `configuration-filename` as `*`. Each entry says why; all but one are
+  features rule 17 leaves out (address and phone, most profile claims, the
+  `claims` parameter, request objects). The exception is the warning that the
+  ID token carries `email` for scope `email`: that is by design
+  (ARCHITECTURE.md, "OIDC"; the WeldSuite platform app reads the person from
+  the ID token), and OIDC Core 5.4 allows it.
+- The tests that end in REVIEW (a screenshot for certification) are the ones
+  the overrides above upload a placeholder for; `run-test-plan.py` accepts
+  them.
 
 An unexpected failure, warning or skip fails the job.
 
