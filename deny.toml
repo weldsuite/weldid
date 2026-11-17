@@ -71,11 +71,17 @@ allow-wildcard-paths = true
 deny = [
   # TLS and crypto come from rustls on aws-lc-rs. A second TLS or crypto stack
   # doubles the code we have to trust and patch.
-  # webauthn-rs (passkeys, phase 2) depends on the `openssl` crate today.
-  # Revisit this ban when passkeys land: either a wrapper exception with a
-  # reason, or a WebAuthn implementation on aws-lc-rs.
-  { crate = "openssl", reason = "TLS and crypto use rustls and aws-lc-rs" },
-  { crate = "openssl-sys", reason = "TLS and crypto use rustls and aws-lc-rs" },
+  #
+  # The one exception is SAML (phase 5b): XML signatures are verified by
+  # xmlsec1 through `samael` (the plan's choice: no home-made XML-DSig), and
+  # xmlsec1 is built on OpenSSL, which samael also links through the
+  # `openssl` crate. `wrappers` lets only samael (and `openssl` itself, for
+  # `openssl-sys`) bring them in, so nothing else can start using OpenSSL;
+  # TLS stays rustls. OpenSSL is patched with the image's Debian packages
+  # (Dockerfile), like xmlsec1 and libxml2. Revisit if a vetted pure-Rust
+  # XML signature verifier appears.
+  { crate = "openssl", wrappers = ["samael"], reason = "TLS and crypto use rustls and aws-lc-rs; only samael (SAML signatures through xmlsec1) may use OpenSSL" },
+  { crate = "openssl-sys", wrappers = ["samael", "openssl"], reason = "TLS and crypto use rustls and aws-lc-rs; only samael (SAML signatures through xmlsec1) may use OpenSSL" },
   { crate = "native-tls", reason = "TLS uses rustls" },
 ]
 

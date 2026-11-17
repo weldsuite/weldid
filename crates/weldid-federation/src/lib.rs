@@ -1,7 +1,10 @@
 //! Federation: WeldID as an OpenID Connect client (relying party) of outside
 //! identity providers. Social sign-in with Google, Microsoft and Apple
-//! (phase 3), and enterprise SSO over OpenID Connect (phase 5) through
-//! [`ProviderKind::GenericOidc`]. SAML is a separate piece.
+//! (phase 3), and enterprise SSO over OpenID Connect (phase 5a) through
+//! [`ProviderKind::GenericOidc`]. Enterprise SSO over SAML 2.0 (phase 5b)
+//! is the [`saml`] module, with its own strict profile; the server binds a
+//! SAML sign-in to the browser the same way (below), with `RelayState` as
+//! the state and the request's `ID` in the sealed pending part.
 //!
 //! This crate does the protocol: discovery, the authorization request, the
 //! token request and ID token validation (rule 7 of `docs/rules.md`), over
@@ -98,6 +101,7 @@ mod http;
 mod id_token;
 mod jwks;
 mod provider;
+pub mod saml;
 
 pub use apple::{AppleUserName, parse_apple_user};
 pub use error::{FederationError, OAuthErrorCode, Result};

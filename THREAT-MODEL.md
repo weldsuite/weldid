@@ -214,8 +214,9 @@ off.
 ### Federation (phase 3 social, phase 5 enterprise SSO)
 
 ARCHITECTURE § Federation, § Enterprise SSO. Social sign-in (Google,
-Microsoft, Apple) and enterprise SSO over OpenID Connect are built; SAML is
-not, and its rows below are design.
+Microsoft, Apple) and enterprise SSO over OpenID Connect (phase 5a) and SAML
+2.0 (phase 5b) are built. SAML is the part the outside review looks at
+hardest: its rows are marked SAML.
 
 | | Threat | Counter |
 |---|---|---|
@@ -225,12 +226,19 @@ not, and its rows below are design.
 | S | An identity linked on an identify-only session, or to someone who only typed an email (Zitadel GHSA-g8gj-gq47-xgf4, GHSA-738m-7888-jfv8) | Linking from the account page needs a signed-in user with a factor proven in the last 10 minutes; its callback links only to that user in that session. There is no "external account not found, register it" step a request can forge: the identity never leaves the server |
 | S | A forged or replayed proof of an outside sign-in (Zitadel GHSA-jh3m-cr2x-qp88) | The browser never carries one: the identity stays sealed on the state row (AEAD, AAD bound to the row) and is used once, by the session that started the sign-in. Apple's cross-site `form_post` stores it and hands over to a same-site `GET` that checks the session; a finish URL in another browser is refused |
 | S | A provider the operator turned off still signs people in or links them (Zitadel GHSA-j4g7-v4m4-77px) | The provider is read from the config at every start, callback, finish, code check and pending link; a removed one is refused at once |
-| S | An ID token or SAML assertion from one IdP is accepted for another connection (IdP confusion, Zitadel GHSA-x4c7-fpcx-w9q6) | A callback is only ever validated against the connection its state row names: the route must name the same connection, and the ID token is checked against that connection's issuer (exact), client id and the row's nonce, with the keys of that issuer's JWKS. A social state at an SSO route or the other way round is refused and spent (rule 7) |
+| S | An ID token or SAML assertion from one IdP is accepted for another connection (IdP confusion, Zitadel GHSA-x4c7-fpcx-w9q6) | A callback is only ever validated against the connection its state row names: the route must name the same connection, and the ID token is checked against that connection's issuer (exact), client id and the row's nonce, with the keys of that issuer's JWKS. A social state at an SSO route or the other way round is refused and spent. SAML: the `RelayState` names the row, the ACS route must name the same enabled SAML connection, the assertion's issuer must be that connection's IdP entity id (exact) and its signature must verify with that connection's certificates (never a certificate the document carries); each connection has its own SP entity id and ACS URL, so an assertion for another connection fails its audience, destination and recipient (rule 7) |
 | S | A workspace's IdP (hostile, or merely misconfigured) asserts an address of another company and takes over that account, or creates one in its name | The domain rule: the asserted `email` must be vouched for (`email_verified` literally `true`, or the connection explicitly trusts its IdP's emails) **and** its domain must be a verified domain of this very connection. Anything else is refused before an account is looked up; a subdomain is another domain. Within its own proven domains a workspace's IdP does speak for the people there: that is the point of SSO (residual below) |
 | S | DNS spoofing: a forged TXT answer proves a domain for someone who doesn't own it | The record is read with a fully qualified name (no search domains) through the cluster's resolver; the operator points that at a DNSSEC-validating resolver (docs/deploy.md). A proven domain is re-checked hourly, so a one-off forged answer lapses within the grace period once the real zone answers again. A domain verified for one connection can't be verified for another until it is suspended there. Residual below |
 | T | Apple's unsigned `user` field names someone else | Read only to prefill a new account's name, never to identify anyone |
 | E | A person locks themselves out by disconnecting their only way in | Unlinking needs a recent factor and is refused when no password, passkey or other linked identity is left |
-| T | A token without `exp`, `iat` or `aud`, or a SAML response with two assertions | Missing claims are rejected; exactly one signed assertion; exact audience and destination; replay cache; fuzzed parsers (rule 7) |
+| T | A token without `exp`, `iat` or `aud` | Missing claims are rejected (rule 7) |
+| S | SAML: XML signature wrapping, where a signed assertion stays in the document and a forged one sits where the SP reads (the bug class behind most SAML library advisories) | The strict profile (`weldid_federation::saml`): exactly one `Assertion` in the whole document, in any namespace, as the response's own child; it must carry its own enveloped signature over exactly its own `ID`; `ID` only on the response and the assertion, no `xml:id`, no `Advice`, `Extensions`, `Object` or unknown elements. Then every value is read from what xmlsec verified (`samael`'s reduction to signed content), and its `ID` must be the one the shape check saw. Tested with five wrapping variants (rule 7) |
+| S | SAML: a response replayed, or sent unsolicited (IdP-initiated, a login CSRF vector) | `InResponseTo` (response and bearer confirmation) must be the `ID` of the request this sign-in sent, kept sealed on the single-use state row; a response without it is refused. The assertion's `ID` is used once per connection (`saml_assertion_uses`, insert-is-the-check) for as long as it could pass the time rules |
+| T | SAML: weak or downgraded crypto, or transforms that run code (XSLT) or expensive queries (XPath) | RSA or ECDSA with SHA-256, -384 or -512 only, checked by the profile and again by xmlsec; exclusive canonicalization; only the enveloped-signature and exclusive-canonicalization transforms; `KeyInfo` may not ask for anything to be fetched (`RetrievalMethod`) |
+| T | SAML: XML parser attacks (external entities, billion laughs, comment truncation of a `NameID`, CVE-2017-11427) | The profile's reader refuses any DTD, entity reference other than the predefined ones, comment, processing instruction or CDATA before libxml2 or xmlsec see the document; size (256 KiB), depth and element limits. Fuzzed (`fuzz/`: `saml_response`, `saml_metadata`) |
+| S | SAML: an assertion for the wrong audience, destination or recipient, or outside its time window | Audience exactly this connection's SP entity id in every `AudienceRestriction` (at least one); `Destination` and `Recipient` exactly its ACS URL; issued at most 5 minutes ago and not in the future; `NotBefore`/`NotOnOrAfter` of the conditions and the confirmation's `NotOnOrAfter` required and checked on the server's clock with 60 seconds of skew; a transient `NameID` is refused (it can't link anyone) |
+| T | SAML: Zitadel's `/saml-post` XSS (GHSA-pr34-2v5x-6qjq): a value of the posted form reflected into a page | The ACS answers with a redirect to the same-site finish step or the fixed SSO error page; it never renders `SAMLResponse`, `RelayState` or anything from the assertion. Tested with script payloads in both fields |
+| I | SAML: a metadata URL pointing into the cluster | Fetched once, on the admin's request, by the same outbound client as discovery (https, public addresses only, no redirects, 10 seconds, 256 KiB) (rule 11) |
 | R | A workspace admin denies changing an SSO connection | Every connection and domain change through the admin API is audited with the client, the workspace, the connection and the fields changed; domain status changes and refused SSO sign-ins (`sso_failed` with a reason) too |
 | I | A hostile customer IdP's discovery URL, or the endpoints a provider's discovery document names, point into the cluster | One outbound client (`weldid-federation::SafeHttpClient`) that resolves names itself and refuses private, loopback, link-local, CGNAT and other internal addresses after DNS, follows no redirects, https only; no request parameter names a URL, except a client ID metadata document's `client_id` where an install turns those on, which gets the same client, a canonical-URL check and a per-IP limit; NetworkPolicy egress limits (rule 11) |
 | I | The callback URL (code, state) leaks through a page | Pages after a callback never repeat its code or state; the state is spent anyway, and the code is useless without the PKCE verifier on the server |
@@ -370,14 +378,32 @@ ARCHITECTURE § Signing keys, § Configuration.
 - **Enforced SSO depends on the IdP.** While it is broken, the people of its
   domains can't sign in until a workspace admin (or WeldSuite staff) turns
   enforcement off.
-- **The binding cookie of an Apple sign-in is `SameSite=None`.** Apple's
-  `form_post` is cross-site, so that cookie is sent on cross-site requests for
-  its 10 minutes. It grants nothing alone: it only matches one state row, and
-  the finish step also needs the session cookie.
+- **The binding cookie of an Apple or SAML sign-in is `SameSite=None`.**
+  Apple's `form_post` and a SAML IdP's POST are cross-site, so that cookie is
+  sent on cross-site requests for its 10 minutes. It grants nothing alone: it
+  only matches one state row, and the finish step also needs the session
+  cookie.
+- **SAML signatures are verified by C code.** xmlsec1, libxml2 and OpenSSL
+  (through `samael`) parse and verify what an IdP posts. The profile's own
+  reader refuses DTDs, entities, comments and anything outside the grammar
+  first, the documents are small, both parts are fuzzed, and the image takes
+  those libraries from Debian's security updates; still, a memory-safety bug
+  in them is reachable by anyone who can post to an ACS URL. The outside
+  review covers this path specifically.
+- **SAML has no `email_verified`.** A SAML connection signs people in only
+  when the workspace admin set `trustEmails`, which says the IdP's addresses
+  are its people's; the domain rule still applies.
+- **An IdP's metadata is the admin's statement.** WeldID doesn't check a
+  signature on it, and fetches a metadata URL only when the admin asks (no
+  automatic refresh): after a key rollover at the IdP, sign-ins fail until the
+  admin fetches or uploads the new metadata. Certificate dates are shown, not
+  enforced, as in every SAML deployment.
 - **Dependencies are trusted.** rustls on aws-lc-rs, RustCrypto `argon2`,
   `jsonwebtoken`, `sqlx`, `minijinja`, `webauthn-rs` (RustCrypto, no
-  OpenSSL), `totp-rs`, `qrcodegen`, `hickory-resolver` (the SSO domain proofs) and `psl`
-  (the Public Suffix List), and later `samael`. cargo-deny, a daily cargo-audit and Renovate
-  keep them current (rule 18).
+  OpenSSL), `totp-rs`, `qrcodegen`, `hickory-resolver` (the SSO domain proofs), `psl`
+  (the Public Suffix List), `quick-xml` (the SAML profile's reader) and `samael` (SAML
+  signatures, on xmlsec1 and OpenSSL: the only OpenSSL in WeldID, which cargo-deny
+  allows through samael alone). cargo-deny, a daily cargo-audit and Renovate keep them
+  current (rule 18).
 - **Not built yet.** Most of this document describes the design. Until the
   tests in docs/rules.md exist, a rule is a decision, not a guarantee.

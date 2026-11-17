@@ -172,6 +172,21 @@ impl Federation {
         }
     }
 
+    /// Fetches an identity provider's SAML metadata from `url` (https and
+    /// a public address only, rule 11; at most the XML reader's limit) and
+    /// returns the body of a 200. The caller parses it
+    /// ([`crate::saml::parse_idp_metadata`]).
+    pub async fn fetch_saml_metadata(&self, url: &url::Url) -> Result<Vec<u8>> {
+        let response = self
+            .http
+            .get_saml_metadata(url, crate::saml::MAX_METADATA_BYTES)
+            .await?;
+        if response.status != 200 {
+            return Err(crate::FederationError::HttpStatus(response.status));
+        }
+        Ok(response.body)
+    }
+
     /// Points Google, Microsoft and Apple at other origins (a mock identity
     /// provider in tests).
     #[cfg(any(test, feature = "testing"))]

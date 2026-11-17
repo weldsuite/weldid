@@ -15,6 +15,12 @@
 //! | DELETE | `…/connections/{id}/domains/{domainId}` | remove a domain (204) |
 //! | POST | `…/connections/{id}/domains/{domainId}/verify` | check its DNS record now (200 with the domain; 409 `domain_in_use`) |
 //!
+//! A connection is OpenID Connect (`issuer`, `clientId`, `clientSecret`,
+//! `scopes`; `redirectUri` is what to register at the IdP) or SAML 2.0
+//! (created and updated from the IdP's metadata, `metadataXml` or
+//! `metadataUrl`; `saml.entityId` and `saml.acsUrl` are what to register
+//! at the IdP, and `saml.metadataUrl` serves them as SP metadata).
+//!
 //! The client secret is write-only: a connection says `hasClientSecret`,
 //! never the secret. Every change appends an audit event (the client, the
 //! workspace, the connection, the names of the fields changed; never a
@@ -25,17 +31,19 @@ use axum::response::{IntoResponse, Response};
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use url::Url;
 use weldid_core::config::is_scope_token;
 use weldid_core::ids::{SsoConnectionId, SsoDomainId};
 use weldid_core::sso::{
     DomainProblem, clean_display_name, is_valid_tenant_ref, new_token, normalize_domain,
     record_name, record_value,
 };
+use weldid_federation::saml::{self, IdpMetadata};
 use weldid_federation::{ProviderConfig, ProviderKind, Secret};
 use weldid_store::StoreError;
 use weldid_store::sso::{
-    DOMAIN_OF_CONNECTION_CONSTRAINT, DomainCheck, NewSsoConnection, SsoConnection,
-    SsoConnectionChange, SsoDomain,
+    DOMAIN_OF_CONNECTION_CONSTRAINT, DomainCheck, NewSamlConnection, NewSsoConnection,
+    PROTOCOL_OIDC, PROTOCOL_SAML, SsoConnection, SsoConnectionChange, SsoDomain,
 };
 
 use super::users::present;
@@ -45,6 +53,7 @@ use super::{
 };
 use crate::error::{AdminError, AppError};
 use crate::sso::domains::{CheckOutcome, check_domain};
+use crate::sso::saml::{acs_url, sp_entity_id};
 use crate::sso::{BASE_SCOPES, callback_uri, secret_aad};
 use crate::state::AppState;
 
@@ -53,23 +62,34 @@ pub const MAX_SCOPES: usize = 20;
 /// The most domains one connection serves.
 pub const MAX_DOMAINS: usize = 50;
 
-/// `POST …/connections`.
+/// `POST …/connections`. OpenID Connect (`protocol` absent or `oidc`):
+/// `issuer`, `clientId`, optionally `clientSecret` and `scopes`. SAML
+/// (`saml`): the IdP's metadata, `metadataXml` or `metadataUrl` (exactly
+/// one), and none of the OpenID Connect fields.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CreateConnection {
-    /// `oidc` (the default; SAML comes later).
+    /// `oidc` (the default) or `saml`.
     #[serde(default)]
     pub protocol: Option<String>,
     pub display_name: String,
     /// The IdP's issuer URL (https), exactly as it writes `iss`.
-    pub issuer: String,
-    pub client_id: String,
+    #[serde(default)]
+    pub issuer: Option<String>,
+    #[serde(default)]
+    pub client_id: Option<String>,
     /// Without one, WeldID is a public client at the IdP (PKCE only).
     #[serde(default)]
     pub client_secret: Option<String>,
     /// Extra scopes (`openid email profile` are always asked for).
     #[serde(default)]
     pub scopes: Option<Vec<String>>,
+    /// SAML: the IdP's metadata document.
+    #[serde(default)]
+    pub metadata_xml: Option<String>,
+    /// SAML: where WeldID fetches the IdP's metadata (https, public).
+    #[serde(default)]
+    pub metadata_url: Option<String>,
     #[serde(default)]
     pub trust_emails: Option<bool>,
     #[serde(default)]
@@ -79,7 +99,10 @@ pub struct CreateConnection {
 }
 
 /// `PATCH …/connections/{id}`: absent leaves a field; `clientSecret: null`
-/// removes the secret.
+/// removes the secret. A SAML connection takes new metadata
+/// (`metadataXml`, or `metadataUrl`, fetched again even when unchanged:
+/// how an IdP's new certificate is picked up) and none of the OpenID
+/// Connect fields; an OpenID Connect connection takes no metadata.
 #[allow(
     clippy::option_option,
     reason = "the secret is left (absent), removed (null) or replaced"
@@ -98,6 +121,10 @@ pub struct UpdateConnection {
     #[serde(default)]
     pub scopes: Option<Vec<String>>,
     #[serde(default)]
+    pub metadata_xml: Option<String>,
+    #[serde(default)]
+    pub metadata_url: Option<String>,
+    #[serde(default)]
     pub trust_emails: Option<bool>,
     #[serde(default)]
     pub enabled: Option<bool>,
@@ -114,6 +141,84 @@ pub struct AddDomain {
 
 fn invalid(message: &'static str) -> AdminError {
     bad_request("invalid_request", message)
+}
+
+const OIDC_FIELDS_ON_SAML: &str =
+    "issuer, clientId, clientSecret and scopes are for OpenID Connect connections.";
+
+/// A connection to create, by protocol.
+enum NewConnection {
+    Oidc(NewSsoConnection),
+    Saml(NewSamlConnection),
+}
+
+/// The longest metadata URL taken.
+const MAX_METADATA_URL_BYTES: usize = 2048;
+
+/// The IdP's metadata of a SAML connection, from `metadataXml` or fetched
+/// from `metadataUrl` (exactly one; neither is `None`), with the URL to
+/// keep. Refused: metadata the federation crate can't use
+/// (`invalid_metadata`), a certificate that isn't X.509, a URL that isn't
+/// https or doesn't answer 200 within the outbound client's rules (rule
+/// 11: public addresses only, 10 seconds, no redirects;
+/// `metadata_unreachable`).
+async fn saml_metadata(
+    state: &AppState,
+    xml: Option<&str>,
+    url: Option<&str>,
+) -> Result<Option<(IdpMetadata, Option<String>)>, AdminError> {
+    let (text, url) = match (xml, url) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => {
+            return Err(invalid("Give metadataXml or metadataUrl, not both."));
+        }
+        (Some(xml), None) => {
+            if xml.len() > saml::MAX_METADATA_BYTES {
+                return Err(bad_request(
+                    "invalid_metadata",
+                    "The metadata is larger than 256 KiB.",
+                ));
+            }
+            (xml.to_owned(), None)
+        }
+        (None, Some(raw)) => {
+            let raw = raw.trim();
+            // https only: the outbound client refuses anything else (rule 11).
+            let parsed = Url::parse(raw)
+                .ok()
+                .filter(|url| {
+                    matches!(url.scheme(), "https" | "http") && raw.len() <= MAX_METADATA_URL_BYTES
+                })
+                .ok_or_else(|| invalid("metadataUrl must be an https URL."))?;
+            let body = match state.sso.federation().fetch_saml_metadata(&parsed).await {
+                Ok(body) => body,
+                Err(error) => {
+                    tracing::info!(url = %parsed, error = %error, "SAML metadata fetch failed");
+                    return Err(bad_request(
+                        "metadata_unreachable",
+                        "The metadata URL didn't answer 200 over https from a public address within 10 seconds.",
+                    ));
+                }
+            };
+            let text = String::from_utf8(body)
+                .map_err(|_| bad_request("invalid_metadata", "The metadata is not UTF-8."))?;
+            (text, Some(parsed.to_string()))
+        }
+    };
+    let metadata = saml::parse_idp_metadata(&text)
+        .map_err(|error| bad_request("invalid_metadata", error.message()))?;
+    for der in &metadata.certificates {
+        match x509_parser::parse_x509_certificate(der) {
+            Ok(([], _)) => {}
+            _ => {
+                return Err(bad_request(
+                    "invalid_metadata",
+                    "A signing certificate is not an X.509 certificate.",
+                ));
+            }
+        }
+    }
+    Ok(Some((metadata, url)))
 }
 
 /// The workspace reference of the path: opaque, but bounded. A malformed
@@ -222,6 +327,50 @@ pub fn domain_json(domain: &SsoDomain) -> Value {
     })
 }
 
+/// A SAML signing certificate as the admin API shows it: its SHA-256
+/// fingerprint (to compare with the IdP's), subject and dates when it
+/// reads as X.509. WeldID doesn't enforce the dates (SAML practice); they
+/// are there so an admin sees an expiry coming.
+fn certificate_json(der: &[u8]) -> Value {
+    let fingerprint = weldid_core::crypto::sha256(der)
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let parsed = x509_parser::parse_x509_certificate(der).ok();
+    let at = |seconds: i64| {
+        time::OffsetDateTime::from_unix_timestamp(seconds).map_or(Value::Null, timestamp)
+    };
+    json!({
+        "sha256": fingerprint,
+        "subject": parsed.as_ref().map(|(_, cert)| cert.subject().to_string()),
+        "notBefore": parsed.as_ref().map_or(Value::Null, |(_, cert)| at(cert.validity().not_before.timestamp())),
+        "notAfter": parsed.as_ref().map_or(Value::Null, |(_, cert)| at(cert.validity().not_after.timestamp())),
+    })
+}
+
+/// WeldID's side and the IdP's of a SAML connection; `null` for OpenID
+/// Connect. `entityId` and `acsUrl` are what the admin registers at the
+/// IdP (or the IdP reads them from `metadataUrl`).
+fn saml_json(state: &AppState, connection: &SsoConnection) -> Value {
+    if !connection.is_saml() {
+        return Value::Null;
+    }
+    json!({
+        "entityId": sp_entity_id(state, &connection.id),
+        "acsUrl": acs_url(state, &connection.id),
+        "metadataUrl": sp_entity_id(state, &connection.id),
+        "idpEntityId": connection.saml_idp_entity_id,
+        "idpSsoUrl": connection.saml_sso_url,
+        "idpMetadataUrl": connection.saml_metadata_url,
+        "idpCertificates": connection
+            .saml_certificates()
+            .iter()
+            .map(|der| certificate_json(der))
+            .collect::<Vec<_>>(),
+    })
+}
+
 /// A connection as the admin API shows it: never its secret.
 pub fn connection_json(
     state: &AppState,
@@ -240,7 +389,12 @@ pub fn connection_json(
         "trustEmails": connection.trust_emails,
         "enabled": connection.enabled,
         "enforceSso": connection.enforce_sso,
-        "redirectUri": callback_uri(state, &connection.id),
+        "redirectUri": if connection.is_saml() {
+            Value::Null
+        } else {
+            Value::String(callback_uri(state, &connection.id))
+        },
+        "saml": saml_json(state, connection),
         "domains": domains
             .iter()
             .filter(|domain| domain.connection_id == connection.id)
@@ -332,6 +486,10 @@ pub async fn get_connection(
 
 /// `POST …/connections`: 201 with the connection (disabled unless the
 /// body says otherwise, and without domains).
+#[allow(
+    clippy::too_many_lines,
+    reason = "both protocols' fields checked in one place, then one transaction"
+)]
 pub async fn create_connection(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -340,39 +498,92 @@ pub async fn create_connection(
 ) -> Result<Response, AdminError> {
     auth.require(&state, scope::SSO)?;
     let tenant_ref = tenant(&tenant_ref)?;
-    if body
-        .protocol
-        .as_deref()
-        .is_some_and(|protocol| protocol != "oidc")
-    {
-        return Err(bad_request(
-            "unsupported_protocol",
-            "Only oidc connections are supported.",
-        ));
-    }
     let id = SsoConnectionId::generate();
-    let new = NewSsoConnection {
-        id: id.clone(),
-        tenant_ref: tenant_ref.to_owned(),
-        display_name: display_name_field(&body.display_name)?,
-        oidc_issuer: issuer_field(&body.issuer)?,
-        client_id: client_id_field(&body.client_id)?,
-        client_secret_sealed: match body.client_secret.as_deref() {
-            Some(secret) => Some(seal_secret(&state, &id, &secret_field(secret)?)?),
-            None => None,
-        },
-        scopes: scopes_field(body.scopes.as_deref().unwrap_or_default())?,
-        trust_emails: body.trust_emails.unwrap_or(false),
-        enabled: body.enabled.unwrap_or(false),
-        enforce_sso: body.enforce_sso.unwrap_or(false),
+    let display_name = display_name_field(&body.display_name)?;
+    let trust_emails = body.trust_emails.unwrap_or(false);
+    let enabled = body.enabled.unwrap_or(false);
+    let enforce_sso = body.enforce_sso.unwrap_or(false);
+    let new = match body.protocol.as_deref().unwrap_or(PROTOCOL_OIDC) {
+        PROTOCOL_OIDC => {
+            if body.metadata_xml.is_some() || body.metadata_url.is_some() {
+                return Err(invalid(
+                    "metadataXml and metadataUrl are for SAML connections.",
+                ));
+            }
+            let (Some(issuer), Some(client_id)) =
+                (body.issuer.as_deref(), body.client_id.as_deref())
+            else {
+                return Err(invalid(
+                    "An OpenID Connect connection needs issuer and clientId.",
+                ));
+            };
+            NewConnection::Oidc(NewSsoConnection {
+                id: id.clone(),
+                tenant_ref: tenant_ref.to_owned(),
+                display_name,
+                oidc_issuer: issuer_field(issuer)?,
+                client_id: client_id_field(client_id)?,
+                client_secret_sealed: match body.client_secret.as_deref() {
+                    Some(secret) => Some(seal_secret(&state, &id, &secret_field(secret)?)?),
+                    None => None,
+                },
+                scopes: scopes_field(body.scopes.as_deref().unwrap_or_default())?,
+                trust_emails,
+                enabled,
+                enforce_sso,
+            })
+        }
+        PROTOCOL_SAML => {
+            if body.issuer.is_some()
+                || body.client_id.is_some()
+                || body.client_secret.is_some()
+                || body.scopes.is_some()
+            {
+                return Err(invalid(OIDC_FIELDS_ON_SAML));
+            }
+            let (metadata, metadata_url) = saml_metadata(
+                &state,
+                body.metadata_xml.as_deref(),
+                body.metadata_url.as_deref(),
+            )
+            .await?
+            .ok_or_else(|| invalid("A SAML connection needs metadataXml or metadataUrl."))?;
+            NewConnection::Saml(NewSamlConnection {
+                id: id.clone(),
+                tenant_ref: tenant_ref.to_owned(),
+                display_name,
+                idp_entity_id: metadata.entity_id,
+                sso_url: metadata.sso_url,
+                certificates: metadata.certificates,
+                metadata_url,
+                trust_emails,
+                enabled,
+                enforce_sso,
+            })
+        }
+        _ => {
+            return Err(bad_request(
+                "unsupported_protocol",
+                "protocol is oidc or saml.",
+            ));
+        }
     };
     let now = state.now();
     let store = &state.store;
     let mut tx = store.begin().await.map_err(AppError::from)?;
-    let connection = store
-        .create_sso_connection(&mut *tx, ADMIN_ISSUER, &new, now)
-        .await
-        .map_err(AppError::from)?;
+    let connection = match &new {
+        NewConnection::Oidc(new) => {
+            store
+                .create_sso_connection(&mut *tx, ADMIN_ISSUER, new, now)
+                .await
+        }
+        NewConnection::Saml(new) => {
+            store
+                .create_saml_connection(&mut *tx, ADMIN_ISSUER, new, now)
+                .await
+        }
+    }
+    .map_err(AppError::from)?;
     store
         .append_audit_event(
             &mut *tx,
@@ -392,6 +603,10 @@ pub async fn create_connection(
 /// `PATCH …/connections/{id}`: also how SSO is switched on and off
 /// (`enabled`) and enforced (`enforceSso`); turning `enforceSso` off (or
 /// `enabled`) is the recovery when the IdP is broken.
+#[allow(
+    clippy::too_many_lines,
+    reason = "both protocols' fields checked in one place, then one transaction"
+)]
 pub async fn update_connection(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -401,6 +616,34 @@ pub async fn update_connection(
     auth.require(&state, scope::SSO)?;
     let tenant_ref = tenant(&tenant_ref)?;
     let connection = find(&state, tenant_ref, &id).await?;
+    let oidc_fields = body.issuer.is_some()
+        || body.client_id.is_some()
+        || body.client_secret.is_some()
+        || body.scopes.is_some();
+    let saml_fields = body.metadata_xml.is_some() || body.metadata_url.is_some();
+    if connection.is_saml() && oidc_fields {
+        return Err(invalid(OIDC_FIELDS_ON_SAML));
+    }
+    if !connection.is_saml() && saml_fields {
+        return Err(invalid(
+            "metadataXml and metadataUrl are for SAML connections.",
+        ));
+    }
+    let metadata = saml_metadata(
+        &state,
+        body.metadata_xml.as_deref(),
+        body.metadata_url.as_deref(),
+    )
+    .await?;
+    let (saml_idp_entity_id, saml_sso_url, saml_certificates, saml_metadata_url) = match metadata {
+        Some((metadata, url)) => (
+            Some(metadata.entity_id),
+            Some(metadata.sso_url),
+            Some(metadata.certificates),
+            Some(url),
+        ),
+        None => (None, None, None, None),
+    };
     let change = SsoConnectionChange {
         display_name: body
             .display_name
@@ -422,6 +665,10 @@ pub async fn update_connection(
         trust_emails: body.trust_emails,
         enabled: body.enabled,
         enforce_sso: body.enforce_sso,
+        saml_idp_entity_id,
+        saml_sso_url,
+        saml_certificates,
+        saml_metadata_url,
     };
     let domains = domains_of(&state, &[&connection]).await?;
     if change.is_empty() {
@@ -436,6 +683,7 @@ pub async fn update_connection(
         ("trustEmails", change.trust_emails.is_some()),
         ("enabled", change.enabled.is_some()),
         ("enforceSso", change.enforce_sso.is_some()),
+        ("metadata", change.saml_certificates.is_some()),
     ]
     .into_iter()
     .filter_map(|(name, set)| set.then_some(name))
