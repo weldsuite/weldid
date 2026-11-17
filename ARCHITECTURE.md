@@ -268,7 +268,8 @@ value instead (with a warning).
   stops existing password, code, passkey and social sessions at their next
   token, refresh or account request.
 - `Requirement` comes from the request: `max_age`, `prompt=login` (a factor
-  proven after the auth request was created), `acr_values` (`mfa`), and
+  proven after the auth request was created), `acr_values` (`mfa` without
+  `1`: the values are the ones the client accepts, OIDC Core 3.1.2.1), and
   "recent" (a factor within 10 minutes) for sensitive account actions.
 - amr: password → `pwd`, email code → `email`, TOTP → `otp`, passkey →
   `hwk` + `user`, recovery code → `rcv`, federated and SSO → `fed`; `mfa` is added when
@@ -781,7 +782,7 @@ only (RFC 8252 7.3).
 | GET | `P/mfa` | `?ar=`, `?method=totp\|passkey\|recovery` | For `NeedSecondFactor`: the challenge with the chosen (else the first) of the account's methods and links to the others. `NeedEnrollment` → `P/mfa/enroll`; anything else → `finish` decides. Without a signed-in session → `P/login` |
 | POST | `P/mfa`, `P/mfa/recovery` | `code`, `ar` | An authenticator code (a time step once) or a recovery code (once). Rate-limited per account and IP before the check; success adds the factor to the session (`mfa_verified` audit; `recovery_code_used` with the codes left) and `finish` |
 | POST | `P/mfa/passkey/options`, `P/mfa/passkey` | JSON; `credential`, `ar` | A passkey of the signed-in user as the second step (`allowCredentials` = the user's passkeys); rate-limited like codes |
-| GET | `P/mfa/enroll` | `?ar=` | For `NeedEnrollment` (the issuer or `acr_values=mfa` needs a second factor and the account has none) with a first factor proven in the last 10 minutes (`may_enroll`; else `P/login`): choose an authenticator app or a passkey |
+| GET | `P/mfa/enroll` | `?ar=` | For `NeedEnrollment` (the issuer or `acr_values` with `mfa` and without `1` needs a second factor and the account has none) with a first factor proven in the last 10 minutes (`may_enroll`; else `P/login`): choose an authenticator app or a passkey |
 | POST | `P/mfa/enroll/totp`, `P/mfa/enroll/totp/confirm` | `ar`; `setup`, `code` | Starts a setup (a POST; a GET never does) and shows the QR code and key; the first code confirms it (rate-limited), proves it in the session and shows the recovery codes once |
 | POST | `P/mfa/enroll/passkey/options`, `P/mfa/enroll/passkey` | JSON; `credential`, `name`, `ar` | Registers a passkey, proves it in the session, shows the recovery codes once |
 | POST | `P/mfa/continue` | `ar` | After the recovery codes: `finish` |
@@ -1001,7 +1002,8 @@ The issuer of a route comes from the route itself (`for_issuer` layers an
 `signin::complete::finish(state, issuer, session, auth_request) -> Response`
 is the one path from "a factor was just proven" to "redirect the browser": it
 re-reads the user, runs the assessment with what the auth request asks for
-(`requirement_for`: `max_age`, `prompt=login`, `acr_values=mfa`), and either
+(`requirement_for`: `max_age`, `prompt=login`, `acr_values` with `mfa` and
+without `1`), and either
 redirects to the next step (`P/verify`, `P/mfa`, `P/login`, with `?ar=`), to
 `P/account` (no auth request), or issues the authorization code through
 `oidc::complete::issue_authorization_code`, the one place a code is made. That
