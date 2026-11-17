@@ -5,16 +5,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "WeldID as an OpenID Connect client of outside identity providers (social sign-in, enterprise OIDC)"
+description = "WeldID as a client of outside identity providers: OpenID Connect (social sign-in, enterprise OIDC) and SAML 2.0 (enterprise SSO)"
 
 [lints]
 workspace = true
 
 [features]
 # Test helpers: `SafeHttpClient::insecure_for_tests` (http and loopback, for
-# mock identity providers) and `Federation::with_origins` (Google, Microsoft
-# and Apple at a mock's address). Never enabled in a release build.
-testing = []
+# mock identity providers), `Federation::with_origins` (Google, Microsoft
+# and Apple at a mock's address) and `saml::testing` (a SAML identity
+# provider with its own key and certificate that signs responses). Never
+# enabled in a release build.
+testing = ["dep:rcgen"]
 
 [dependencies]
 weldid-core = { path = "../weldid-core" }
@@ -25,11 +27,26 @@ jsonwebtoken = { version = "11.1.0", default-features = false, features = ["use_
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2.0.17"
-time = "0.3.55"
+time = { version = "0.3.55", features = ["parsing", "macros"] }
 tokio = { version = "1.54.1", features = ["net", "sync"] }
 url = "2.5.8"
 base64 = "0.22.1"
 zeroize = "1.9.1"
+# SAML (phase 5b): the strict grammar of responses and metadata, read
+# namespace-aware with the quick-xml samael uses, and the raw DEFLATE of the
+# HTTP-Redirect binding.
+quick-xml = "0.41.0"
+flate2 = "1.1.11"
+# The test identity provider's key and certificate (`testing` only).
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"], optional = true }
+
+# XML signatures of SAML responses: samael on xmlsec1 (libxml2, OpenSSL;
+# see deny.toml for the exception). Not on Windows, where xmlsec1 doesn't
+# build: a Windows build has no SAML sign-in (`saml::verify_response`
+# answers `SamlError::Unavailable`). CI, the image and Linux and macOS
+# builds have it.
+[target.'cfg(not(windows))'.dependencies]
+samael = "0.0.22"
 
 [dev-dependencies]
 weldid-federation = { path = ".", features = ["testing"] }

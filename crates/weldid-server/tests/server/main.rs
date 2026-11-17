@@ -49,6 +49,7 @@ mod sso_admin;
 mod sso_callbacks;
 mod sso_domains;
 mod sso_enforce;
+mod sso_saml;
 mod sso_signin;
 mod sso_support;
 mod staff_and_desktop;

@@ -234,6 +234,9 @@ pub async fn start(
     state
         .rate_limit(Rule::AuthorizePerIp, issuer, &ip_key(&ctx))
         .await?;
+    if connection.is_saml() {
+        return super::saml::begin(&state, &ctx, &session, &step, &connection).await;
+    }
     let provider = super::provider_config(&state, &connection)?;
     let begun = state
         .sso
@@ -289,7 +292,7 @@ pub async fn start(
 
 /// Records a refused SSO sign-in (operator evidence; never a secret, a code
 /// or a token).
-async fn record_refusal(
+pub(super) async fn record_refusal(
     state: &AppState,
     ctx: &RequestCtx,
     issuer: Issuer,
@@ -436,7 +439,7 @@ async fn handle(
 /// (`email_verified`, or the connection trusts its emails), and its domain
 /// is a verified domain of **this** connection. Otherwise the reason of the
 /// refusal, and nothing is created, linked or signed in.
-async fn domain_rule(
+pub(super) async fn domain_rule(
     state: &AppState,
     connection: &SsoConnection,
     identity: &FederatedIdentity,
@@ -469,7 +472,7 @@ struct Outcome {
 }
 
 /// The account of a verified identity, then the sign-in.
-async fn conclude(
+pub(super) async fn conclude(
     state: &AppState,
     ctx: &RequestCtx,
     session: &BrowserSession,

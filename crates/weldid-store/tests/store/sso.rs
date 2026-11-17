@@ -8,7 +8,7 @@ use weldid_store::StoreError;
 use weldid_store::federation::NewLinkedIdentity;
 use weldid_store::sso::{
     DOMAIN_OF_CONNECTION_CONSTRAINT, DOMAIN_VERIFIED_CONSTRAINT, DomainCheck, DomainState,
-    DomainStatus, NewSsoConnection, SsoConnectionChange, SsoDomain,
+    DomainStatus, NewSamlConnection, NewSsoConnection, SsoConnectionChange, SsoDomain,
 };
 use weldid_store::testing::TestDb;
 use weldid_store::{Issuer, Store};
@@ -306,4 +306,149 @@ async fn deleting_a_connection_takes_its_domains_and_identities() {
             .unwrap()
             .is_empty()
     );
+}
+
+fn new_saml_connection(tenant: &str) -> NewSamlConnection {
+    NewSamlConnection {
+        id: SsoConnectionId::generate(),
+        tenant_ref: tenant.to_owned(),
+        display_name: "Acme SAML".to_owned(),
+        idp_entity_id: "https://sts.windows.net/acme/".to_owned(),
+        sso_url: "https://login.microsoftonline.com/acme/saml2".to_owned(),
+        certificates: vec![vec![0x30, 1, 2], vec![0x30, 3, 4]],
+        metadata_url: Some("https://login.microsoftonline.com/acme/metadata.xml".to_owned()),
+        trust_emails: true,
+        enabled: true,
+        enforce_sso: false,
+    }
+}
+
+#[tokio::test]
+async fn a_saml_connection_round_trips_and_never_mixes_with_oidc_fields() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let created = s
+        .create_saml_connection(s.pool(), P, &new_saml_connection("ws_acme"), t0())
+        .await
+        .unwrap();
+    assert!(created.is_saml());
+    assert_eq!(created.saml_certificates().len(), 2);
+    assert_eq!(created.oidc_issuer, None);
+    assert_eq!(created.client_id, None);
+    // Found by its workspace, and routed like any connection.
+    assert!(
+        s.find_sso_connection(P, "ws_acme", &created.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // New metadata, from an upload now: certificates replaced, URL cleared.
+    let updated = s
+        .update_sso_connection(
+            s.pool(),
+            P,
+            "ws_acme",
+            &created.id,
+            &SsoConnectionChange {
+                saml_certificates: Some(vec![vec![0x30, 9]]),
+                saml_metadata_url: Some(None),
+                ..SsoConnectionChange::default()
+            },
+            t0(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.saml_certificates(), &[vec![0x30, 9]]);
+    assert_eq!(updated.saml_metadata_url, None);
+    assert_eq!(updated.saml_idp_entity_id, created.saml_idp_entity_id);
+    // The table refuses a SAML connection with OpenID Connect fields, one
+    // without certificates, and an OpenID Connect one with SAML fields.
+    for change in [
+        SsoConnectionChange {
+            client_id: Some("x".to_owned()),
+            ..SsoConnectionChange::default()
+        },
+        SsoConnectionChange {
+            saml_certificates: Some(vec![]),
+            ..SsoConnectionChange::default()
+        },
+    ] {
+        assert!(
+            s.update_sso_connection(s.pool(), P, "ws_acme", &created.id, &change, t0())
+                .await
+                .is_err()
+        );
+    }
+    let oidc = s
+        .create_sso_connection(s.pool(), P, &new_connection("ws_acme"), t0())
+        .await
+        .unwrap();
+    assert!(!oidc.is_saml());
+    let mix = SsoConnectionChange {
+        saml_sso_url: Some("https://idp.example/saml".to_owned()),
+        ..SsoConnectionChange::default()
+    };
+    assert!(
+        s.update_sso_connection(s.pool(), P, "ws_acme", &oidc.id, &mix, t0())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn rule_07_a_saml_assertion_is_used_once_per_connection_until_it_expires() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let acme = s
+        .create_saml_connection(s.pool(), P, &new_saml_connection("ws_acme"), t0())
+        .await
+        .unwrap();
+    let globex = s
+        .create_saml_connection(s.pool(), P, &new_saml_connection("ws_globex"), t0())
+        .await
+        .unwrap();
+    let until = t0() + Duration::minutes(6);
+    // Two uses at once: exactly one wins.
+    let (first, second) = tokio::join!(
+        s.use_saml_assertion(s.pool(), P, &acme.id, "_a1", t0(), until),
+        s.use_saml_assertion(s.pool(), P, &acme.id, "_a1", t0(), until),
+    );
+    assert_eq!(
+        [first.unwrap(), second.unwrap()]
+            .iter()
+            .filter(|won| **won)
+            .count(),
+        1
+    );
+    assert!(
+        !s.use_saml_assertion(s.pool(), P, &acme.id, "_a1", t0(), until)
+            .await
+            .unwrap()
+    );
+    // Another connection's cache is its own (the assertion would fail its
+    // audience there anyway).
+    assert!(
+        s.use_saml_assertion(s.pool(), P, &globex.id, "_a1", t0(), until)
+            .await
+            .unwrap()
+    );
+    // Kept until it expires, then purged.
+    assert_eq!(
+        s.purge_saml_assertion_uses(P, until - Duration::seconds(1))
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(s.purge_saml_assertion_uses(P, until).await.unwrap(), 2);
+    // Deleting a connection deletes its entries.
+    s.use_saml_assertion(s.pool(), P, &acme.id, "_a2", t0(), until)
+        .await
+        .unwrap();
+    assert!(
+        s.delete_sso_connection(s.pool(), P, "ws_acme", &acme.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(s.purge_saml_assertion_uses(P, until).await.unwrap(), 0);
 }

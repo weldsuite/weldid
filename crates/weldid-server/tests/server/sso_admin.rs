@@ -259,6 +259,7 @@ async fn connection_input_is_checked() {
         with("clientSecret", json!("")),
         with("scopes", json!(["bad scope"])),
         with("protocol", json!("saml")),
+        with("protocol", json!("ldap")),
         with("unknownField", json!(true)),
     ] {
         let response = admin_call(&app, Method::POST, &connections_path(ACME), Some(&body)).await;

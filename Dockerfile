@@ -47,28 +47,38 @@ RUN cargo chef prepare --recipe-path recipe.json
 # ── The binary, cross-compiled for the target platform ──────────────────────
 FROM tools AS build
 ARG TARGETARCH
-# The target triple, and a cross C toolchain when the target isn't the build
-# machine's own (aws-lc and ring compile C).
+# The target triple, a cross C toolchain when the target isn't the build
+# machine's own (aws-lc and ring compile C), and the C libraries SAML
+# signatures need (samael on xmlsec1, libxml2 and OpenSSL) for the target
+# architecture, with clang for samael's bindgen and readelf (binutils) for
+# the runtime libraries below.
 RUN set -eux; \
     case "$TARGETARCH" in \
-      amd64) echo x86_64-unknown-linux-gnu > /rust-target; native=x86_64; pkgs="gcc-x86-64-linux-gnu libc6-dev-amd64-cross" ;; \
-      arm64) echo aarch64-unknown-linux-gnu > /rust-target; native=aarch64; pkgs="gcc-aarch64-linux-gnu libc6-dev-arm64-cross" ;; \
+      amd64) echo x86_64-unknown-linux-gnu > /rust-target; native=x86_64; echo x86_64-linux-gnu > /deb-multiarch; pkgs="gcc-x86-64-linux-gnu libc6-dev-amd64-cross" ;; \
+      arm64) echo aarch64-unknown-linux-gnu > /rust-target; native=aarch64; echo aarch64-linux-gnu > /deb-multiarch; pkgs="gcc-aarch64-linux-gnu libc6-dev-arm64-cross" ;; \
       *) echo "unsupported TARGETARCH $TARGETARCH" >&2; exit 1 ;; \
     esac; \
+    dpkg --add-architecture "$TARGETARCH"; \
+    apt-get update; \
     if [ "$(uname -m)" != "$native" ]; then \
-      apt-get update; \
       apt-get install -y --no-install-recommends $pkgs; \
-      rm -rf /var/lib/apt/lists/*; \
     fi; \
+    apt-get install -y --no-install-recommends clang libclang-dev pkg-config binutils \
+      "libxmlsec1-dev:$TARGETARCH" "libxml2-dev:$TARGETARCH" "libssl-dev:$TARGETARCH"; \
+    rm -rf /var/lib/apt/lists/*; \
     rustup target add "$(cat /rust-target)"
 # Debian ships the triple-prefixed compilers natively too, so these hold for
-# native and cross builds alike.
+# native and cross builds alike. pkg-config (samael's and openssl-sys's build
+# scripts) reads the target architecture's .pc files only.
 ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
     CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
     AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar \
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
     CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc \
     AR_x86_64_unknown_linux_gnu=x86_64-linux-gnu-ar \
+    PKG_CONFIG_ALLOW_CROSS=1 \
+    PKG_CONFIG_LIBDIR_aarch64_unknown_linux_gnu=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig \
+    PKG_CONFIG_LIBDIR_x86_64_unknown_linux_gnu=/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/share/pkgconfig \
     CARGO_TERM_COLOR=never
 # sqlx's query macros read the checked-in .sqlx/ data, never a database.
 ENV SQLX_OFFLINE=true
@@ -81,9 +91,42 @@ RUN set -eux; \
     target="$(cat /rust-target)"; \
     cargo auditable build --release --locked -p weldid --target "$target"; \
     install -D -m 0755 "target/$target/release/weldid" /out/weldid
+# The shared libraries the binary needs that the runtime image lacks
+# (xmlsec1, libxml2, libxslt and theirs; glibc, libgcc, libstdc++ and
+# OpenSSL's libssl3 are distroless's own), found by following the ELF
+# dependencies, for the target architecture, with each package's copyright
+# file.
+RUN <<'EOF'
+set -eu
+multiarch="$(cat /deb-multiarch)"
+libdir="/usr/lib/$multiarch"
+mkdir -p "/out/root$libdir"
+needed() { readelf -d "$1" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; }
+queue="$(needed /out/weldid)"
+copied=""
+while [ -n "$(echo $queue)" ]; do
+  next=""
+  for lib in $queue; do
+    case " $copied " in *" $lib "*) continue ;; esac
+    case "$lib" in
+      ld-linux*|libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|libgcc_s.so.*|libstdc++.so.*|libssl.so.*|libcrypto.so.*) continue ;;
+    esac
+    cp -L "$libdir/$lib" "/out/root$libdir/$lib"
+    package="$(dpkg -S "$libdir/$lib" 2>/dev/null | head -n1 | cut -d: -f1 || true)"
+    if [ -n "$package" ] && [ -f "/usr/share/doc/$package/copyright" ]; then
+      install -D -m 0644 "/usr/share/doc/$package/copyright" "/out/root/usr/share/doc/$package/copyright"
+    fi
+    copied="$copied $lib"
+    next="$next $(needed "$libdir/$lib")"
+  done
+  queue="$next"
+done
+echo "runtime libraries:$copied"
+EOF
 
 # ── Runtime ─────────────────────────────────────────────────────────────────
-# glibc, libgcc, CA certificates and tzdata; no shell, no package manager;
+# glibc, libgcc, libstdc++, OpenSSL's libssl3, CA certificates and tzdata
+# (plus the SAML libraries copied in above); no shell, no package manager;
 # /etc/passwd has nonroot (65532). The last stage, so a build without
 # --target makes this image.
 FROM gcr.io/distroless/cc-debian12:nonroot
@@ -93,6 +136,7 @@ LABEL org.opencontainers.image.title="weldid" \
       org.opencontainers.image.url="https://github.com/weldsuite/weldid" \
       org.opencontainers.image.vendor="WeldSuite" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
+COPY --from=build /out/root/ /
 COPY --from=build /out/weldid /usr/local/bin/weldid
 USER 65532:65532
 # 8080: the public listener (OIDC, sign-in, account, admin API; Host-checked).

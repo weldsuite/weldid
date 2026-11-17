@@ -41,7 +41,7 @@ enum Needs {
     Registration,
     /// The return from an outside identity provider (social sign-in, an
     /// SSO connection): no CSRF token (Apple posts its `form_post`
-    /// cross-site); a single-use state row and the binding cookie instead,
+    /// cross-site, and so does a SAML IdP); a single-use state row and the binding cookie instead,
     /// and for a GET the session that started the sign-in. Without them:
     /// the error page, never a redirect (rule 6).
     FederationReturn,
@@ -142,6 +142,11 @@ const ISSUER_ROUTES: &[(&str, &str, Needs)] = &[
 const PLATFORM_ROUTES: &[(&str, &str, Needs)] = &[
     ("POST", "/sso/start", Session),
     ("GET", "/sso/{connection}/callback", FederationReturn),
+    // SAML: the IdP's cross-site POST, the same-site finish, and the SP
+    // metadata an admin registers at the IdP.
+    ("POST", "/sso/{connection}/saml/acs", FederationReturn),
+    ("GET", "/sso/{connection}/saml/finish", FederationReturn),
+    ("GET", "/sso/{connection}/saml/metadata", Public),
 ];
 
 /// Routes outside the issuers (full paths).

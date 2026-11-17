@@ -195,6 +195,20 @@ impl SafeHttpClient {
         })
     }
 
+    /// `GET url`, asking for SAML metadata (XML), reading at most
+    /// `max_bytes` (and never more than [`MAX_RESPONSE_BYTES`]): an
+    /// identity provider's metadata, whose URL a workspace admin gave.
+    /// Every other rule of this client applies.
+    pub async fn get_saml_metadata(&self, url: &Url, max_bytes: usize) -> Result<HttpResponse> {
+        self.check_url(url)?;
+        let request = self.client.get(url.clone()).header(
+            ACCEPT,
+            "application/samlmetadata+xml, application/xml;q=0.9, text/xml;q=0.8",
+        );
+        let (status, _, body) = read(request, max_bytes.min(MAX_RESPONSE_BYTES)).await?;
+        Ok(HttpResponse { status, body })
+    }
+
     /// `POST url` with a form body. `basic_auth` is a client id and secret
     /// for `client_secret_basic`: both are form-encoded before the base64
     /// step, as RFC 6749 section 2.3.1 requires.
