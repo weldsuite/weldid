@@ -61,6 +61,7 @@ jobs:
           master_key="$(openssl rand -base64 32)"
           client1_secret="$(openssl rand -hex 32)"
           client2_secret="$(openssl rand -hex 32)"
+          client3_secret="$(openssl rand -hex 32)"
           user_password="$(openssl rand -hex 24)"
           for secret in "$master_key" "$client1_secret" "$client2_secret" "$client3_secret" "$user_password"; do
             echo "::add-mask::$secret"
@@ -73,16 +74,17 @@ jobs:
             echo "WELDID_SMTP_URL=smtp://mailpit:1025"
             echo "WELDID_CLIENT_SECRET_CONFORMANCE1=$client1_secret"
             echo "WELDID_CLIENT_SECRET_CONFORMANCE2=$client2_secret"
+            echo "WELDID_CLIENT_SECRET_CONFORMANCE3=$client3_secret"
           } > "$dir/run/weldid.env"
           sed -e "s|{CLIENT1_SECRET}|$client1_secret|g" \
               -e "s|{CLIENT2_SECRET}|$client2_secret|g" \
+              -e "s|{CLIENT3_SECRET}|$client3_secret|g" \
               -e "s|{TEST_USER_EMAIL}|$TEST_USER_EMAIL|g" \
               -e "s|{TEST_USER_PASSWORD}|$user_password|g" \
               "$dir/weldid.json" > "$dir/run/weldid.json"
           # The containers run as other users; the files hold only per-run
           # values on a throwaway runner.
           chmod 0644 "$dir/run/weldid.env" "$dir/run/weldid.json"
-          client3_secret="$(openssl rand -hex 32)"
           chmod 0777 "$dir/results"
           echo "TEST_USER_PASSWORD=$user_password" >> "$RUNNER_TEMP/conformance.env"
           echo "WELDID_CONFORMANCE_DIR=$dir" >> "$GITHUB_ENV"
@@ -95,11 +97,9 @@ jobs:
 
       - name: Start the database and migrate
         run: |
-            echo "WELDID_CLIENT_SECRET_CONFORMANCE3=$client3_secret"
           $COMPOSE up -d --wait weldid-db mailpit
           $COMPOSE run --rm --no-deps weldid migrate --config /etc/weldid/weldid.toml
 
-              -e "s|{CLIENT3_SECRET}|$client3_secret|g" \
       - name: Create the test user
         run: |
           set -euo pipefail

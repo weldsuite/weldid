@@ -66,14 +66,14 @@ ARCHITECTURE.md, "OIDC" and "Signing keys"):
 2. **RS256.** Each issuer has an RS256 key (RSA 3072) next to its ES256 key.
    ID tokens are RS256 unless a client sets `id_token_alg = "ES256"`; access
    tokens are always ES256. Discovery lists both.
-
-Whether WeldID gets certified at 1.0 is a separate question (the
 3. **`client_secret_post`.** The Basic OP profile tests both secret methods.
    A confidential client may use `auth_method = "client_secret_post"`; each
    client authenticates only with the method its config names, so a
    `client_secret_basic` client's secret is still refused in a form body.
    The conformance suite gets a third client, `conformance3`, for that one
    test.
+
+Whether WeldID gets certified at 1.0 is a separate question (the
 certification has a fee). The suite runs in CI either way.
 
 ## What WeldID needs
