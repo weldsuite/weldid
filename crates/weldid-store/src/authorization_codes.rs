@@ -149,4 +149,49 @@ impl Store {
         .await?;
         Ok(used.map_or(ConsumeResult::NotFound, ConsumeResult::AlreadyConsumed))
     }
+
+    /// Marks a consumed code as used a second time, at its first replay
+    /// (a later replay keeps the first time).
+    pub async fn mark_authorization_code_reused<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        code_hash: &[u8],
+        now: OffsetDateTime,
+    ) -> Result<()> {
+        sqlx::query(
+            "update authorization_codes set reused_at = coalesce(reused_at, $3)
+             where code_hash = $1 and issuer = $2 and consumed_at is not null",
+        )
+        .bind(code_hash)
+        .bind(issuer.as_str())
+        .bind(now)
+        .execute(ex)
+        .await?;
+        Ok(())
+    }
+
+    /// True when a code `client_id` got in `session_id` was replayed at or
+    /// after `issued_at`: an access token of that client and session issued
+    /// then is no longer honoured.
+    pub async fn code_reused_since(
+        &self,
+        issuer: Issuer,
+        session_id: &str,
+        client_id: &str,
+        issued_at: OffsetDateTime,
+    ) -> Result<bool> {
+        let reused = sqlx::query_scalar::<_, bool>(
+            "select exists (select 1 from authorization_codes
+             where issuer = $1 and session_id = $2 and client_id = $3
+               and reused_at is not null and reused_at >= $4)",
+        )
+        .bind(issuer.as_str())
+        .bind(session_id)
+        .bind(client_id)
+        .bind(issued_at)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(reused)
+    }
 }

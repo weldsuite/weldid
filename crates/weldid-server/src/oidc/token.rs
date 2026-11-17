@@ -6,7 +6,9 @@
 //! use:
 //!
 //! - `authorization_code`: the code is consumed atomically; a second use
-//!   revokes every refresh token the code started and is audited. The code
+//!   revokes every refresh token the code started, marks the code (userinfo
+//!   then refuses the access tokens its client got in that session up to
+//!   the second use) and is audited. The code
 //!   must be the client's, `redirect_uri` exactly the one it was issued
 //!   for, the PKCE verifier must match. The user, the session and the
 //!   assessment are checked again (rules 2 and 16). Access token (ES256,
@@ -442,6 +444,11 @@ async fn consume_code(
             let mut tx = store.begin().await?;
             let revoked = store
                 .revoke_refresh_tokens_by_authorization_code(&mut *tx, issuer, code_hash, now)
+                .await?;
+            // Userinfo stops honouring the access tokens its client got in
+            // that session up to now (RFC 6749 4.1.2).
+            store
+                .mark_authorization_code_reused(&mut *tx, issuer, code_hash, now)
                 .await?;
             let audit = Audit::new("code_reused", now, Some(ctx))
                 .user(&row.user_id)
