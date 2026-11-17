@@ -2,7 +2,9 @@
 //! [`ValkeyLimiter`] (shared). See ARCHITECTURE.md ("Rate limits").
 //!
 //! Fixed windows: a [`Rule`] allows `limit` checks per `window` per key, and
-//! every check counts, allowed or not. Keys are what the caller limits on
+//! every check counts, allowed or not, until the caller releases it
+//! ([`Limiter::release`]): the sign-in limits release a credential check
+//! that succeeded, so they cap failed guesses. Keys are what the caller limits on
 //! (an issuer and an email, IP or client id, see
 //! [`AppState::rate_limit`](crate::AppState::rate_limit)); they are hashed
 //! before they are kept, so neither Valkey nor memory holds an email.
@@ -167,6 +169,11 @@ pub trait Limiter: Send + Sync {
     /// Counts one check of `key` against `rule` and says whether it is
     /// within the limit.
     fn check<'a>(&'a self, rule: Rule, key: &'a str) -> BoxFuture<'a, Decision>;
+
+    /// Takes back one count of `key` in the current window (never below
+    /// zero): for a check that was counted and then succeeded. Best effort:
+    /// when the backend can't answer, the count stays.
+    fn release<'a>(&'a self, rule: Rule, key: &'a str) -> BoxFuture<'a, ()>;
 }
 
 /// The window a time falls in, and the seconds left in it.
@@ -266,6 +273,18 @@ impl Limiter for MemoryLimiter {
         let decision = self.check_now(rule, key);
         Box::pin(async move { decision })
     }
+
+    fn release<'a>(&'a self, rule: Rule, key: &'a str) -> BoxFuture<'a, ()> {
+        let (window, _) = window_of(rule, self.clock.now());
+        let mut counters = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = counters.get_mut(&(rule, key_digest(key)))
+            && entry.0 == window
+        {
+            entry.1 = entry.1.saturating_sub(1);
+        }
+        drop(counters);
+        Box::pin(async {})
+    }
 }
 
 impl std::fmt::Debug for MemoryLimiter {
@@ -324,6 +343,24 @@ impl ValkeyLimiter {
             .await?;
         Ok(count)
     }
+
+    /// Decrements an existing, positive counter (a missing key stays
+    /// missing: a release never creates a negative count).
+    async fn uncount(&self, rule: Rule, key: &str, window: i64) -> Result<(), redis::RedisError> {
+        let redis_key = Self::redis_key(rule, key, window);
+        let mut connection = self.connection.clone();
+        let _: i64 = redis::cmd("EVAL")
+            .arg(
+                "local n = tonumber(redis.call('GET', KEYS[1]) or '0') \
+                 if n > 0 then redis.call('DECR', KEYS[1]) end \
+                 return 0",
+            )
+            .arg(1)
+            .arg(&redis_key)
+            .query_async(&mut connection)
+            .await?;
+        Ok(())
+    }
 }
 
 impl Limiter for ValkeyLimiter {
@@ -341,6 +378,19 @@ impl Limiter for ValkeyLimiter {
                     tracing::warn!(rule = rule.name(), "rate limiter timed out");
                     on_failure(rule)
                 }
+            }
+        })
+    }
+
+    fn release<'a>(&'a self, rule: Rule, key: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let (window, _) = window_of(rule, self.clock.now());
+            match tokio::time::timeout(Self::TIMEOUT, self.uncount(rule, key, window)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(rule = rule.name(), error = %error, "rate limiter release failed");
+                }
+                Err(_) => tracing::warn!(rule = rule.name(), "rate limiter release timed out"),
             }
         })
     }
@@ -487,5 +537,48 @@ mod tests {
                 .allowed
         );
         assert!(!limiter.check(Rule::SignInPerAccount, "acct").await.allowed);
+        // A release that can't reach Valkey changes nothing and doesn't hang.
+        limiter.release(Rule::SignInPerAccount, "acct").await;
+    }
+
+    #[tokio::test]
+    async fn a_release_takes_back_one_count_of_this_window() {
+        let (clock, limiter) = limiter(100);
+        let rule = Rule::SignInPerAccount;
+        // Checks that succeed and are released never add up.
+        for _ in 0..3 * rule.limit() {
+            assert!(limiter.check(rule, "platform:acct:a").await.allowed);
+            limiter.release(rule, "platform:acct:a").await;
+        }
+        // Unreleased checks (failures) still reach the limit.
+        for _ in 0..rule.limit() {
+            assert!(limiter.check(rule, "platform:acct:a").await.allowed);
+        }
+        assert!(!limiter.check(rule, "platform:acct:a").await.allowed);
+        // A release takes back one count: one more check fits, then none.
+        limiter.release(rule, "platform:acct:a").await;
+        limiter.release(rule, "platform:acct:a").await;
+        assert!(limiter.check(rule, "platform:acct:a").await.allowed);
+        assert!(!limiter.check(rule, "platform:acct:a").await.allowed);
+
+        // Never below zero: releases without checks give nothing in advance.
+        for _ in 0..5 {
+            limiter.release(rule, "platform:acct:b").await;
+        }
+        for _ in 0..rule.limit() {
+            assert!(limiter.check(rule, "platform:acct:b").await.allowed);
+        }
+        assert!(!limiter.check(rule, "platform:acct:b").await.allowed);
+
+        // A release in the next window doesn't touch it.
+        for _ in 0..rule.limit() {
+            assert!(limiter.check(rule, "platform:acct:c").await.allowed);
+        }
+        clock.advance(rule.window());
+        limiter.release(rule, "platform:acct:c").await;
+        for _ in 0..rule.limit() {
+            assert!(limiter.check(rule, "platform:acct:c").await.allowed);
+        }
+        assert!(!limiter.check(rule, "platform:acct:c").await.allowed);
     }
 }

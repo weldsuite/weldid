@@ -311,6 +311,15 @@ impl AppState {
         }
     }
 
+    /// Takes back one check of `rule` for `subject` that
+    /// [`AppState::rate_limit`] counted (see [`Limiter::release`]).
+    ///
+    /// [`Limiter::release`]: crate::ratelimit::Limiter::release
+    pub async fn release_rate_limit(&self, rule: Rule, issuer: Issuer, subject: &str) {
+        let key = format!("{issuer}:{subject}");
+        self.limiter.release(rule, &key).await;
+    }
+
     /// Verifies a password against a PHC hash on a blocking thread (Argon2id
     /// takes tens of milliseconds). With no hash (unknown user, no
     /// password) it runs the dummy verify and returns false, so both cost

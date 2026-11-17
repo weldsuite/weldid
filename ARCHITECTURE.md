@@ -918,7 +918,9 @@ open with the master key stops the server from starting.
 `Limiter` trait (Valkey implementation, in-memory fallback). Rules: sign-in
 attempts per account (10 per 15 min) and per IP (50 per 15 min), counted for
 every factor (password, email code, authenticator code, recovery code,
-passkey, and the first code of an authenticator-app setup), code sends
+passkey, and the first code of an authenticator-app setup) before the check
+and given back when the check succeeds (`Limiter::release`), so they cap
+failed guesses, code sends
 per email (5 per hour), code checks per flow (the code's own 5 attempts),
 sign-ups per IP (10 per hour), client registrations per IP (20 per hour),
 client ID metadata documents fetched per IP (30 per 5 minutes, counted on a
