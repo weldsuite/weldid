@@ -70,7 +70,7 @@ crates/
 deploy/helm/weldid/     the Helm chart
 Dockerfile              the container image (distroless, non-root)
 docs/                   security rules, conformance plan
-.github/workflows/      CI, daily dependency audit, CodeQL, conformance, release
+.github/workflows/      CI, daily dependency audit, CodeQL (by hand until 1.0), conformance, release
 deny.toml               dependency policy (cargo-deny)
 ```
 
@@ -89,7 +89,9 @@ cargo test --workspace --all-features
 cargo deny check --warn unmaintained     # needs: cargo install cargo-deny --locked
 ```
 
-These are the checks CI runs on every pull request.
+These are the checks CI runs on every pull request that changes code; the
+changes it skips (prose, the Helm chart, other workflows) are listed in
+`.github/workflows/ci.yml`.
 
 Build output goes to `target/` in the checkout. To keep it elsewhere, for
 example on a faster disk, set `CARGO_TARGET_DIR` in your own shell. The

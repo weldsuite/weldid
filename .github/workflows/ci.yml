@@ -1,6 +1,19 @@
-# Format, lint, test and dependency policy on every pull request and on main.
-# The job names are the required status checks; rename them together with the
-# branch protection rule.
+# Format, lint, test and dependency policy on every pull request and on main
+# that changes code. The job names are the required status checks; rename them
+# together with the branch protection rule.
+#
+# A change that only touches files nothing in the build or the tests reads
+# (prose, the Helm chart, the conformance and e2e harnesses, the committed UI
+# screenshots, other workflows) doesn't run CI: the list under paths-ignore,
+# shared by both triggers through the YAML anchor. Anything not listed runs
+# it, so a new directory is covered by default. If Rust code starts to read a
+# file under one of these paths (include_str!, a test fixture), take that path
+# out of the list.
+#
+# A run skipped this way reports no status at all. Branch protection is off
+# while the repository is private; when these jobs become required checks, a
+# pull request that skips CI would wait on them forever, so drop the filter
+# (or give skipped paths a workflow that reports the same job names) then.
 #
 # Third-party actions are pinned to a full commit SHA, with the release tag in
 # a comment. Renovate keeps both up to date.
@@ -9,8 +22,27 @@ name: CI
 
 on:
   pull_request:
+    paths-ignore: &non-code
+      - '**.md'
+      - 'LICENSE'
+      - 'docs/**'
+      - 'deploy/**'
+      - 'tests/conformance/**'
+      - 'tests/e2e/**'
+      - 'crates/*/preview/**'
+      - 'crates/*/tools/**'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'renovate.json'
+      - '.github/CODEOWNERS'
+      - '.github/workflows/audit.yml'
+      - '.github/workflows/codeql.yml'
+      - '.github/workflows/conformance.yml'
+      - '.github/workflows/helm.yml'
+      - '.github/workflows/release.yml'
   push:
     branches: [main]
+    paths-ignore: *non-code
 
 permissions:
   contents: read
