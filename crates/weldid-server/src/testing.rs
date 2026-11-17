@@ -133,6 +133,10 @@ impl TestApp {
     pub const SECRET_CLIENT_SECRET: &'static str = "test-web-secret-0123456789abcdefghijklmnop";
     pub const SECRET_REDIRECT: &'static str = "https://rp.example.com/callback";
     pub const SECRET_POST_LOGOUT: &'static str = "https://rp.example.com/";
+    /// Platform, confidential, `client_secret_post`, code flow.
+    pub const POST_CLIENT: &'static str = "test-post";
+    pub const POST_CLIENT_SECRET: &'static str = "test-post-secret-0123456789abcdefghijklmnop";
+    pub const POST_REDIRECT: &'static str = "https://post.example.com/callback";
     /// Platform, confidential, `private_key_jwt` (key kept by the harness),
     /// `client_credentials` with the admin scopes, audience `weldid-admin`.
     pub const JWT_CLIENT: &'static str = "test-admin";
@@ -182,6 +186,17 @@ first_party = true
 
 [[clients]]
 issuer = "platform"
+id = "{post}"
+kind = "confidential"
+auth_method = "client_secret_post"
+redirect_uris = ["{post_redirect}"]
+grant_types = ["authorization_code"]
+scopes = ["openid", "email"]
+audience = ["weldsuite-api"]
+first_party = true
+
+[[clients]]
+issuer = "platform"
 id = "{jwt}"
 kind = "confidential"
 auth_method = "private_key_jwt"
@@ -207,6 +222,8 @@ first_party = true
             secret = Self::SECRET_CLIENT,
             secret_redirect = Self::SECRET_REDIRECT,
             secret_logout = Self::SECRET_POST_LOGOUT,
+            post = Self::POST_CLIENT,
+            post_redirect = Self::POST_REDIRECT,
             jwt = Self::JWT_CLIENT,
             staff = Self::STAFF_CLIENT,
             staff_redirect = Self::STAFF_REDIRECT,
@@ -221,6 +238,10 @@ first_party = true
             (
                 "WELDID_CLIENT_SECRET_TEST_WEB",
                 TestApp::SECRET_CLIENT_SECRET,
+            ),
+            (
+                "WELDID_CLIENT_SECRET_TEST_POST",
+                TestApp::POST_CLIENT_SECRET,
             ),
         ]
         .into_iter()

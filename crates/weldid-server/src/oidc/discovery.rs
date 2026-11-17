@@ -31,7 +31,12 @@ pub fn scopes_supported(issuer: Issuer) -> Vec<&'static str> {
 /// The discovery document of `issuer`.
 pub fn document(state: &AppState, issuer: Issuer) -> Value {
     let iss = state.issuer_url(issuer);
-    let auth_methods = ["client_secret_basic", "private_key_jwt", "none"];
+    let auth_methods = [
+        "client_secret_basic",
+        "client_secret_post",
+        "private_key_jwt",
+        "none",
+    ];
     let auth_algs = ["ES256", "RS256", "EdDSA"];
     let mut claims = vec![
         "iss",

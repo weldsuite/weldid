@@ -41,7 +41,7 @@ and key.
 | `WELDID_MASTER_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`). Seals the signing keys' private halves (and later TOTP and federation secrets). **Back it up outside the cluster**: lose it and WeldID can't use any key it has made | yes |
 | `WELDID_SMTP_URL` | `smtp://user:password@host:587` (STARTTLS, required) or `smtps://user:password@host:465`. A relay inside the cluster without TLS (a Service name, `*.svc`, `*.cluster.local`, localhost) takes `?tls=none` | yes |
 | `WELDID_VALKEY_URL` | `redis://default:<password>@host:6379`, with `secrets.valkeyUrl.enabled: true`. Without it each replica counts rate limits on its own | no |
-| `WELDID_CLIENT_SECRET_<ID>` | The secret of each `client_secret_basic` client. `<ID>` is the client id upper-cased with every character outside `A-Z0-9` as `_` (`weldsuite-admin` → `WELDID_CLIENT_SECRET_WELDSUITE_ADMIN`). At least 32 random characters (`openssl rand -hex 32`) | per client |
+| `WELDID_CLIENT_SECRET_<ID>` | The secret of each `client_secret_basic` or `client_secret_post` client. `<ID>` is the client id upper-cased with every character outside `A-Z0-9` as `_` (`weldsuite-admin` → `WELDID_CLIENT_SECRET_WELDSUITE_ADMIN`). At least 32 random characters (`openssl rand -hex 32`) | per client |
 | `WELDID_SOCIAL_<ISSUER>_<PROVIDER>_SECRET` | The client secret WeldID has at Google or Microsoft (`WELDID_SOCIAL_PLATFORM_GOOGLE_SECRET`), see [Social sign-in](#social-sign-in) | per Google or Microsoft provider |
 | `WELDID_SOCIAL_<ISSUER>_APPLE_KEY` | The Sign in with Apple key: the whole `.p8` file (a PKCS#8 PEM, `-----BEGIN PRIVATE KEY-----` …) | per Apple provider |
 

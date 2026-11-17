@@ -114,7 +114,7 @@ pub async fn token(
     let credentials = ClientCredentials::new(
         &parts.headers,
         params.get("client_id"),
-        params.has("client_secret"),
+        params.get("client_secret"),
         params.get("client_assertion_type"),
         params.get("client_assertion"),
     );

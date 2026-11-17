@@ -151,7 +151,7 @@ async fn client_secret_basic_needs_the_right_secret() {
             "{id}"
         );
     }
-    // client_secret_post is refused.
+    // A client_secret_basic client's secret is refused in the body.
     let response = token_request(
         &mut client,
         P,

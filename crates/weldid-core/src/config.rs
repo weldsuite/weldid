@@ -335,6 +335,29 @@ pub enum ClientKind {
 pub enum ClientAuthMethod {
     PrivateKeyJwt,
     ClientSecretBasic,
+    /// The secret as `client_secret` in the form body (OIDC Core 9). Each
+    /// client has one method and authenticates only with it, so a
+    /// `client_secret_basic` client's secret is never accepted in a body.
+    ClientSecretPost,
+}
+
+impl ClientAuthMethod {
+    /// The methods with a shared secret (`WELDID_CLIENT_SECRET_<ID>`).
+    pub fn uses_secret(self) -> bool {
+        matches!(
+            self,
+            ClientAuthMethod::ClientSecretBasic | ClientAuthMethod::ClientSecretPost
+        )
+    }
+
+    /// The name in the config and in discovery.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ClientAuthMethod::PrivateKeyJwt => "private_key_jwt",
+            ClientAuthMethod::ClientSecretBasic => "client_secret_basic",
+            ClientAuthMethod::ClientSecretPost => "client_secret_post",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -486,18 +509,18 @@ pub struct Secrets {
     pub smtp_url: Secret,
     /// `WELDID_VALKEY_URL`; without it rate limits are per replica.
     pub valkey_url: Option<Secret>,
-    /// Raw `client_secret_basic` secrets. The server hashes them at start
-    /// and keeps only the hashes.
+    /// Raw `client_secret_basic` and `client_secret_post` secrets. The
+    /// server hashes them at start and keeps only the hashes.
     by_client: HashMap<(Issuer, String), Secret>,
 }
 
 impl Secrets {
-    /// The secret of a `client_secret_basic` client.
+    /// The secret of a `client_secret_basic` or `client_secret_post` client.
     pub fn client_secret(&self, issuer: Issuer, client_id: &str) -> Option<&Secret> {
         self.by_client.get(&(issuer, client_id.to_owned()))
     }
 
-    /// Every `client_secret_basic` secret, for hashing at start.
+    /// Every client secret, for hashing at start.
     pub fn client_secrets(&self) -> impl Iterator<Item = (Issuer, &str, &Secret)> {
         self.by_client
             .iter()
@@ -1271,7 +1294,10 @@ fn validate_client_auth(client: &ClientConfig, label: &str, problems: &mut Probl
                 }
             }
         },
-        (ClientKind::Confidential, Some(ClientAuthMethod::ClientSecretBasic)) => {
+        (
+            ClientKind::Confidential,
+            Some(ClientAuthMethod::ClientSecretBasic | ClientAuthMethod::ClientSecretPost),
+        ) => {
             if client.jwks.is_some() {
                 problems.push(format!("{label}: jwks is only for private_key_jwt"));
             }
@@ -1535,10 +1561,11 @@ fn load_secrets(
 
     let mut client_secrets = HashMap::new();
     let mut env_owner: HashMap<String, String> = HashMap::new();
-    for client in clients
-        .iter()
-        .filter(|c| c.auth_method == Some(ClientAuthMethod::ClientSecretBasic))
-    {
+    for (client, method) in clients.iter().filter_map(|c| {
+        c.auth_method
+            .filter(|method| method.uses_secret())
+            .map(|method| (c, method))
+    }) {
         let name = client.secret_env_var();
         let label = format!("{}/{}", client.issuer, client.id);
         if let Some(other) = env_owner.insert(name.clone(), label.clone()) {
@@ -1549,7 +1576,8 @@ fn load_secrets(
         }
         match read(&name) {
             None => problems.push(format!(
-                "{name} is not set (client {label} uses client_secret_basic)"
+                "{name} is not set (client {label} uses {})",
+                method.as_str()
             )),
             // A secret people can guess is no secret: require what a
             // generator produces (32 random bytes encode to 43+ characters).
@@ -2137,6 +2165,18 @@ audience = ["weldid-admin"]
             (
                 "issuer = \"platform\"\nid = \"app\"\nkind = \"confidential\"\nauth_method = \"client_secret_basic\"\ngrant_types = [\"client_credentials\"]",
                 "WELDID_CLIENT_SECRET_APP is not set",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"confidential\"\nauth_method = \"client_secret_post\"\ngrant_types = [\"client_credentials\"]",
+                "WELDID_CLIENT_SECRET_APP is not set (client platform/app uses client_secret_post)",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"confidential\"\nauth_method = \"client_secret_post\"\njwks = { keys = [] }\ngrant_types = [\"client_credentials\"]",
+                "jwks is only for private_key_jwt",
+            ),
+            (
+                "issuer = \"platform\"\nid = \"app\"\nkind = \"public\"\nauth_method = \"client_secret_post\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"https://a.example.com/cb\"]",
+                "no auth_method",
             ),
             (
                 "issuer = \"platform\"\nid = \"app\"\nkind = \"public\"\ngrant_types = []",
