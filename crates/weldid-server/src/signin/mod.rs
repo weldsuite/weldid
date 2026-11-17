@@ -433,19 +433,71 @@ pub fn ip_key(ctx: &RequestCtx) -> String {
 }
 
 /// Counts one credential check (password or code) against the per-IP and
-/// per-account sign-in limits (rule 4); `account` is the normalised email.
+/// per-account sign-in limits (rule 4), before the check; `account` is the
+/// normalised email. A check that succeeds gives its counts back
+/// ([`CountedCheck::passed`]), so the limits cap failed guesses and a
+/// person who signs in often (or many people behind one address) isn't
+/// stopped; a failed check stays counted.
 pub async fn limit_credential_check(
     state: &AppState,
     issuer: Issuer,
     ctx: &RequestCtx,
     account: &str,
-) -> Result<(), AppError> {
+) -> Result<CountedCheck, AppError> {
+    let ip = ip_key(ctx);
+    state.rate_limit(Rule::SignInPerIp, issuer, &ip).await?;
+    let account = format!("acct:{account}");
     state
-        .rate_limit(Rule::SignInPerIp, issuer, &ip_key(ctx))
+        .rate_limit(Rule::SignInPerAccount, issuer, &account)
         .await?;
-    state
-        .rate_limit(Rule::SignInPerAccount, issuer, &format!("acct:{account}"))
-        .await
+    Ok(CountedCheck {
+        issuer,
+        ip: Some(ip),
+        account: Some(account),
+    })
+}
+
+/// The counts one credential check took from the sign-in limits. Only a
+/// check that was counted can give counts back, so nothing else (a social
+/// sign-in, a sign-up) can lift a limit.
+#[derive(Debug)]
+#[must_use = "a check that succeeds gives its counts back with `passed`"]
+pub struct CountedCheck {
+    issuer: Issuer,
+    ip: Option<String>,
+    account: Option<String>,
+}
+
+impl CountedCheck {
+    /// A count of the per-IP limit only (a passkey sign-in, whose account is
+    /// known only after the check).
+    pub fn per_ip(issuer: Issuer, ctx: &RequestCtx) -> CountedCheck {
+        CountedCheck {
+            issuer,
+            ip: Some(ip_key(ctx)),
+            account: None,
+        }
+    }
+
+    /// Adds the per-account count taken for `account` (normalised email).
+    pub fn with_account(mut self, account: &str) -> CountedCheck {
+        self.account = Some(format!("acct:{account}"));
+        self
+    }
+
+    /// The check succeeded: give its counts back.
+    pub async fn passed(self, state: &AppState) {
+        if let Some(ip) = &self.ip {
+            state
+                .release_rate_limit(Rule::SignInPerIp, self.issuer, ip)
+                .await;
+        }
+        if let Some(account) = &self.account {
+            state
+                .release_rate_limit(Rule::SignInPerAccount, self.issuer, account)
+                .await;
+        }
+    }
 }
 
 /// Counts one code email to `email_normalized`.

@@ -354,6 +354,28 @@ async fn max_age_bounds_the_age_of_the_sign_in() {
 }
 
 #[tokio::test]
+async fn acr_values_that_accept_1_need_no_second_factor() {
+    // acr_values lists what the client accepts (OIDC Core 3.1.2.1): with
+    // `1` among them, a password is enough, whatever the order.
+    for values in ["1 mfa", "mfa 1", "urn:x 1 mfa"] {
+        let mut s = signed_in().await;
+        let ar = auth_request(&s, TestApp::PUBLIC_CLIENT, |r| {
+            r.acr_values = Some(values.to_owned());
+        })
+        .await;
+        let response = s.client.get(&format!("/t/finish?ar={}", ar.id)).await;
+        assert!(
+            response
+                .location()
+                .unwrap()
+                .starts_with(TestApp::PUBLIC_REDIRECT),
+            "{values}: {:?}",
+            response.location()
+        );
+    }
+}
+
+#[tokio::test]
 async fn acr_values_mfa_asks_for_a_second_factor() {
     let mut s = signed_in().await;
     let ar = auth_request(&s, TestApp::PUBLIC_CLIENT, |r| {

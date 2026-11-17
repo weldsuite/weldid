@@ -1,16 +1,37 @@
 # OpenID Foundation conformance suite against WeldID. Plan: docs/conformance.md.
 #
-# Started by hand for now. Once a run is green and tests/conformance's
-# expected-failures.json and expected-skips.json are reviewed, add the
-# pull_request (paths) and nightly schedule triggers from docs/conformance.md.
+# Runs on pull requests that touch the protocol code (the paths below), once
+# a week on main (a run takes about 20 runner minutes, and minutes in this
+# private repo cost money), and by hand.
 
 name: Conformance
 
 on:
+  pull_request:
+    paths:
+      - crates/weldid-server/src/oidc/**
+      - crates/weldid-server/src/signin/**
+      - crates/weldid-server/src/middleware/**
+      - crates/weldid-server/src/clients.rs
+      - crates/weldid-server/src/keys.rs
+      - crates/weldid-server/src/tokens.rs
+      - crates/weldid-core/**
+      - crates/weldid-store/migrations/**
+      - crates/weldid-ui/templates/**
+      - tests/conformance/**
+      - .github/workflows/conformance.yml
+  schedule:
+    # Mondays 03:17 UTC, on main.
+    - cron: "17 3 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to the same pull request makes the older run pointless.
+concurrency:
+  group: conformance-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   SUITE_TAG: release-v5.3.4
@@ -61,8 +82,9 @@ jobs:
           master_key="$(openssl rand -base64 32)"
           client1_secret="$(openssl rand -hex 32)"
           client2_secret="$(openssl rand -hex 32)"
+          client3_secret="$(openssl rand -hex 32)"
           user_password="$(openssl rand -hex 24)"
-          for secret in "$master_key" "$client1_secret" "$client2_secret" "$user_password"; do
+          for secret in "$master_key" "$client1_secret" "$client2_secret" "$client3_secret" "$user_password"; do
             echo "::add-mask::$secret"
           done
           dir="$PWD/tests/conformance"
@@ -73,9 +95,11 @@ jobs:
             echo "WELDID_SMTP_URL=smtp://mailpit:1025"
             echo "WELDID_CLIENT_SECRET_CONFORMANCE1=$client1_secret"
             echo "WELDID_CLIENT_SECRET_CONFORMANCE2=$client2_secret"
+            echo "WELDID_CLIENT_SECRET_CONFORMANCE3=$client3_secret"
           } > "$dir/run/weldid.env"
           sed -e "s|{CLIENT1_SECRET}|$client1_secret|g" \
               -e "s|{CLIENT2_SECRET}|$client2_secret|g" \
+              -e "s|{CLIENT3_SECRET}|$client3_secret|g" \
               -e "s|{TEST_USER_EMAIL}|$TEST_USER_EMAIL|g" \
               -e "s|{TEST_USER_PASSWORD}|$user_password|g" \
               "$dir/weldid.json" > "$dir/run/weldid.json"
@@ -111,9 +135,11 @@ jobs:
           $COMPOSE exec -T weldid-db psql -v ON_ERROR_STOP=1 -U weldid -d weldid \
             -v id="$TEST_USER_ID" -v email="$TEST_USER_EMAIL" -v hash="$hash" <<'SQL'
           insert into users (id, issuer, email, email_normalized, email_verified_at,
-                             name, given_name, family_name, password_hash, password_changed_at)
+                             name, given_name, family_name, picture_url, locale,
+                             password_hash, password_changed_at)
           values (:'id', 'platform', :'email', :'email', now(),
-                  'Conformance User', 'Conformance', 'User', :'hash', now());
+                  'Conformance User', 'Conformance', 'User',
+                  'https://weldid.test/conformance-user.png', 'en', :'hash', now());
           SQL
 
       - name: Start the suite and WeldID

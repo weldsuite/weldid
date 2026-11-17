@@ -3,15 +3,17 @@
 WeldID's OIDC endpoints are tested with the OpenID Foundation's conformance
 suite, the same suite used for OpenID certification. This document describes
 which test plans run, how the suite is started, what WeldID is configured
-with, and what still has to be confirmed on the first run.
+with, and what the first runs settled.
 
 The workflow is `.github/workflows/conformance.yml`; the files it uses are in
-`tests/conformance/`. It runs when started by hand. It has not run yet (it
-needs Docker, and the server's sign-in pages landed with it): once a run is
-green and the expected results are reviewed, it also runs on pull requests
-that touch `crates/weldid-server/src/oidc/`, `crates/weldid-server/src/signin/`,
-`crates/weldid-core/`, the sign-in templates or `tests/conformance/`, and
-nightly on `main`.
+`tests/conformance/`. It runs on pull requests that touch the protocol code
+(`crates/weldid-server/src/oidc/`, `signin/`, `middleware/`, `clients.rs`,
+`keys.rs`, `tokens.rs`, `crates/weldid-core/`, the migrations, the sign-in
+templates, `tests/conformance/` and the workflow), once a week on `main`
+(Monday morning), and by hand. Not nightly: a run takes about 20 runner
+minutes, and Actions minutes in this private repository cost money; the pull
+request runs catch what a change breaks, and the weekly run catches the rest
+(a new suite image, a dependency).
 
 ## The suite
 
@@ -38,7 +40,9 @@ nightly on `main`.
 | `oidcc-dynamic-certification-test-plan` | `[response_type=code]` | Dynamic OP | Phase 4, when dynamic client registration lands |
 
 The plans fix the other variants themselves: Basic and RP-initiated logout
-use `response_type=code`, `client_secret_basic` and the default response mode.
+use `response_type=code`, `client_secret_basic` and the default response mode,
+and Basic runs one test (`oidcc-server-client-secret-post`) with
+`client_secret_post`, which the certification profile requires.
 Implicit, hybrid, form post, front-channel and back-channel logout plans are
 not run, because WeldID does not support those features.
 
@@ -52,7 +56,7 @@ failure with a reason.
 
 ## Decisions
 
-The two conflicts between WeldID's design and the suite are settled (see
+The conflicts between WeldID's design and the suite are settled (see
 ARCHITECTURE.md, "OIDC" and "Signing keys"):
 
 1. **PKCE.** The suite's OIDCC tests never send `code_challenge`. A
@@ -64,6 +68,12 @@ ARCHITECTURE.md, "OIDC" and "Signing keys"):
 2. **RS256.** Each issuer has an RS256 key (RSA 3072) next to its ES256 key.
    ID tokens are RS256 unless a client sets `id_token_alg = "ES256"`; access
    tokens are always ES256. Discovery lists both.
+3. **`client_secret_post`.** The Basic OP profile tests both secret methods.
+   A confidential client may use `auth_method = "client_secret_post"`; each
+   client authenticates only with the method its config names, so a
+   `client_secret_basic` client's secret is still refused in a form body.
+   The conformance suite gets a third client, `conformance3`, for that one
+   test.
 
 Whether WeldID gets certified at 1.0 is a separate question (the
 certification has a fee). The suite runs in CI either way.
@@ -74,13 +84,13 @@ All of it is in `tests/conformance/`:
 
 | File | What |
 |---|---|
-| `weldid.toml` | WeldID's config: `public_url = "https://weldid.test"`, self-registration off, two confidential `client_secret_basic` clients (`conformance1`, `conformance2`, the second for the "code of another client" test) with the suite's redirect URIs, `require_pkce = false`, `first_party = true` (no consent screen), RS256 ID tokens |
+| `weldid.toml` | WeldID's config: `public_url = "https://weldid.test"`, self-registration off, two confidential `client_secret_basic` clients (`conformance1`, `conformance2`, the second for the "code of another client" test) and one `client_secret_post` client (`conformance3`) with the suite's redirect URIs, `require_pkce = false`, `first_party = true` (no consent screen), RS256 ID tokens |
 | `compose.yml` | A second compose file after the suite's: `weldid-db` (Postgres 17), `mailpit`, `weldid` (the image built from this checkout), `weldid-tls` (Caddy with a certificate from its own CA, network alias `weldid.test`, forwarding to WeldID's public listener, so the Host check and `trusted_proxy_hops = 1` behave as in production), and the mount of `tests/conformance` at `/weldid` in the suite's `test` container |
 | `Caddyfile` | The TLS proxy |
-| `weldid.json` | The suite's config, with `{CLIENT1_SECRET}`, `{CLIENT2_SECRET}`, `{TEST_USER_EMAIL}` and `{TEST_USER_PASSWORD}` filled in per run into `run/weldid.json` |
+| `weldid.json` | The suite's config, with `{CLIENT1_SECRET}`, `{CLIENT2_SECRET}`, `{CLIENT3_SECRET}`, `{TEST_USER_EMAIL}` and `{TEST_USER_PASSWORD}` filled in per run into `run/weldid.json` |
 | `expected-failures.json`, `expected-skips.json` | Results that are known and accepted, each with a reason |
 
-Secrets are generated per run and never stored: `WELDID_MASTER_KEY`, the two
+Secrets are generated per run and never stored: `WELDID_MASTER_KEY`, the three
 client secrets and the test user's password. They go into `run/weldid.env`
 (read by the `weldid` service) and `run/weldid.json`, are masked in the log,
 and `run/` is deleted before the artifact is uploaded. The suite verifies no
@@ -120,21 +130,34 @@ doesn't support them; those tests are expected skips.
   then the sign-in page). Each uploads a placeholder image
   (`update-image-placeholder`), as the suite's own CI does.
 
-To be confirmed on the first run (with `--verbose`, which prints a template
-for every unexpected result):
+What the first runs settled:
 
-- `oidcc-rp-initiated-logout-no-id-token-hint`: the override assumes the
-  suite sends `post_logout_redirect_uri` without `client_id`, which WeldID
-  answers with the error page (it can't check the URI). If the suite sends
-  `client_id`, WeldID asks for confirmation and then redirects, and the
-  override needs the confirmation click instead.
-- The code reuse tests (`oidcc-codereuse`, `oidcc-codereuse-30seconds`):
-  WeldID revokes the refresh tokens a reused code issued, but its access
-  tokens are self-contained JWTs (ARCHITECTURE.md) and keep working until they
-  expire. If the suite warns about that, the warning is an expected failure,
-  with that reason.
-- The exact form of `expected-skips.json` entries (`variant` and
-  `configuration-filename` written as `*`).
+- `oidcc-rp-initiated-logout-no-id-token-hint`: the suite sends
+  `post_logout_redirect_uri` and `state` without `client_id`, which WeldID
+  answers with the error page, as the override expects.
+- `oidcc-ensure-request-object-with-redirect-uri` sends a request object with
+  a valid `redirect_uri` and an invalid one outside it. WeldID doesn't read
+  request objects, so it shows the error page (allowed by the test); an
+  override expects it, as for the other redirect URI tests.
+- The code reuse tests pass: a second use of a code marks it, and userinfo
+  then refuses the access tokens its client got in that session up to the
+  reuse (`oidcc-codereuse-30seconds` checks that).
+- The suite signs in about fifty times from one address in a few minutes.
+  WeldID counts every credential check against the sign-in limits before it
+  runs and gives the count back when it succeeds (rule 4), so only failed
+  guesses add up.
+- `acr_values=1 mfa` (`oidcc-ensure-request-with-acr-values-succeeds`) lists
+  the values the client accepts: `1` is among them, so a password is enough.
+- `expected-failures.json` and `expected-skips.json` take `variant` and
+  `configuration-filename` as `*`. Each entry says why; all but one are
+  features rule 17 leaves out (address and phone, most profile claims, the
+  `claims` parameter, request objects). The exception is the warning that the
+  ID token carries `email` for scope `email`: that is by design
+  (ARCHITECTURE.md, "OIDC"; the WeldSuite platform app reads the person from
+  the ID token), and OIDC Core 5.4 allows it.
+- The tests that end in REVIEW (a screenshot for certification) are the ones
+  the overrides above upload a placeholder for; `run-test-plan.py` accepts
+  them.
 
 An unexpected failure, warning or skip fails the job.
 

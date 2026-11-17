@@ -3,8 +3,11 @@
 //! and rules 8, 9 and 16.
 //!
 //! Methods:
-//! - `client_secret_basic`: the secret from `WELDID_CLIENT_SECRET_<ID>` is
-//!   hashed with Argon2id at start; only the hash stays in memory.
+//! - `client_secret_basic` and `client_secret_post`: the secret from
+//!   `WELDID_CLIENT_SECRET_<ID>` is hashed with Argon2id at start; only the
+//!   hash stays in memory. A client authenticates with its own method only:
+//!   a `client_secret_basic` client's secret in a form body is refused, and
+//!   the other way round.
 //! - `private_key_jwt` (RFC 7523): `iss` = `sub` = client id, `aud` the token
 //!   endpoint, the called endpoint or the issuer URL, `exp` at most
 //!   [`MAX_ASSERTION_LIFETIME`] ahead, a `jti` never seen before (recorded in
@@ -30,7 +33,7 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde_json::{Map, Value};
 use time::{Duration, OffsetDateTime};
 use weldid_core::Issuer;
-use weldid_core::config::{ClientAuthMethod, ClientConfig, Config};
+use weldid_core::config::{ClientAuthMethod, ClientConfig, Config, Secret};
 use weldid_core::password::PasswordHasher;
 
 use crate::error::{AppError, OAuthCode};
@@ -78,7 +81,8 @@ impl ClientSource {
 pub struct Client {
     pub config: ClientConfig,
     pub source: ClientSource,
-    /// Argon2id PHC string of the `client_secret_basic` secret.
+    /// Argon2id PHC string of the `client_secret_basic` or
+    /// `client_secret_post` secret.
     secret_hash: Option<String>,
     keys: Vec<ClientKey>,
 }
@@ -240,7 +244,7 @@ pub struct ClientRegistry {
 }
 
 impl ClientRegistry {
-    /// Builds the registry: hashes `client_secret_basic` secrets (the raw
+    /// Builds the registry: hashes client secrets (the raw
     /// secrets stay in the config's `Secrets` only) and parses JWKS keys.
     pub fn from_config(
         config: &Config,
@@ -250,7 +254,11 @@ impl ClientRegistry {
         for client in &config.clients {
             let label = format!("{}/{}", client.issuer, client.id);
             let secret_hash = match config.secrets.client_secret(client.issuer, &client.id) {
-                Some(secret) if client.auth_method == Some(ClientAuthMethod::ClientSecretBasic) => {
+                Some(secret)
+                    if client
+                        .auth_method
+                        .is_some_and(ClientAuthMethod::uses_secret) =>
+                {
                     Some(
                         hasher
                             .hash(secret.expose())
@@ -301,6 +309,7 @@ pub enum AuthMethodUsed {
     /// A public client: nothing to prove.
     None,
     ClientSecretBasic,
+    ClientSecretPost,
     PrivateKeyJwt,
 }
 
@@ -320,8 +329,9 @@ pub struct ClientCredentials {
     /// `Authorization` was there but not a valid Basic header.
     malformed_basic: bool,
     pub client_id: Option<String>,
-    /// `client_secret` in the body (`client_secret_post`): refused.
-    pub client_secret_in_body: bool,
+    /// `client_secret` in the body (`client_secret_post`). Wiped on drop,
+    /// redacted in `Debug`.
+    client_secret: Option<Secret>,
     pub client_assertion_type: Option<String>,
     pub client_assertion: Option<String>,
 }
@@ -331,6 +341,7 @@ impl std::fmt::Debug for ClientCredentials {
         f.debug_struct("ClientCredentials")
             .field("basic_client_id", &self.basic.as_ref().map(|(id, _)| id))
             .field("client_id", &self.client_id)
+            .field("has_client_secret", &self.client_secret.is_some())
             .field("has_assertion", &self.client_assertion.is_some())
             .finish_non_exhaustive()
     }
@@ -369,12 +380,12 @@ fn parse_basic(value: &str) -> Option<(String, String)> {
 }
 
 impl ClientCredentials {
-    /// From the request headers and the form's `client_id`, whether it had
-    /// a `client_secret`, `client_assertion_type` and `client_assertion`.
+    /// From the request headers and the form's `client_id`,
+    /// `client_secret`, `client_assertion_type` and `client_assertion`.
     pub fn new(
         headers: &HeaderMap,
         client_id: Option<&str>,
-        client_secret_in_body: bool,
+        client_secret: Option<&str>,
         client_assertion_type: Option<&str>,
         client_assertion: Option<&str>,
     ) -> ClientCredentials {
@@ -392,7 +403,7 @@ impl ClientCredentials {
             basic,
             malformed_basic,
             client_id: non_empty(client_id),
-            client_secret_in_body,
+            client_secret: non_empty(client_secret).map(Secret::new),
             client_assertion_type: non_empty(client_assertion_type),
             client_assertion: non_empty(client_assertion),
         }
@@ -461,11 +472,6 @@ pub async fn authenticate_client(
         .rate_limit(Rule::TokenPerClient, issuer, &claimed)
         .await?;
 
-    if credentials.client_secret_in_body {
-        return Err(invalid_client(
-            "client_secret_post is not supported; use HTTP Basic.",
-        ));
-    }
     if credentials.malformed_basic {
         return Err(
             invalid_client("The Authorization header is not valid Basic.").with_basic_challenge(),
@@ -473,16 +479,35 @@ pub async fn authenticate_client(
     }
     let has_assertion =
         credentials.client_assertion.is_some() || credentials.client_assertion_type.is_some();
-    match (&credentials.basic, has_assertion) {
-        (Some(_), true) => Err(AppError::oauth(
+    // RFC 6749 2.3: one method per request.
+    let methods = [
+        credentials.basic.is_some(),
+        credentials.client_secret.is_some(),
+        has_assertion,
+    ];
+    if methods.into_iter().filter(|used| *used).count() > 1 {
+        return Err(AppError::oauth(
             OAuthCode::InvalidRequest,
             "Use one client authentication method.",
-        )),
-        (Some((id, secret)), false) => {
+        ));
+    }
+    match (&credentials.basic, &credentials.client_secret) {
+        (Some((id, secret)), _) => {
             authenticate_basic(state, issuer, credentials.client_id.as_deref(), id, secret).await
         }
-        (None, true) => authenticate_assertion(state, issuer, credentials, endpoint_url).await,
-        (None, false) => {
+        (None, Some(secret)) => {
+            authenticate_post(
+                state,
+                issuer,
+                credentials.client_id.as_deref(),
+                secret.expose(),
+            )
+            .await
+        }
+        (None, None) if has_assertion => {
+            authenticate_assertion(state, issuer, credentials, endpoint_url).await
+        }
+        (None, None) => {
             // Config clients, and on an issuer that takes them, registered
             // and metadata-document clients (all public).
             let client = match credentials.client_id.as_deref() {
@@ -509,16 +534,15 @@ async fn authenticate_basic(
     secret: &str,
 ) -> Result<AuthenticatedClient, AppError> {
     let refused = || invalid_client("Client authentication failed.").with_basic_challenge();
-    let client = state
-        .clients
-        .get(issuer, id)
-        .filter(|client| client.config.auth_method == Some(ClientAuthMethod::ClientSecretBasic));
-    let hash = client.as_ref().and_then(|c| c.secret_hash.clone());
-    // An unknown client costs the same Argon2id verify as a wrong secret.
-    let verified = state.verify_password(secret, hash.as_deref()).await;
-    let Some(client) = client.filter(|_| verified) else {
-        return Err(refused());
-    };
+    let client = verify_secret(
+        state,
+        issuer,
+        id,
+        secret,
+        ClientAuthMethod::ClientSecretBasic,
+    )
+    .await
+    .ok_or_else(refused)?;
     if form_client_id.is_some_and(|form_id| form_id != id) {
         return Err(refused());
     }
@@ -526,6 +550,47 @@ async fn authenticate_basic(
         client,
         method: AuthMethodUsed::ClientSecretBasic,
     })
+}
+
+/// `client_secret_post`: `client_id` and `client_secret` in the form body.
+async fn authenticate_post(
+    state: &AppState,
+    issuer: Issuer,
+    client_id: Option<&str>,
+    secret: &str,
+) -> Result<AuthenticatedClient, AppError> {
+    let client = verify_secret(
+        state,
+        issuer,
+        client_id.unwrap_or_default(),
+        secret,
+        ClientAuthMethod::ClientSecretPost,
+    )
+    .await
+    .ok_or_else(|| invalid_client("Client authentication failed."))?;
+    Ok(AuthenticatedClient {
+        client,
+        method: AuthMethodUsed::ClientSecretPost,
+    })
+}
+
+/// The config client `id` when it uses `method` and `secret` is its secret.
+/// An unknown client, or one with another method, costs the same Argon2id
+/// verify as a wrong secret.
+async fn verify_secret(
+    state: &AppState,
+    issuer: Issuer,
+    id: &str,
+    secret: &str,
+    method: ClientAuthMethod,
+) -> Option<Arc<Client>> {
+    let client = state
+        .clients
+        .get(issuer, id)
+        .filter(|client| client.config.auth_method == Some(method));
+    let hash = client.as_ref().and_then(|c| c.secret_hash.clone());
+    let verified = state.verify_password(secret, hash.as_deref()).await;
+    client.filter(|_| verified)
 }
 
 async fn authenticate_assertion(

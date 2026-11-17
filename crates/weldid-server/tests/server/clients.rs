@@ -32,7 +32,7 @@ fn assertion_credentials(assertion: &str) -> ClientCredentials {
     ClientCredentials::new(
         &HeaderMap::new(),
         None,
-        false,
+        None,
         Some(JWT_BEARER_ASSERTION),
         Some(assertion),
     )
@@ -75,7 +75,7 @@ async fn client_secret_basic() {
         &ClientCredentials::new(
             &basic(TestApp::SECRET_CLIENT, TestApp::SECRET_CLIENT_SECRET),
             None,
-            false,
+            None,
             None,
             None,
         ),
@@ -94,7 +94,7 @@ async fn client_secret_basic() {
     ] {
         let result = authenticate(
             &app,
-            &ClientCredentials::new(&basic(id, secret), None, false, None, None),
+            &ClientCredentials::new(&basic(id, secret), None, None, None, None),
         )
         .await;
         let error = result.as_ref().err().cloned();
@@ -112,21 +112,21 @@ async fn client_secret_basic() {
             &ClientCredentials::new(
                 &basic(TestApp::SECRET_CLIENT, TestApp::SECRET_CLIENT_SECRET),
                 Some(TestApp::PUBLIC_CLIENT),
-                false,
+                None,
                 None,
                 None,
             ),
         )
         .await,
     );
-    // client_secret_post is not supported.
+    // A client_secret_basic client's secret is refused in the body.
     assert_invalid_client(
         authenticate(
             &app,
             &ClientCredentials::new(
                 &HeaderMap::new(),
                 Some(TestApp::SECRET_CLIENT),
-                true,
+                Some(TestApp::SECRET_CLIENT_SECRET),
                 None,
                 None,
             ),
@@ -140,7 +140,7 @@ async fn client_secret_basic() {
             &ClientCredentials::new(
                 &HeaderMap::new(),
                 Some(TestApp::SECRET_CLIENT),
-                false,
+                None,
                 None,
                 None,
             ),
@@ -151,12 +151,84 @@ async fn client_secret_basic() {
     let both = ClientCredentials::new(
         &basic(TestApp::SECRET_CLIENT, TestApp::SECRET_CLIENT_SECRET),
         None,
-        false,
+        None,
         Some(JWT_BEARER_ASSERTION),
         Some(&app.client_assertion(TOKEN_URL)),
     );
     let error = authenticate(&app, &both).await.unwrap_err();
     assert_eq!(error.oauth_code(), OAuthCode::InvalidRequest);
+}
+
+#[tokio::test]
+async fn client_secret_post() {
+    let app = TestApp::new().await;
+    let post = |id: Option<&str>, secret: &str| {
+        ClientCredentials::new(&HeaderMap::new(), id, Some(secret), None, None)
+    };
+    let ok = authenticate(
+        &app,
+        &post(Some(TestApp::POST_CLIENT), TestApp::POST_CLIENT_SECRET),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.client.id(), TestApp::POST_CLIENT);
+    assert_eq!(ok.method, AuthMethodUsed::ClientSecretPost);
+
+    for (id, secret) in [
+        (Some(TestApp::POST_CLIENT), "wrong-secret"),
+        // No client_id: nothing to check the secret against.
+        (None, TestApp::POST_CLIENT_SECRET),
+        (Some("unknown-client"), TestApp::POST_CLIENT_SECRET),
+        // A public client has no secret to check.
+        (Some(TestApp::PUBLIC_CLIENT), TestApp::POST_CLIENT_SECRET),
+    ] {
+        let result = authenticate(&app, &post(id, secret)).await;
+        let error = result.as_ref().err().cloned();
+        assert_invalid_client(result);
+        // Basic wasn't tried: no Basic challenge.
+        let response = error.unwrap().into_oauth_response();
+        assert!(response.headers().get("www-authenticate").is_none());
+    }
+    // A client_secret_post client can't use Basic instead.
+    assert_invalid_client(
+        authenticate(
+            &app,
+            &ClientCredentials::new(
+                &basic(TestApp::POST_CLIENT, TestApp::POST_CLIENT_SECRET),
+                None,
+                None,
+                None,
+                None,
+            ),
+        )
+        .await,
+    );
+    // Basic and a body secret at once: one method per request.
+    let both = ClientCredentials::new(
+        &basic(TestApp::POST_CLIENT, TestApp::POST_CLIENT_SECRET),
+        Some(TestApp::POST_CLIENT),
+        Some(TestApp::POST_CLIENT_SECRET),
+        None,
+        None,
+    );
+    let error = authenticate(&app, &both).await.unwrap_err();
+    assert_eq!(error.oauth_code(), OAuthCode::InvalidRequest);
+    // A body secret and an assertion at once.
+    let both = ClientCredentials::new(
+        &HeaderMap::new(),
+        Some(TestApp::POST_CLIENT),
+        Some(TestApp::POST_CLIENT_SECRET),
+        Some(JWT_BEARER_ASSERTION),
+        Some(&app.client_assertion(TOKEN_URL)),
+    );
+    let error = authenticate(&app, &both).await.unwrap_err();
+    assert_eq!(error.oauth_code(), OAuthCode::InvalidRequest);
+    // The secret never shows in Debug.
+    let debug = format!(
+        "{:?}",
+        post(Some(TestApp::POST_CLIENT), TestApp::POST_CLIENT_SECRET)
+    );
+    assert!(!debug.contains(TestApp::POST_CLIENT_SECRET), "{debug}");
 }
 
 #[tokio::test]
@@ -167,7 +239,7 @@ async fn public_clients_name_themselves() {
         &ClientCredentials::new(
             &HeaderMap::new(),
             Some(TestApp::PUBLIC_CLIENT),
-            false,
+            None,
             None,
             None,
         ),
@@ -179,14 +251,14 @@ async fn public_clients_name_themselves() {
     assert_invalid_client(
         authenticate(
             &app,
-            &ClientCredentials::new(&HeaderMap::new(), Some("nope"), false, None, None),
+            &ClientCredentials::new(&HeaderMap::new(), Some("nope"), None, None, None),
         )
         .await,
     );
     assert_invalid_client(
         authenticate(
             &app,
-            &ClientCredentials::new(&HeaderMap::new(), None, false, None, None),
+            &ClientCredentials::new(&HeaderMap::new(), None, None, None, None),
         )
         .await,
     );
@@ -197,7 +269,7 @@ async fn public_clients_name_themselves() {
         &ClientCredentials::new(
             &HeaderMap::new(),
             Some(TestApp::PUBLIC_CLIENT),
-            false,
+            None,
             None,
             None,
         ),
@@ -354,7 +426,7 @@ async fn bad_assertions_are_refused() {
     let wrong_type = ClientCredentials::new(
         &HeaderMap::new(),
         None,
-        false,
+        None,
         Some("urn:other"),
         Some(&assertion),
     );
@@ -362,7 +434,7 @@ async fn bad_assertions_are_refused() {
     let other_id = ClientCredentials::new(
         &HeaderMap::new(),
         Some(TestApp::SECRET_CLIENT),
-        false,
+        None,
         Some(JWT_BEARER_ASSERTION),
         Some(&app.client_assertion(TOKEN_URL)),
     );
@@ -423,7 +495,7 @@ async fn the_token_endpoint_limit_comes_before_the_secret_check() {
     let wrong = ClientCredentials::new(
         &basic(TestApp::SECRET_CLIENT, "wrong"),
         None,
-        false,
+        None,
         None,
         None,
     );
@@ -434,7 +506,7 @@ async fn the_token_endpoint_limit_comes_before_the_secret_check() {
     let right = ClientCredentials::new(
         &basic(TestApp::SECRET_CLIENT, TestApp::SECRET_CLIENT_SECRET),
         None,
-        false,
+        None,
         None,
         None,
     );

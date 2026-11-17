@@ -287,8 +287,15 @@ pub async fn totp_confirm(
         .await;
     }
     let issuer = signed_in.session.issuer;
-    match limit_credential_check(&state, issuer, &ctx, &signed_in.user.email_normalized).await {
-        Ok(()) => {}
+    let counted = match limit_credential_check(
+        &state,
+        issuer,
+        &ctx,
+        &signed_in.user.email_normalized,
+    )
+    .await
+    {
+        Ok(counted) => counted,
         Err(error) if is_rate_limited(&error) => {
             return setup_again(
                 &state,
@@ -301,7 +308,7 @@ pub async fn totp_confirm(
             .await;
         }
         Err(error) => return Err(error),
-    }
+    };
     match factors::confirm_totp_setup(
         &state,
         &ctx,
@@ -313,6 +320,7 @@ pub async fn totp_confirm(
     .await?
     {
         SetupOutcome::Confirmed { recovery_codes } => {
+            counted.passed(&state).await;
             add_factor(&state, &signed_in.session, FactorKind::Totp).await?;
             after_adding(
                 &state,

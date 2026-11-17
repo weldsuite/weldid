@@ -255,16 +255,17 @@ pub async fn password(
             Errors::field("password", "err.password_required"),
         ));
     }
-    if let Err(error) = limit_credential_check(&state, issuer, &ctx, step.email_normalized()).await
+    let counted = match limit_credential_check(&state, issuer, &ctx, step.email_normalized()).await
     {
-        if is_rate_limited(&error) {
+        Ok(counted) => counted,
+        Err(error) if is_rate_limited(&error) => {
             return Ok(methods(
                 StatusCode::TOO_MANY_REQUESTS,
                 Errors::form("err.rate_limited"),
             ));
         }
-        return Err(error);
-    }
+        Err(error) => return Err(error),
+    };
     let user = active_user_by_email(&state, issuer, step.email_normalized()).await?;
     let phc = user.as_ref().and_then(|user| user.password_hash.clone());
     let correct = state.verify_password(&form.password, phc.as_deref()).await;
@@ -278,6 +279,7 @@ pub async fn password(
             ));
         }
     };
+    counted.passed(&state).await;
 
     if let Some(phc) = phc.as_deref()
         && state.passwords.needs_rehash(phc)
@@ -411,21 +413,23 @@ pub async fn check_code(
     if weldid_core::codes::normalize_input(&form.code).is_empty() {
         return Ok(page(StatusCode::BAD_REQUEST, code_errors(None)));
     }
-    if let Err(error) = limit_credential_check(&state, issuer, &ctx, step.email_normalized()).await
+    let counted = match limit_credential_check(&state, issuer, &ctx, step.email_normalized()).await
     {
-        if is_rate_limited(&error) {
+        Ok(counted) => counted,
+        Err(error) if is_rate_limited(&error) => {
             return Ok(page(
                 StatusCode::TOO_MANY_REQUESTS,
                 Errors::form("err.rate_limited"),
             ));
         }
-        return Err(error);
-    }
+        Err(error) => return Err(error),
+    };
     let check = super::check_code(&state, issuer, &step.flow, purpose::SIGN_IN, &form.code).await?;
     if check != Some(CodeCheck::Ok) {
         record_failure(&state, issuer, &ctx, None, "email_code").await?;
         return Ok(page(StatusCode::BAD_REQUEST, code_errors(check)));
     }
+    counted.passed(&state).await;
     let Some(user) = active_user_by_email(&state, issuer, step.email_normalized()).await? else {
         return Err(super::expired(issuer));
     };

@@ -75,6 +75,64 @@ async fn a_code_is_consumed_once_and_reuse_is_reported() {
 }
 
 #[tokio::test]
+async fn a_replayed_code_marks_its_client_and_session() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let code_hash = code(s, &ada).await;
+    let ConsumeResult::Consumed(row) = s
+        .consume_authorization_code(s.pool(), P, &code_hash, t0())
+        .await
+        .unwrap()
+    else {
+        panic!("first use must consume");
+    };
+    let session = row.session_id.as_str();
+    let reused = |client: &'static str, at: time::OffsetDateTime| async move {
+        s.code_reused_since(P, session, client, at).await.unwrap()
+    };
+    assert!(!reused("weldsuite-web", t0()).await);
+
+    // Replayed at t0 + 30 s, and again later: the first replay counts.
+    let replay = t0() + time::Duration::seconds(30);
+    s.mark_authorization_code_reused(s.pool(), P, &code_hash, replay)
+        .await
+        .unwrap();
+    s.mark_authorization_code_reused(s.pool(), P, &code_hash, replay + minutes(5))
+        .await
+        .unwrap();
+    // Tokens issued up to the replay are covered; later ones, another
+    // client's and another issuer's are not.
+    assert!(reused("weldsuite-web", t0()).await);
+    assert!(reused("weldsuite-web", replay).await);
+    assert!(!reused("weldsuite-web", replay + time::Duration::seconds(1)).await);
+    assert!(!reused("other-client", t0()).await);
+    assert!(
+        !s.code_reused_since(Issuer::Staff, session, "weldsuite-web", t0())
+            .await
+            .unwrap()
+    );
+
+    // An unused code can't be marked.
+    let fresh = code(s, &ada).await;
+    s.mark_authorization_code_reused(s.pool(), P, &fresh, replay)
+        .await
+        .unwrap();
+    let ConsumeResult::Consumed(fresh_row) = s
+        .consume_authorization_code(s.pool(), P, &fresh, t0())
+        .await
+        .unwrap()
+    else {
+        panic!("an unused code must still consume");
+    };
+    assert!(
+        !s.code_reused_since(P, fresh_row.session_id.as_str(), "weldsuite-web", t0())
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn an_expired_code_is_not_found() {
     let db = TestDb::new().await;
     let s = &db.store;

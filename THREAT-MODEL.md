@@ -59,7 +59,7 @@ flowchart LR
 | SSO domain proofs (phase 5) | `sso_domains`: the domain, its status and token | The token is public (it is in the DNS); what matters is that a domain is verified for one connection at a time (a unique index) and only after the TXT record was found |
 | Started outside sign-ins | `federation_states`: SHA-256 of the state and of the binding cookie; the nonce and PKCE verifier, and a verified identity waiting for its next step, sealed | Sealed with the master key, AAD bound to the row (`weldid:federation-state:{id}`, `weldid:federation-identity:{id}`). 10 minutes, consumed once; the browser holds only the `__Host-weldid_fed` binding cookie |
 | Linked identities | `federated_identities`: provider, the provider's `iss` and `sub`, the email it gave last | The key of a link is the provider's id of the person, never the email. Removed with the user |
-| Client credentials | `client_secret_basic`: environment, hashed with Argon2id in memory at start. `private_key_jwt`: public keys in the config | Secrets never logged. Assertion `jti` replay cache in `client_assertions` |
+| Client credentials | `client_secret_basic` and `client_secret_post`: environment, hashed with Argon2id in memory at start; a client authenticates only with the method its config names. `private_key_jwt`: public keys in the config | Secrets never logged. Assertion `jti` replay cache in `client_assertions` |
 | Grants (phase 4) | `client_grants`: which non-first-party client a person allowed, for which scopes | Read and changed only for the signed-in user they belong to; revoking one revokes that client's refresh tokens of the user. Checked at code issuance, code redemption and every refresh |
 | Registered clients (phase 4) | `registered_clients` (RFC 7591, platform only); metadata documents cached in memory | No secrets: public clients only. Whatever a client says about itself (name, URLs) is untrusted text, shown as the client's own words |
 | Personal data | `users` (email, names, picture, locale), `audit_events` (IP, user agent) | Returned only to the user, to clients by scope, and to the WeldSuite backend through the admin API |
@@ -145,7 +145,7 @@ ARCHITECTURE § OIDC. Includes userinfo, revoke, discovery and JWKS.
 | R | A user denies a sign-in, or a client denies receiving tokens | `audit_events` records every sign-in, token issuance and failure, append-only, shipped to Loki |
 | I | Tokens carry more than the client's scopes allow | Claims chosen per scope from a fixed list; no workspace claim; `sub` is a random id |
 | I | An error response reveals internal details | Fixed error codes, generic `server_error` (rule 19) |
-| D | Token endpoint flooding; every `client_secret_basic` request costs an Argon2id verify | Per-client rate limit (600 per minute), applied before the secret is checked; request size and time limits. Clients that call often should use `private_key_jwt` |
+| D | Token endpoint flooding; every `client_secret_basic` or `client_secret_post` request costs an Argon2id verify | Per-client rate limit (600 per minute), applied before the secret is checked; request size and time limits. Clients that call often should use `private_key_jwt` |
 | E | A session that has not proven the required factors gets tokens, e.g. by abandoning the second-factor step, or with `prompt=none` | `assess()` runs at code issuance and again at the token endpoint and at refresh, never cached; `prompt=none` without a satisfied session returns `login_required` (rule 2) |
 | E | A deleted user or removed client keeps getting tokens | User and client re-read at every issuance and refresh (rule 16) |
 | E | A platform token is accepted by the staff console | Separate issuers with separate keys, users and clients; `iss` differs (rule 13) |
@@ -159,7 +159,7 @@ ARCHITECTURE § Sign-in UI, § Flows.
 |---|---|---|
 | S | Session fixation: an attacker plants a session cookie, the victim signs in on it | `__Host-` cookie that no subdomain can set; the session token rotates when the first factor is proven; a session of another user is revoked, never reused (rule 5) |
 | S | Login CSRF: the victim's browser is made to finish the attacker's sign-in | CSRF token on every POST, `Origin` checked; flows bound to the session; federation state bound to the browser (rules 5 and 6) |
-| S | Brute force of passwords and codes, including parallel requests | 5 attempts per code counted atomically, limits per account and per IP, constant-time comparison (rule 4) |
+| S | Brute force of passwords and codes, including parallel requests | 5 attempts per code counted atomically, limits per account and per IP (every check counted before it runs; only a check that succeeds gives its count back, so parallel guesses can't exceed them), constant-time comparison (rule 4) |
 | S | Password reset link points to an attacker's host | Links built from `public_url` only; `Host` checked (rule 1) |
 | T | A flow step is skipped or replayed (verify, reset), or a step's proof is forged | A flow is a server-side row bound to one session, refused when expired or consumed; "verified" set only by the code check (rule 14) |
 | T | Script injection through parameters, names or `login_hint` | Autoescaping templates, CSP with nonces, no uploaded content (rule 10) |

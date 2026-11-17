@@ -101,7 +101,7 @@ first_party = true                          # no consent screen
 issuer = "platform"
 id = "weldsuite-backend"
 kind = "confidential"
-auth_method = "private_key_jwt"             # private_key_jwt | client_secret_basic
+auth_method = "private_key_jwt"             # private_key_jwt | client_secret_basic | client_secret_post
 jwks = { keys = [] }                        # public keys for private_key_jwt (inline JSON)
 grant_types = ["client_credentials"]
 scopes = ["weldid:users.read", "weldid:users.write", "weldid:sessions", "weldid:events.read", "weldid:sso"]
@@ -143,8 +143,9 @@ resources = []                              # RFC 8707 resource indicators accep
 Secrets (environment): `WELDID_DATABASE_URL`, `WELDID_MASTER_KEY` (32 bytes,
 base64), `WELDID_SMTP_URL`, `WELDID_VALKEY_URL` (optional; without it rate
 limits are per replica), and `WELDID_CLIENT_SECRET_<CLIENT_ID>` for
-`client_secret_basic` clients (stored as an Argon2id hash in memory at start;
-never logged). Per social provider: `WELDID_SOCIAL_<ISSUER>_<PROVIDER>_SECRET`
+`client_secret_basic` and `client_secret_post` clients (stored as an Argon2id
+hash in memory at start; never logged). Per social provider:
+`WELDID_SOCIAL_<ISSUER>_<PROVIDER>_SECRET`
 (Google, Microsoft: WeldID's client secret there) or
 `WELDID_SOCIAL_<ISSUER>_APPLE_KEY` (Apple: the `.p8` key, a PKCS#8 PEM, from
 which WeldID signs Apple's client secret per token request); a listed provider
@@ -272,7 +273,8 @@ value instead (with a warning).
   stops existing password, code, passkey and social sessions at their next
   token, refresh or account request.
 - `Requirement` comes from the request: `max_age`, `prompt=login` (a factor
-  proven after the auth request was created), `acr_values` (`mfa`), and
+  proven after the auth request was created), `acr_values` (`mfa` without
+  `1`: the values are the ones the client accepts, OIDC Core 3.1.2.1), and
   "recent" (a factor within 10 minutes) for sensitive account actions.
 - amr: password → `pwd`, email code → `email`, TOTP → `otp`, passkey →
   `hwk` + `user`, recovery code → `rcv`, federated and SSO → `fed`; `mfa` is added when
@@ -762,8 +764,8 @@ the request's stored `ui_locales` unless the person chose a language.
 | GET | `P/.well-known/oauth-authorization-server` | RFC 8414, same document; the staff issuer's is also at `/.well-known/oauth-authorization-server/staff` (RFC 8414 section 3) |
 | GET | `P/oauth/jwks` | Keys whose `created_at <= now < expires_at` |
 | GET, POST | `P/oauth/authorize` | Rate-limited per IP (300 per 5 minutes). Client known for this issuer (`registration::resolve_client`: config, registered or metadata-document clients) with the code flow, and `redirect_uri` exact (loopback port aside) → else the error page, never a redirect. Then errors go back as a 303 with `error`, `error_description`, `state`, `iss`: `response_type=code` and `response_mode=query` only; `request`, `request_uri`, `registration` → `request_not_supported`, `request_uri_not_supported`, `registration_not_supported`; a parameter sent twice → `invalid_request`; PKCE S256 required of every public client and of confidential clients unless `require_pkce = false` (only the conformance suite's clients set that); scopes = asked ∩ the client's (unknown ones dropped, none left → `invalid_scope`; without `openid` plain OAuth, no ID token); `prompt` `none`, `login` (`select_account` read as `login`), `create`, `consent`; `max_age`, `login_hint`, `ui_locales`, `acr_values` (`mfa`), `id_token_hint` (must be ours; its `sub` must be the session's user). `resource` (RFC 8707) checked as in "Registered clients" (`invalid_target`). A client that isn't `first_party` gets its code after consent (see "Consent"; `consent_required` with `prompt=none`). Stores an `auth_requests` row bound to the session (`prompt=none` never creates a session), then judges it with `requirement_for`: satisfied → code; `prompt=none` and not satisfied → `login_required` (`interaction_required` when only verification or a second factor is missing); else → the next step (`P/login?ar=`, `P/verify?ar=`, `P/mfa?ar=`; `prompt=create` → `P/signup?ar=`) |
-| POST | `P/oauth/token` | `resource` first (RFC 8707: `invalid_target`, nothing used; an allowed one makes `aud` the MCP audience). `authorization_code` (consumed atomically; bound to client, redirect URI, PKCE verifier; 60 s; reuse revokes every refresh token the code started and is audited `code_reused`; user, session and assessment re-checked; a client that isn't first-party needs its grant still; a verifier for a code issued without a challenge is refused), `refresh_token` (bound to its client; scope may narrow, never widen, and the new refresh token keeps the full grant; rotation; reuse of a rotated token revokes the family, except within `tokens.refresh_reuse_grace_seconds` of its first rotation, when the same client gets another rotation, audited `refresh.reuse_within_grace`; user active, session active, the assessment re-run and (not first-party) the grant still covering the token's scope, else the family is revoked; a refresh counts as activity of the session; the new ID token keeps `auth_time`, `amr`, `acr`, no `nonce`), `client_credentials` (confidential clients; scopes asked ∩ the client's, all of them when none asked; no refresh or ID token). Anything else → `unsupported_grant_type`. `Cache-Control: no-store`, `Pragma: no-cache` |
-| GET, POST | `P/oauth/userinfo` | Bearer access token (header, or `access_token` in a POST form); this issuer's, a user's (not `client_credentials`), scope `openid`, user still active. Claims per scope from the user as stored now |
+| POST | `P/oauth/token` | `resource` first (RFC 8707: `invalid_target`, nothing used; an allowed one makes `aud` the MCP audience). `authorization_code` (consumed atomically; bound to client, redirect URI, PKCE verifier; 60 s; reuse revokes every refresh token the code started, marks the code (userinfo then refuses the access tokens its client got in that session up to the reuse) and is audited `code_reused`; user, session and assessment re-checked; a client that isn't first-party needs its grant still; a verifier for a code issued without a challenge is refused), `refresh_token` (bound to its client; scope may narrow, never widen, and the new refresh token keeps the full grant; rotation; reuse of a rotated token revokes the family, except within `tokens.refresh_reuse_grace_seconds` of its first rotation, when the same client gets another rotation, audited `refresh.reuse_within_grace`; user active, session active, the assessment re-run and (not first-party) the grant still covering the token's scope, else the family is revoked; a refresh counts as activity of the session; the new ID token keeps `auth_time`, `amr`, `acr`, no `nonce`), `client_credentials` (confidential clients; scopes asked ∩ the client's, all of them when none asked; no refresh or ID token). Anything else → `unsupported_grant_type`. `Cache-Control: no-store`, `Pragma: no-cache` |
+| GET, POST | `P/oauth/userinfo` | Bearer access token (header, or `access_token` in a POST form); this issuer's, a user's (not `client_credentials`), scope `openid`, user still active. Not a token its client got in that session before one of the client's codes there was used twice (RFC 6749 4.1.2). Claims per scope from the user as stored now |
 | POST | `P/oauth/revoke` | RFC 7009, client authentication as at the token endpoint. A refresh token of the client → it and its family revoked. Unknown, foreign or access tokens → `200` as well (no oracle); access tokens can't be revoked and expire within `access_token_minutes` |
 | GET, POST | `P/oauth/logout` | RP-initiated logout 1.0. `id_token_hint` verified with our keys even when expired (signature, `iss`, issued to a client of this issuer); client from the hint or `client_id` (they must agree); `post_logout_redirect_uri` exact match for that client, else the error page; `state` passed through. Hint's `sid` = this session, or no session → signed out at once (session and its refresh tokens revoked, cookie cleared, `sign_out` audited, `session.revoked` in the outbox) and a 303 to `post_logout_redirect_uri` (or `P/login`). Otherwise the sign-out confirmation (`LogoutConfirm` posting back here with `confirm`, the CSRF token and the request, validated again) |
 | POST | `P/register` | RFC 7591 (see "Registered clients"): the platform issuer where `registration.platform.dynamic` is on, else a JSON `404`; 20 per IP per hour; JSON of at most 8 KiB; `201` with a `dcr_…` id, no secret; errors `invalid_redirect_uri`, `invalid_client_metadata`, `invalid_software_statement`; `Cache-Control: no-store`. No CORS |
@@ -786,8 +788,9 @@ response is a `303` to the exact registered `redirect_uri` with `code`,
 
 Discovery and JWKS are public: `Access-Control-Allow-Origin: *` and
 `Cache-Control: public, max-age=300`. Discovery lists `client_secret_basic`,
-`private_key_jwt` and `none` as client authentication (`client_secret_post`
-is refused), assertion algorithms ES256, RS256 and EdDSA, `prompt` values
+`client_secret_post`, `private_key_jwt` and `none` as client authentication
+(each client uses the one its config names), assertion algorithms ES256,
+RS256 and EdDSA, `prompt` values
 `none login create consent`, the `roles` scope and claim on the staff issuer,
 `registration_endpoint` and `client_id_metadata_document_supported` where
 `[registration.platform]` turns them on (never on staff),
@@ -807,11 +810,16 @@ Discovery and JWKS answer preflights for any origin.
 
 Client authentication (token and revocation endpoints), after the client's
 rate limit: `client_secret_basic` (RFC 6749 2.3.1 form-decoding; an unknown
-client costs the same Argon2id verify), `private_key_jwt` (RFC 7523: `iss` =
-`sub` = client id; `aud` the token endpoint, the endpoint called or the issuer
-URL; `exp` at most 5 minutes ahead; `iat`/`nbf` not in the future; a `jti`
-never seen, recorded in `client_assertions`; a key of the client's JWKS with
-ES256, RS256 or EdDSA, never `none` or HMAC), or none for a public client.
+client costs the same Argon2id verify), `client_secret_post` (`client_id` and
+`client_secret` in the form body, OIDC Core 9; the same verify),
+`private_key_jwt` (RFC 7523: `iss` = `sub` = client id; `aud` the token
+endpoint, the endpoint called or the issuer URL; `exp` at most 5 minutes
+ahead; `iat`/`nbf` not in the future; a `jti` never seen, recorded in
+`client_assertions`; a key of the client's JWKS with ES256, RS256 or EdDSA,
+never `none` or HMAC), or none for a public client. A client authenticates
+only with the method its config names (a `client_secret_basic` client's
+secret in a form body is refused, and the other way round), and a request
+that uses two methods is `invalid_request` (RFC 6749 2.3).
 Redirect URIs match exactly; a public client's loopback redirect
 (`http://127.0.0.1`, `http://[::1]`, `http://localhost`) may differ in the port
 only (RFC 8252 7.3).
@@ -835,7 +843,7 @@ only (RFC 8252 7.3).
 | GET | `P/mfa` | `?ar=`, `?method=totp\|passkey\|recovery` | For `NeedSecondFactor`: the challenge with the chosen (else the first) of the account's methods and links to the others. `NeedEnrollment` → `P/mfa/enroll`; anything else → `finish` decides. Without a signed-in session → `P/login` |
 | POST | `P/mfa`, `P/mfa/recovery` | `code`, `ar` | An authenticator code (a time step once) or a recovery code (once). Rate-limited per account and IP before the check; success adds the factor to the session (`mfa_verified` audit; `recovery_code_used` with the codes left) and `finish` |
 | POST | `P/mfa/passkey/options`, `P/mfa/passkey` | JSON; `credential`, `ar` | A passkey of the signed-in user as the second step (`allowCredentials` = the user's passkeys); rate-limited like codes |
-| GET | `P/mfa/enroll` | `?ar=` | For `NeedEnrollment` (the issuer or `acr_values=mfa` needs a second factor and the account has none) with a first factor proven in the last 10 minutes (`may_enroll`; else `P/login`): choose an authenticator app or a passkey |
+| GET | `P/mfa/enroll` | `?ar=` | For `NeedEnrollment` (the issuer or `acr_values` with `mfa` and without `1` needs a second factor and the account has none) with a first factor proven in the last 10 minutes (`may_enroll`; else `P/login`): choose an authenticator app or a passkey |
 | POST | `P/mfa/enroll/totp`, `P/mfa/enroll/totp/confirm` | `ar`; `setup`, `code` | Starts a setup (a POST; a GET never does) and shows the QR code and key; the first code confirms it (rate-limited), proves it in the session and shows the recovery codes once |
 | POST | `P/mfa/enroll/passkey/options`, `P/mfa/enroll/passkey` | JSON; `credential`, `name`, `ar` | Registers a passkey, proves it in the session, shows the recovery codes once |
 | POST | `P/mfa/continue` | `ar` | After the recovery codes: `finish` |
@@ -982,7 +990,9 @@ open with the master key stops the server from starting.
 `Limiter` trait (Valkey implementation, in-memory fallback). Rules: sign-in
 attempts per account (10 per 15 min) and per IP (50 per 15 min), counted for
 every factor (password, email code, authenticator code, recovery code,
-passkey, and the first code of an authenticator-app setup), code sends
+passkey, and the first code of an authenticator-app setup) before the check
+and given back when the check succeeds (`Limiter::release`), so they cap
+failed guesses, code sends
 per email (5 per hour), code checks per flow (the code's own 5 attempts),
 sign-ups per IP (10 per hour), client registrations per IP (20 per hour),
 client ID metadata documents fetched per IP (30 per 5 minutes, counted on a
@@ -1056,7 +1066,8 @@ The issuer of a route comes from the route itself (`for_issuer` layers an
 `signin::complete::finish(state, issuer, session, auth_request) -> Response`
 is the one path from "a factor was just proven" to "redirect the browser": it
 re-reads the user, runs the assessment with what the auth request asks for
-(`requirement_for`: `max_age`, `prompt=login`, `acr_values=mfa`), and either
+(`requirement_for`: `max_age`, `prompt=login`, `acr_values` with `mfa` and
+without `1`), and either
 redirects to the next step (`P/verify`, `P/mfa`, `P/login`, with `?ar=`), to
 `P/account` (no auth request), or issues the authorization code through
 `oidc::complete::issue_authorization_code`, the one place a code is made. That
