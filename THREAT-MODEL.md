@@ -159,7 +159,7 @@ ARCHITECTURE § Sign-in UI, § Flows.
 |---|---|---|
 | S | Session fixation: an attacker plants a session cookie, the victim signs in on it | `__Host-` cookie that no subdomain can set; the session token rotates when the first factor is proven; a session of another user is revoked, never reused (rule 5) |
 | S | Login CSRF: the victim's browser is made to finish the attacker's sign-in | CSRF token on every POST, `Origin` checked; flows bound to the session; federation state bound to the browser (rules 5 and 6) |
-| S | Brute force of passwords and codes, including parallel requests | 5 attempts per code counted atomically, limits per account and per IP, constant-time comparison (rule 4) |
+| S | Brute force of passwords and codes, including parallel requests | 5 attempts per code counted atomically, limits per account and per IP (every check counted before it runs; only a check that succeeds gives its count back, so parallel guesses can't exceed them), constant-time comparison (rule 4) |
 | S | Password reset link points to an attacker's host | Links built from `public_url` only; `Host` checked (rule 1) |
 | T | A flow step is skipped or replayed (verify, reset), or a step's proof is forged | A flow is a server-side row bound to one session, refused when expired or consumed; "verified" set only by the code check (rule 14) |
 | T | Script injection through parameters, names or `login_hint` | Autoescaping templates, CSP with nonces, no uploaded content (rule 10) |

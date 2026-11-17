@@ -97,17 +97,17 @@ pub async fn change(
     // Proof: the current password, else a recent factor.
     let proven_now = has_password && !form.current_password.is_empty();
     if proven_now {
-        if let Err(error) =
-            limit_credential_check(&state, issuer, &ctx, &user.email_normalized).await
-        {
-            if is_rate_limited(&error) {
-                return Ok(page(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    Errors::form("err.rate_limited"),
-                ));
-            }
-            return Err(error);
-        }
+        let counted =
+            match limit_credential_check(&state, issuer, &ctx, &user.email_normalized).await {
+                Ok(counted) => counted,
+                Err(error) if is_rate_limited(&error) => {
+                    return Ok(page(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Errors::form("err.rate_limited"),
+                    ));
+                }
+                Err(error) => return Err(error),
+            };
         if !state
             .verify_password(&form.current_password, user.password_hash.as_deref())
             .await
@@ -118,6 +118,7 @@ pub async fn change(
                 Errors::field("current_password", "err.current_password"),
             ));
         }
+        counted.passed(&state).await;
     } else if let Some(redirect) = require_recent(&state, &signed_in).await? {
         return Ok(redirect);
     }

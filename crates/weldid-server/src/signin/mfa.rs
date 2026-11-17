@@ -40,7 +40,9 @@ use weldid_ui::{Errors, MfaChallenge, MfaEnroll, Page, QrCode, RecoveryCodes, To
 use zeroize::Zeroizing;
 
 use super::complete::{LOGIN_PATH, MFA_PATH, finish, redirect_to_step, requirement_for};
-use super::{is_rate_limited, limit_credential_check, load_auth_request, record_failure, show};
+use super::{
+    CountedCheck, is_rate_limited, limit_credential_check, load_auth_request, record_failure, show,
+};
 use crate::audit::Audit;
 use crate::error::AppError;
 use crate::factors::{self, SetupOutcome, TotpCheck, TotpSetupView, may_enroll, session_user};
@@ -233,17 +235,18 @@ pub async fn page(
 }
 
 /// Counts one second-factor check against the sign-in limits per account
-/// and per IP (rule 4); the challenge with "too many attempts" when over.
+/// and per IP (rule 4): the counted check (given back when the factor is
+/// proven), or the challenge with "too many attempts" when over.
 pub async fn limit(
     state: &AppState,
     ctx: &RequestCtx,
     session: &BrowserSession,
     step: &MfaStep,
     method: &str,
-) -> Result<Option<Response>, AppError> {
+) -> Result<Result<CountedCheck, Response>, AppError> {
     match limit_credential_check(state, session.issuer, ctx, &step.user.email_normalized).await {
-        Ok(()) => Ok(None),
-        Err(error) if is_rate_limited(&error) => Ok(Some(challenge_page(
+        Ok(counted) => Ok(Ok(counted)),
+        Err(error) if is_rate_limited(&error) => Ok(Err(challenge_page(
             state,
             ctx,
             session,
@@ -302,11 +305,13 @@ pub async fn submit(
             Errors::field("code", "err.totp_required"),
         ));
     }
-    if let Some(limited) = limit(&state, &ctx, &session, &step, "totp").await? {
-        return Ok(limited);
-    }
+    let counted = match limit(&state, &ctx, &session, &step, "totp").await? {
+        Ok(counted) => counted,
+        Err(limited) => return Ok(limited),
+    };
     match factors::check_totp(&state, &step.user, &form.code).await? {
         TotpCheck::Accepted => {
+            counted.passed(&state).await;
             second_factor_proven(&state, &ctx, &session, &step, FactorKind::Totp).await
         }
         outcome => {
@@ -352,9 +357,10 @@ pub async fn recovery(
             Errors::field("code", "err.recovery_required"),
         ));
     }
-    if let Some(limited) = limit(&state, &ctx, &session, &step, "recovery").await? {
-        return Ok(limited);
-    }
+    let counted = match limit(&state, &ctx, &session, &step, "recovery").await? {
+        Ok(counted) => counted,
+        Err(limited) => return Ok(limited),
+    };
     if !factors::use_recovery_code(&state, &step.user, &form.code).await? {
         record_failure(
             &state,
@@ -369,6 +375,7 @@ pub async fn recovery(
             Errors::field("code", "err.recovery_invalid"),
         ));
     }
+    counted.passed(&state).await;
     let left = state
         .store
         .count_unused_recovery_codes(session.issuer, &step.user.id)
@@ -567,26 +574,30 @@ pub async fn enroll_totp_confirm(
         )
         .await;
     }
-    match limit_credential_check(&state, session.issuer, &ctx, &step.user.email_normalized).await {
-        Ok(()) => {}
-        Err(error) if is_rate_limited(&error) => {
-            return setup_again(
-                &state,
-                &ctx,
-                &session,
-                &step,
-                &form.setup,
-                StatusCode::TOO_MANY_REQUESTS,
-                Errors::form("err.rate_limited"),
-            )
-            .await;
-        }
-        Err(error) => return Err(error),
-    }
+    let counted =
+        match limit_credential_check(&state, session.issuer, &ctx, &step.user.email_normalized)
+            .await
+        {
+            Ok(counted) => counted,
+            Err(error) if is_rate_limited(&error) => {
+                return setup_again(
+                    &state,
+                    &ctx,
+                    &session,
+                    &step,
+                    &form.setup,
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Errors::form("err.rate_limited"),
+                )
+                .await;
+            }
+            Err(error) => return Err(error),
+        };
     match factors::confirm_totp_setup(&state, &ctx, &session, &step.user, &form.setup, &form.code)
         .await?
     {
         SetupOutcome::Confirmed { recovery_codes } => {
+            counted.passed(&state).await;
             let session = add_factor(&state, &session, FactorKind::Totp).await?;
             after_enrolment(
                 &state,

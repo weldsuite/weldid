@@ -277,16 +277,17 @@ pub async fn submit(
     if weldid_core::codes::normalize_input(&form.code).is_empty() {
         return Ok(page(StatusCode::BAD_REQUEST, code_errors(None)));
     }
-    if let Err(error) = limit_credential_check(&state, issuer, &ctx, step.email_normalized()).await
+    let counted = match limit_credential_check(&state, issuer, &ctx, step.email_normalized()).await
     {
-        if is_rate_limited(&error) {
+        Ok(counted) => counted,
+        Err(error) if is_rate_limited(&error) => {
             return Ok(page(
                 StatusCode::TOO_MANY_REQUESTS,
                 Errors::form("err.rate_limited"),
             ));
         }
-        return Err(error);
-    }
+        Err(error) => return Err(error),
+    };
     let check = check_code(
         &state,
         issuer,
@@ -299,6 +300,7 @@ pub async fn submit(
         record_failure(&state, issuer, &ctx, None, "reset_password").await?;
         return Ok(page(StatusCode::BAD_REQUEST, code_errors(check)));
     }
+    counted.passed(&state).await;
     let Some(user) = active_user_by_email(&state, issuer, step.email_normalized()).await? else {
         return Err(expired(issuer));
     };

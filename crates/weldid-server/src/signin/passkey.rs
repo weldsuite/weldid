@@ -27,7 +27,9 @@ use super::mfa::{
     after_enrolment, challenge_page, elsewhere, enroll_page, limit, load, load_enrolment,
     needs_second_factor, second_factor_proven,
 };
-use super::{after_bind, ip_key, is_rate_limited, load_auth_request, record_failure, show};
+use super::{
+    CountedCheck, after_bind, ip_key, is_rate_limited, load_auth_request, record_failure, show,
+};
 use crate::error::AppError;
 use crate::factors::{self, CsrfJson, PasskeyFailure, json_response, passkey_error};
 use crate::middleware::csrf::CsrfForm;
@@ -122,6 +124,7 @@ pub async fn login(
         }
         return Err(error);
     }
+    let counted = CountedCheck::per_ip(issuer, &ctx);
     let (user, _) = match factors::finish_sign_in(&state, &ctx, &session, &form.credential).await? {
         Ok(found) => found,
         Err(failure) => {
@@ -129,6 +132,8 @@ pub async fn login(
             return Ok(failed(StatusCode::BAD_REQUEST, passkey_error(failure)));
         }
     };
+    // The account is known only now: an account over its limit (failed
+    // guesses with other factors) stays closed to passkeys too.
     if let Err(error) = state
         .rate_limit(
             Rule::SignInPerAccount,
@@ -142,6 +147,10 @@ pub async fn login(
         }
         return Err(error);
     }
+    counted
+        .with_account(&user.email_normalized)
+        .passed(&state)
+        .await;
     let bound = bind_user(&state, &session, &user, FactorKind::Passkey).await?;
     after_bind(
         &state,
@@ -206,13 +215,17 @@ pub async fn verify(
             passkey_error(PasskeyFailure::Expired),
         ));
     }
-    if let Some(limited) = limit(&state, &ctx, &session, &step, "passkey").await? {
-        return Ok(limited);
-    }
+    let counted = match limit(&state, &ctx, &session, &step, "passkey").await? {
+        Ok(counted) => counted,
+        Err(limited) => return Ok(limited),
+    };
     match factors::finish_authentication(&state, &ctx, &session, &step.user, &form.credential)
         .await?
     {
-        Ok(_) => second_factor_proven(&state, &ctx, &session, &step, FactorKind::Passkey).await,
+        Ok(_) => {
+            counted.passed(&state).await;
+            second_factor_proven(&state, &ctx, &session, &step, FactorKind::Passkey).await
+        }
         Err(failure) => {
             record_failure(&state, session.issuer, &ctx, Some(&step.user), "passkey").await?;
             Ok(page(StatusCode::BAD_REQUEST, passkey_error(failure)))

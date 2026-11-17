@@ -210,6 +210,52 @@ async fn no_response_body_contains_a_code() {
 }
 
 #[tokio::test]
+async fn successful_checks_give_their_count_back() {
+    let app = TestApp::new().await;
+    app.create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    // Thirty sign-ins of one account from one address in one window: each
+    // is counted before the check and given back when it succeeds.
+    for n in 0..30 {
+        let mut client = browser(&app);
+        client.set_client_ip("203.0.113.7");
+        let ok = password_login(&mut client, "", "ada@example.com", TestApp::PASSWORD).await;
+        assert_eq!(ok.status, StatusCode::SEE_OTHER, "sign-in {n}");
+    }
+    // Failed guesses still count: ten, then the account is closed, even to
+    // the right password.
+    let mut client = browser(&app);
+    client.set_client_ip("203.0.113.7");
+    for _ in 0..10 {
+        let wrong = password_login(&mut client, "", "ada@example.com", "wrong password here").await;
+        assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    }
+    let limited = password_login(&mut client, "", "ada@example.com", TestApp::PASSWORD).await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+
+    // Per IP: successful sign-ins of many people behind one address (an
+    // office) don't add up either; fifty failures still close it.
+    let app = TestApp::new().await;
+    for n in 0..60 {
+        let email = format!("user{n}@example.com");
+        app.create_user(P, &email, TestApp::PASSWORD).await;
+        let mut client = browser(&app);
+        client.set_client_ip("198.51.100.4");
+        let ok = password_login(&mut client, "", &email, TestApp::PASSWORD).await;
+        assert_eq!(ok.status, StatusCode::SEE_OTHER, "{email}");
+    }
+    let mut client = browser(&app);
+    client.set_client_ip("198.51.100.4");
+    for n in 0..50 {
+        let email = format!("user{n}@example.com");
+        let wrong = password_login(&mut client, "", &email, "wrong password here").await;
+        assert_eq!(wrong.status, StatusCode::BAD_REQUEST, "{n}");
+    }
+    let limited = password_login(&mut client, "", "user59@example.com", TestApp::PASSWORD).await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
 async fn every_factor_check_is_rate_limited() {
     let app = TestApp::new().await;
     app.create_user(P, "ada@example.com", TestApp::PASSWORD)
