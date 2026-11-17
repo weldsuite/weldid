@@ -38,7 +38,9 @@ nightly on `main`.
 | `oidcc-dynamic-certification-test-plan` | `[response_type=code]` | Dynamic OP | Phase 4, when dynamic client registration lands |
 
 The plans fix the other variants themselves: Basic and RP-initiated logout
-use `response_type=code`, `client_secret_basic` and the default response mode.
+use `response_type=code`, `client_secret_basic` and the default response mode,
+and Basic runs one test (`oidcc-server-client-secret-post`) with
+`client_secret_post`, which the certification profile requires.
 Implicit, hybrid, form post, front-channel and back-channel logout plans are
 not run, because WeldID does not support those features.
 
@@ -52,7 +54,7 @@ failure with a reason.
 
 ## Decisions
 
-The two conflicts between WeldID's design and the suite are settled (see
+The conflicts between WeldID's design and the suite are settled (see
 ARCHITECTURE.md, "OIDC" and "Signing keys"):
 
 1. **PKCE.** The suite's OIDCC tests never send `code_challenge`. A
@@ -66,6 +68,12 @@ ARCHITECTURE.md, "OIDC" and "Signing keys"):
    tokens are always ES256. Discovery lists both.
 
 Whether WeldID gets certified at 1.0 is a separate question (the
+3. **`client_secret_post`.** The Basic OP profile tests both secret methods.
+   A confidential client may use `auth_method = "client_secret_post"`; each
+   client authenticates only with the method its config names, so a
+   `client_secret_basic` client's secret is still refused in a form body.
+   The conformance suite gets a third client, `conformance3`, for that one
+   test.
 certification has a fee). The suite runs in CI either way.
 
 ## What WeldID needs
@@ -74,13 +82,13 @@ All of it is in `tests/conformance/`:
 
 | File | What |
 |---|---|
-| `weldid.toml` | WeldID's config: `public_url = "https://weldid.test"`, self-registration off, two confidential `client_secret_basic` clients (`conformance1`, `conformance2`, the second for the "code of another client" test) with the suite's redirect URIs, `require_pkce = false`, `first_party = true` (no consent screen), RS256 ID tokens |
+| `weldid.toml` | WeldID's config: `public_url = "https://weldid.test"`, self-registration off, two confidential `client_secret_basic` clients (`conformance1`, `conformance2`, the second for the "code of another client" test) and one `client_secret_post` client (`conformance3`) with the suite's redirect URIs, `require_pkce = false`, `first_party = true` (no consent screen), RS256 ID tokens |
 | `compose.yml` | A second compose file after the suite's: `weldid-db` (Postgres 17), `mailpit`, `weldid` (the image built from this checkout), `weldid-tls` (Caddy with a certificate from its own CA, network alias `weldid.test`, forwarding to WeldID's public listener, so the Host check and `trusted_proxy_hops = 1` behave as in production), and the mount of `tests/conformance` at `/weldid` in the suite's `test` container |
 | `Caddyfile` | The TLS proxy |
-| `weldid.json` | The suite's config, with `{CLIENT1_SECRET}`, `{CLIENT2_SECRET}`, `{TEST_USER_EMAIL}` and `{TEST_USER_PASSWORD}` filled in per run into `run/weldid.json` |
+| `weldid.json` | The suite's config, with `{CLIENT1_SECRET}`, `{CLIENT2_SECRET}`, `{CLIENT3_SECRET}`, `{TEST_USER_EMAIL}` and `{TEST_USER_PASSWORD}` filled in per run into `run/weldid.json` |
 | `expected-failures.json`, `expected-skips.json` | Results that are known and accepted, each with a reason |
 
-Secrets are generated per run and never stored: `WELDID_MASTER_KEY`, the two
+Secrets are generated per run and never stored: `WELDID_MASTER_KEY`, the three
 client secrets and the test user's password. They go into `run/weldid.env`
 (read by the `weldid` service) and `run/weldid.json`, are masked in the log,
 and `run/` is deleted before the artifact is uploaded. The suite verifies no

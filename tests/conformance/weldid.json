@@ -12,6 +12,10 @@
     "client_id": "conformance2",
     "client_secret": "{CLIENT2_SECRET}"
   },
+  "client_secret_post": {
+    "client_id": "conformance3",
+    "client_secret": "{CLIENT3_SECRET}"
+  },
   "browser": [
     {
       "match": "https://weldid.test/oauth/authorize*",

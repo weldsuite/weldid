@@ -293,6 +293,49 @@ async fn a_confidential_client_may_skip_pkce_when_configured() {
 }
 
 #[tokio::test]
+async fn a_client_secret_post_client_redeems_its_code() {
+    let app = app().await;
+    let ada = user(&app, P, "ada@example.com").await;
+    let mut browser = app.client();
+    app.sign_in_as(&mut browser, P, &ada).await;
+    let (code, verifier) = public_code(
+        &mut browser,
+        P,
+        TestApp::POST_CLIENT,
+        TestApp::POST_REDIRECT,
+        "openid email",
+    )
+    .await;
+    let redeem = |secret: &'static str| {
+        [
+            ("grant_type", "authorization_code"),
+            ("client_id", TestApp::POST_CLIENT),
+            ("client_secret", secret),
+            ("redirect_uri", TestApp::POST_REDIRECT),
+            ("code", code.as_str()),
+            ("code_verifier", verifier.as_str()),
+        ]
+    };
+    // A wrong secret: invalid_client (no Basic challenge), and the code is
+    // still unused.
+    let response = token_request(&mut browser, P, &redeem("wrong-secret"), &[]).await;
+    assert_oauth_error(&response, 401, "invalid_client");
+    assert!(response.header("www-authenticate").is_none());
+
+    let response = token_request(&mut browser, P, &redeem(TestApp::POST_CLIENT_SECRET), &[]).await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    let body = response.json();
+    let (_, id) = verify_with_jwks(
+        &mut browser,
+        P,
+        body["id_token"].as_str().unwrap(),
+        TestApp::POST_CLIENT,
+    )
+    .await;
+    assert_eq!(id["sub"], ada.id.as_str());
+}
+
+#[tokio::test]
 async fn reused_code_revokes_issued_tokens() {
     let app = app().await;
     let ada = user(&app, P, "ada@example.com").await;

@@ -101,7 +101,7 @@ first_party = true                          # no consent screen
 issuer = "platform"
 id = "weldsuite-backend"
 kind = "confidential"
-auth_method = "private_key_jwt"             # private_key_jwt | client_secret_basic
+auth_method = "private_key_jwt"             # private_key_jwt | client_secret_basic | client_secret_post
 jwks = { keys = [] }                        # public keys for private_key_jwt (inline JSON)
 grant_types = ["client_credentials"]
 scopes = ["weldid:users.read", "weldid:users.write", "weldid:sessions", "weldid:events.read", "weldid:sso"]
@@ -143,8 +143,9 @@ resources = []                              # RFC 8707 resource indicators accep
 Secrets (environment): `WELDID_DATABASE_URL`, `WELDID_MASTER_KEY` (32 bytes,
 base64), `WELDID_SMTP_URL`, `WELDID_VALKEY_URL` (optional; without it rate
 limits are per replica), and `WELDID_CLIENT_SECRET_<CLIENT_ID>` for
-`client_secret_basic` clients (stored as an Argon2id hash in memory at start;
-never logged). Per social provider: `WELDID_SOCIAL_<ISSUER>_<PROVIDER>_SECRET`
+`client_secret_basic` and `client_secret_post` clients (stored as an Argon2id
+hash in memory at start; never logged). Per social provider:
+`WELDID_SOCIAL_<ISSUER>_<PROVIDER>_SECRET`
 (Google, Microsoft: WeldID's client secret there) or
 `WELDID_SOCIAL_<ISSUER>_APPLE_KEY` (Apple: the `.p8` key, a PKCS#8 PEM, from
 which WeldID signs Apple's client secret per token request); a listed provider
@@ -725,8 +726,9 @@ response is a `303` to the exact registered `redirect_uri` with `code`,
 
 Discovery and JWKS are public: `Access-Control-Allow-Origin: *` and
 `Cache-Control: public, max-age=300`. Discovery lists `client_secret_basic`,
-`private_key_jwt` and `none` as client authentication (`client_secret_post`
-is refused), assertion algorithms ES256, RS256 and EdDSA, `prompt` values
+`client_secret_post`, `private_key_jwt` and `none` as client authentication
+(each client uses the one its config names), assertion algorithms ES256,
+RS256 and EdDSA, `prompt` values
 `none login create consent`, the `roles` scope and claim on the staff issuer,
 `registration_endpoint` and `client_id_metadata_document_supported` where
 `[registration.platform]` turns them on (never on staff),
@@ -746,11 +748,16 @@ Discovery and JWKS answer preflights for any origin.
 
 Client authentication (token and revocation endpoints), after the client's
 rate limit: `client_secret_basic` (RFC 6749 2.3.1 form-decoding; an unknown
-client costs the same Argon2id verify), `private_key_jwt` (RFC 7523: `iss` =
-`sub` = client id; `aud` the token endpoint, the endpoint called or the issuer
-URL; `exp` at most 5 minutes ahead; `iat`/`nbf` not in the future; a `jti`
-never seen, recorded in `client_assertions`; a key of the client's JWKS with
-ES256, RS256 or EdDSA, never `none` or HMAC), or none for a public client.
+client costs the same Argon2id verify), `client_secret_post` (`client_id` and
+`client_secret` in the form body, OIDC Core 9; the same verify),
+`private_key_jwt` (RFC 7523: `iss` = `sub` = client id; `aud` the token
+endpoint, the endpoint called or the issuer URL; `exp` at most 5 minutes
+ahead; `iat`/`nbf` not in the future; a `jti` never seen, recorded in
+`client_assertions`; a key of the client's JWKS with ES256, RS256 or EdDSA,
+never `none` or HMAC), or none for a public client. A client authenticates
+only with the method its config names (a `client_secret_basic` client's
+secret in a form body is refused, and the other way round), and a request
+that uses two methods is `invalid_request` (RFC 6749 2.3).
 Redirect URIs match exactly; a public client's loopback redirect
 (`http://127.0.0.1`, `http://[::1]`, `http://localhost`) may differ in the port
 only (RFC 8252 7.3).

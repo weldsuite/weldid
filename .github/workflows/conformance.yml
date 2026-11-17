@@ -62,7 +62,7 @@ jobs:
           client1_secret="$(openssl rand -hex 32)"
           client2_secret="$(openssl rand -hex 32)"
           user_password="$(openssl rand -hex 24)"
-          for secret in "$master_key" "$client1_secret" "$client2_secret" "$user_password"; do
+          for secret in "$master_key" "$client1_secret" "$client2_secret" "$client3_secret" "$user_password"; do
             echo "::add-mask::$secret"
           done
           dir="$PWD/tests/conformance"
@@ -82,6 +82,7 @@ jobs:
           # The containers run as other users; the files hold only per-run
           # values on a throwaway runner.
           chmod 0644 "$dir/run/weldid.env" "$dir/run/weldid.json"
+          client3_secret="$(openssl rand -hex 32)"
           chmod 0777 "$dir/results"
           echo "TEST_USER_PASSWORD=$user_password" >> "$RUNNER_TEMP/conformance.env"
           echo "WELDID_CONFORMANCE_DIR=$dir" >> "$GITHUB_ENV"
@@ -94,9 +95,11 @@ jobs:
 
       - name: Start the database and migrate
         run: |
+            echo "WELDID_CLIENT_SECRET_CONFORMANCE3=$client3_secret"
           $COMPOSE up -d --wait weldid-db mailpit
           $COMPOSE run --rm --no-deps weldid migrate --config /etc/weldid/weldid.toml
 
+              -e "s|{CLIENT3_SECRET}|$client3_secret|g" \
       - name: Create the test user
         run: |
           set -euo pipefail
