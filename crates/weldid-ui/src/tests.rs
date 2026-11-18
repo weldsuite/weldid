@@ -607,3 +607,126 @@ fn logout_confirm_posts_where_it_is_told() {
         assert!(!html.contains("evil"), "{hostile}");
     }
 }
+
+/// Rule 10 (GHSA-hfrg-4jwr-jfpj): every template is compiled with HTML
+/// autoescaping. The environment chooses escaping by template name, so
+/// every registered name must be one it escapes, every file in
+/// `templates/` must be registered, and a value printed under each name
+/// comes out escaped.
+#[test]
+fn autoescape_is_on_for_every_template() {
+    let names: BTreeSet<&str> = TEMPLATES.iter().map(|(name, _)| *name).collect();
+    for name in &names {
+        assert!(
+            name.ends_with(".html") || name.ends_with(".svg"),
+            "{name}: only .html and .svg templates are escaped"
+        );
+    }
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+    let mut files = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let file = entry.unwrap().file_name().into_string().unwrap();
+        assert!(names.contains(file.as_str()), "{file} is not in TEMPLATES");
+        files += 1;
+    }
+    assert_eq!(files, names.len());
+
+    // The real environment, under each template's own name.
+    let ui = ui();
+    let hostile = "<script>alert(1)</script>\"'&";
+    for name in &names {
+        let mut env = ui.env.clone();
+        env.add_template_owned(
+            (*name).to_owned(),
+            "{{ v }}|{{ v ~ '' }}|{{ t('error.not_found.title') ~ v }}",
+        )
+        .unwrap();
+        let out = env
+            .get_template(name)
+            .unwrap()
+            .render(minijinja::context! { v => hostile, locale => "en" })
+            .unwrap();
+        assert!(!out.contains('<'), "{name}: {out}");
+        assert!(!out.contains('"'), "{name}: {out}");
+        assert!(out.contains("&lt;script&gt;"), "{name}: {out}");
+    }
+}
+
+/// Every `.rs` file under `dir`.
+fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// Rule 10: no template marks a value as safe or turns escaping off, and
+/// the only Rust code that hands the templates ready-made markup is `tb`,
+/// which escapes the message and every argument itself.
+#[test]
+fn no_template_marks_input_safe() {
+    // Filters that mark or produce markup, and the escaping switches.
+    let refused_filters = ["safe", "escape", "e", "urlize", "tojson", "markup"];
+    for (name, source) in TEMPLATES {
+        for code in code_spans(source) {
+            let first_word = |text: &str| -> String {
+                text.trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect()
+            };
+            // `x | safe`, `{% filter safe %}`.
+            let mut filters: Vec<String> = code.split('|').skip(1).map(first_word).collect();
+            let statement = first_word(code.trim_start_matches(['-', '+']));
+            if statement == "filter" {
+                let after = code.trim_start_matches(['-', '+']).trim_start();
+                filters.push(first_word(&after["filter".len()..]));
+            }
+            for filter in &filters {
+                assert!(
+                    !refused_filters.contains(&filter.as_str()),
+                    "{name}: filter `{filter}` in {{{code}}}"
+                );
+            }
+            assert_ne!(statement, "autoescape", "{name}: {{{code}}}");
+        }
+    }
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&src, &mut files);
+    assert!(files.len() > 5, "{files:?}");
+    let mut safe_strings = Vec::new();
+    for path in files {
+        let file = path
+            .strip_prefix(&src)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if file == "tests.rs" {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for marker in ["from_safe_string", "mark_safe", "AutoEscape::None"] {
+            safe_strings.extend(
+                text.match_indices(marker)
+                    .map(|_| format!("{file}: {marker}")),
+            );
+        }
+    }
+    safe_strings.sort();
+    assert_eq!(
+        safe_strings,
+        [
+            // The callback: no escaping for names that aren't .html or
+            // .svg (there are none; see the test above).
+            "lib.rs: AutoEscape::None",
+            // `tb`, which escapes the message and its arguments.
+            "lib.rs: from_safe_string",
+        ],
+        "new ways to put unescaped text into a page"
+    );
+}

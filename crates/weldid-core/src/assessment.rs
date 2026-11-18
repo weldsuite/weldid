@@ -1183,7 +1183,12 @@ mod tests {
                     context()
                 );
             }
-            for kind in &user.enrolled_second_factors {
+            // Other kinds in the enrolled list are ignored (see `UserState`).
+            for kind in user
+                .enrolled_second_factors
+                .iter()
+                .filter(|kind| kind.is_second_factor())
+            {
                 assert!(allowed.contains(kind), "{}", context());
             }
         }
@@ -1312,6 +1317,155 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // ---- Property test --------------------------------------------------
+
+    fn any_kind() -> impl proptest::strategy::Strategy<Value = FactorKind> {
+        proptest::sample::select(&FactorKind::ALL[..])
+    }
+
+    /// A proof `seconds` before [`NOW`]: negative is in the future, some of
+    /// it beyond [`MAX_CLOCK_SKEW`].
+    fn any_proof() -> impl proptest::strategy::Strategy<Value = ProvenFactor> {
+        use proptest::prelude::*;
+        (any_kind(), -600i64..20_000).prop_map(|(kind, seconds)| ProvenFactor {
+            kind,
+            at: NOW - Duration::seconds(seconds),
+        })
+    }
+
+    fn any_user() -> impl proptest::strategy::Strategy<Value = UserState> {
+        use proptest::prelude::*;
+        (
+            proptest::bool::weighted(0.9),
+            any::<bool>(),
+            proptest::collection::vec(any_kind(), 0..4),
+            proptest::bool::weighted(0.2),
+        )
+            .prop_map(
+                |(active, email_verified, enrolled_second_factors, sso_required)| UserState {
+                    active,
+                    email_verified,
+                    enrolled_second_factors,
+                    sso_required,
+                },
+            )
+    }
+
+    fn any_policy() -> impl proptest::strategy::Strategy<Value = Policy> {
+        use proptest::prelude::*;
+        (any::<bool>(), any::<bool>()).prop_map(|(required, require_verified_email)| Policy {
+            mfa: if required {
+                MfaPolicy::Required
+            } else {
+                MfaPolicy::Optional
+            },
+            require_verified_email,
+        })
+    }
+
+    fn any_requirement() -> impl proptest::strategy::Strategy<Value = Requirement> {
+        use proptest::prelude::*;
+        let minutes = proptest::option::weighted(0.3, 0i64..240);
+        (minutes.clone(), minutes.clone(), any::<bool>(), minutes).prop_map(
+            |(max_age, factor_after, require_mfa, recent)| Requirement {
+                max_age: max_age.map(Duration::minutes),
+                factor_after: factor_after.map(at),
+                require_mfa,
+                recent: recent.map(Duration::minutes),
+            },
+        )
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(20_000))]
+
+        /// Rule 2 (GHSA-9993-rfwp-rhwf, GHSA-3gwf-ph53-v73c,
+        /// GHSA-cfjq-28r2-4jv5): whatever steps a session went through, in
+        /// whatever order and at whatever times (repeated, stale, or dated
+        /// in the future), the assessment is satisfied only with every
+        /// factor the user, the policy and the request require, and the
+        /// order of the steps never changes the answer.
+        #[test]
+        fn no_step_order_satisfies_without_required_factors(
+            factors in proptest::collection::vec(any_proof(), 0..8),
+            user in any_user(),
+            policy in any_policy(),
+            requirement in any_requirement(),
+            rotate in 0usize..8,
+        ) {
+            let result = assess(&user, &factors, &policy, &requirement, NOW);
+
+            // The order of the steps is not an input.
+            let mut reordered = factors.clone();
+            reordered.reverse();
+            if !reordered.is_empty() {
+                let by = rotate % reordered.len();
+                reordered.rotate_left(by);
+            }
+            proptest::prop_assert_eq!(
+                &assess(&user, &reordered, &policy, &requirement, NOW),
+                &result
+            );
+
+            // Proofs dated beyond the clock skew count for nothing.
+            let trusted: Vec<ProvenFactor> = factors
+                .iter()
+                .filter(|factor| factor.at <= NOW + MAX_CLOCK_SKEW)
+                .cloned()
+                .collect();
+            proptest::prop_assert_eq!(
+                &assess(&user, &trusted, &policy, &requirement, NOW),
+                &result
+            );
+            let kinds: Vec<FactorKind> = trusted.iter().map(|factor| factor.kind).collect();
+            check_invariants(&user, &kinds, policy, &requirement, &trusted, &result);
+
+            if result.is_satisfied() {
+                // Recency: every window the request names holds a proof.
+                let latest = trusted.iter().map(|factor| factor.at).max();
+                if let Some(max_age) = requirement.max_age {
+                    proptest::prop_assert!(latest.is_some_and(|at| at >= NOW - max_age));
+                }
+                if let Some(after) = requirement.factor_after {
+                    proptest::prop_assert!(latest.is_some_and(|at| at >= after));
+                }
+                if let Some(window) = requirement.recent {
+                    proptest::prop_assert!(latest.is_some_and(|at| at >= NOW - window));
+                }
+                // Dropping any one step that the session needed (the only
+                // first factor, the only second factor) makes it fail.
+                for skip in 0..trusted.len() {
+                    let kind = trusted[skip].kind;
+                    let fewer: Vec<ProvenFactor> = trusted
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, factor)| *i != skip && factor.kind != kind)
+                        .map(|(_, factor)| factor.clone())
+                        .collect();
+                    let fewer_kinds: Vec<FactorKind> =
+                        fewer.iter().map(|factor| factor.kind).collect();
+                    let fewer_result = assess(&user, &fewer, &policy, &requirement, NOW);
+                    check_invariants(
+                        &user,
+                        &fewer_kinds,
+                        policy,
+                        &requirement,
+                        &fewer,
+                        &fewer_result,
+                    );
+                }
+            } else {
+                // A refused session stays refused when steps are repeated.
+                let mut doubled = factors.clone();
+                doubled.extend(factors.iter().cloned());
+                proptest::prop_assert_eq!(
+                    &assess(&user, &doubled, &policy, &requirement, NOW),
+                    &result
+                );
             }
         }
     }
