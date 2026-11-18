@@ -1,0 +1,1 @@
+{"client_id":"https://app.example.net/oauth/client.json","client_name":"Example","redirect_uris":["https://app.example.net/cb"],"client_uri":"https://app.example.net/","logo_uri":"https://app.example.net/logo.png"}

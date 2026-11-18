@@ -425,7 +425,7 @@ fn client_auth(provider: &ProviderConfig, discovery: &Discovery) -> Result<Clien
 
 /// The `id_token` of a token response; a refusal becomes its sanitized
 /// OAuth error code.
-fn id_token_from(response: &HttpResponse) -> Result<String> {
+pub(crate) fn id_token_from(response: &HttpResponse) -> Result<String> {
     match response.status {
         200 => {
             let body: Map<String, Value> = serde_json::from_slice(&response.body)

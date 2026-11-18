@@ -37,5 +37,8 @@ fuzz_target!(|data: &[u8]| {
             now: time::macros::datetime!(2026-01-01 00:00:00 UTC),
         },
     );
-    assert!(result.is_err(), "accepted a response nobody signed: {result:?}");
+    assert!(
+        result.is_err(),
+        "accepted a response nobody signed: {result:?}"
+    );
 });

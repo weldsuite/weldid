@@ -1,0 +1,1 @@
+{"issuer":"https://idp.example.com","authorization_endpoint":"https://idp.example.com/a","token_endpoint":"https://169.254.169.254/token","jwks_uri":"https://[::1]/jwks"}

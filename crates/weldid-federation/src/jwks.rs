@@ -155,12 +155,49 @@ async fn fetch(http: &SafeHttpClient, jwks_uri: &Url) -> Result<Vec<Key>> {
     if response.status != 200 {
         return Err(FederationError::HttpStatus(response.status));
     }
-    let raw: RawJwks =
-        serde_json::from_slice(&response.body).map_err(|_| FederationError::InvalidJwks)?;
+    parse_jwks(&response.body)
+}
+
+/// The usable keys of a JWKS document (what a provider's `jwks_uri`
+/// returned): at most [`MAX_KEYS`] entries, unusable ones skipped.
+fn parse_jwks(body: &[u8]) -> Result<Vec<Key>> {
+    let raw: RawJwks = serde_json::from_slice(body).map_err(|_| FederationError::InvalidJwks)?;
     if raw.keys.len() > MAX_KEYS {
         return Err(FederationError::InvalidJwks);
     }
     Ok(raw.keys.iter().filter_map(parse_key).collect())
+}
+
+/// Entry points for the fuzz targets (`fuzz/`): the key set as a provider
+/// sends it, without the network or the cache.
+#[cfg(feature = "testing")]
+pub(crate) mod fuzzing {
+    use jsonwebtoken::DecodingKey;
+
+    use super::{Alg, Family, find, parse_jwks};
+    use crate::error::Result;
+
+    /// One key a parsed set holds: `(RSA or EC, kid, alg)`.
+    pub(crate) type KeySummary = (&'static str, Option<String>, Option<String>);
+
+    pub(crate) fn summarize(body: &[u8]) -> Result<Vec<KeySummary>> {
+        Ok(parse_jwks(body)?
+            .into_iter()
+            .map(|key| {
+                let family = match key.family {
+                    Family::Rsa => "RSA",
+                    Family::Ec => "EC",
+                };
+                (family, key.kid, key.alg)
+            })
+            .collect())
+    }
+
+    /// The key of `body` that would verify a token with this `kid` and
+    /// `alg`, as [`super::JwksCache::key_for`] chooses it.
+    pub(crate) fn key(body: &[u8], kid: Option<&str>, alg: Alg) -> Result<Option<DecodingKey>> {
+        Ok(find(&parse_jwks(body)?, kid, alg))
+    }
 }
 
 /// A JWK WeldID can verify with: RSA, or EC on P-256, meant for signatures

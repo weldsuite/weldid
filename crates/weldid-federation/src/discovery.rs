@@ -77,12 +77,21 @@ async fn fetch(http: &SafeHttpClient, authority: &Authority) -> Result<Discovery
     if response.status != 200 {
         return Err(FederationError::HttpStatus(response.status));
     }
-    let raw: RawDiscovery = serde_json::from_slice(&response.body)
+    parse(http, &response.body, &authority.discovery_issuer)
+}
+
+/// Reads and checks a discovery document fetched for `discovery_issuer`.
+pub(crate) fn parse(
+    http: &SafeHttpClient,
+    body: &[u8],
+    discovery_issuer: &str,
+) -> Result<Discovery> {
+    let raw: RawDiscovery = serde_json::from_slice(body)
         .map_err(|_| FederationError::InvalidDiscovery("not a JSON object"))?;
     // OpenID Connect Discovery 1.0 section 4.3: the issuer in the document
     // must be exactly the issuer the document was fetched for.
     match raw.issuer {
-        Some(issuer) if issuer == authority.discovery_issuer => {}
+        Some(issuer) if issuer == discovery_issuer => {}
         Some(_) => return Err(FederationError::DiscoveryIssuerMismatch),
         None => return Err(FederationError::InvalidDiscovery("issuer missing")),
     }

@@ -1,0 +1,1 @@
+{"keys":[{"kty":"oct","k":"c2VjcmV0"},{"kty":"RSA","n":"sXch","e":"AQAB","alg":"RS256","use":"sig"}]}
