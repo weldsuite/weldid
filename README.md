@@ -58,6 +58,10 @@ Never in a public issue.
   it.
 - [docs/conformance.md](docs/conformance.md): how the OpenID Foundation
   conformance suite runs against WeldID.
+- [docs/certification.md](docs/certification.md): what OpenID certification
+  would take (profiles, paperwork, fee).
+- [docs/pentest-scope.md](docs/pentest-scope.md): the scope of the outside
+  review before 1.0.
 
 ## Layout
 
@@ -73,7 +77,7 @@ crates/
                         admin API, middleware, signing keys, rate limits
 deploy/helm/weldid/     the Helm chart
 Dockerfile              the container image (distroless, non-root)
-docs/                   security rules, conformance plan
+docs/                   security rules, conformance, certification, pentest scope
 .github/workflows/      CI, daily dependency audit, CodeQL (by hand until 1.0), conformance, release
 deny.toml               dependency policy (cargo-deny)
 ```

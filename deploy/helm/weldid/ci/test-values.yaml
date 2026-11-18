@@ -106,6 +106,9 @@ social:
     clientId: org.example.weldid
     teamId: ABCDE12345
     keyId: KEY1234567
+securityTxt:
+  contacts: [mailto:security@example.com, https://example.com/security]
+  policy: https://example.com/security-policy
 registration:
   dynamic: true
   metadataDocuments: true

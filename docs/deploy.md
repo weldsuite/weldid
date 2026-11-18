@@ -735,6 +735,26 @@ verifies it again. Every change and every check that changes a domain's
 status is in the audit trail (`sso_*` kinds), and every refused SSO sign-in
 is `sso_failed` with its reason.
 
+## security.txt
+
+Every install serves `/.well-known/security.txt` (RFC 9116), so a
+researcher finds where to report a weakness. Without settings it names
+WeldID's own private vulnerability reporting and its SECURITY.md. List your
+own security contact first, so reports about your install (its
+configuration, its infrastructure) reach you; a weakness in WeldID itself
+reaches us through you or directly.
+
+```yaml
+securityTxt:
+  contacts:
+    - mailto:security@example.com
+    - https://github.com/weldsuite/weldid/security/advisories/new
+  policy: https://example.com/security
+```
+
+The rendered table is `[security_txt]` (`contacts`, `policy`). `Expires` is
+always 180 days ahead and `Canonical` comes from `publicUrl`.
+
 ## Verifying a release
 
 The image and the chart are signed keylessly by the release workflow (Sigstore:

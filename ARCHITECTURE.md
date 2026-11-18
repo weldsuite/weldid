@@ -138,6 +138,12 @@ audience = ["weldsuite-api"]                # `aud` of their access tokens; neve
 unused_days = 30                            # a registration unused this long is deleted
 resources = []                              # RFC 8707 resource indicators accepted (the MCP server's URL;
                                             # an entry ending in "/" covers everything under it)
+
+# /.well-known/security.txt (RFC 9116). Optional: without it, WeldID's own
+# private reporting page and SECURITY.md.
+[security_txt]
+contacts = ["mailto:security@example.com"]  # mailto: an address, or https URLs; at most 5
+policy = "https://example.com/security"     # https
 ```
 
 Secrets (environment): `WELDID_DATABASE_URL`, `WELDID_MASTER_KEY` (32 bytes,
@@ -755,6 +761,12 @@ Language of a page: `?lang=` (the footer's links; remembered in the
 `weldid_locale` cookie for a year) > `?ui_locales=` > the `weldid_locale`
 cookie > `Accept-Language` > English. A sign-in page of an auth request uses
 the request's stored `ui_locales` unless the person chose a language.
+
+`GET /.well-known/security.txt` (RFC 9116), once for the origin (both
+issuers): `Contact` and `Policy` from `[security_txt]`, `Canonical` from
+`public_url`, `Expires` 180 days ahead (the running server writes it from
+its configuration, so it never goes stale), `Preferred-Languages: en, nl`.
+Plain text, cached for a day.
 
 ### OIDC (per issuer, prefix `P`)
 

@@ -253,6 +253,18 @@ unused_days = {{ include "weldid.int" (list "registration.unusedDays" .unusedDay
 resources = {{ include "weldid.strings" (list "registration.resources" .) }}
 {{- end }}
 {{- end }}
+{{- with $v.securityTxt }}
+{{- if or .contacts .policy }}
+
+[security_txt]
+{{- with .contacts }}
+contacts = {{ include "weldid.strings" (list "securityTxt.contacts" .) }}
+{{- end }}
+{{- with .policy }}
+policy = {{ include "weldid.tomlString" . }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- with $v.extraConfig }}
 
 {{ . | trim }}
