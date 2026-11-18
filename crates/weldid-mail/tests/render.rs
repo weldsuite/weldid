@@ -142,38 +142,73 @@ fn codes_are_in_the_subject_the_html_and_the_text() {
     }
 }
 
+/// Rule 10 (GHSA-v333-7h2p-5fhv): every value an email prints that came
+/// from outside WeldID's own text (an address, the device and IP of a
+/// sign-in, the workspace's product name and logo URL, and the codes, which
+/// are WeldID's own but printed the same way) is escaped in the HTML part,
+/// in every email, locale and brand shape. The subject and the plain text
+/// aren't HTML and carry the value as written.
 #[test]
-fn values_are_escaped_in_the_html() {
-    let brand = branding("<b>Acme</b> & \"Co\"");
-    let email = AuthEmail::NewSignIn {
-        when: datetime!(2026-11-16 14:05 UTC),
-        device: "<script>alert(1)</script>".to_owned(),
-        ip: "203.0.113.24".to_owned(),
-    };
-    for locale in LOCALES {
-        let rendered = render(&email, locale, &brand).expect("renders");
-        assert!(!rendered.html.contains("<b>Acme</b>"));
-        assert!(!rendered.html.contains("<script>"));
-        assert!(
-            rendered
-                .html
-                .contains("&lt;b&gt;Acme&lt;/b&gt; &amp; &quot;Co&quot;")
-        );
-        assert!(
-            rendered
-                .html
-                .contains("&lt;script&gt;alert(1)&lt;/script&gt;")
-        );
-        // Subject and plain text aren't HTML: the value as written.
-        assert!(rendered.subject.contains("<b>Acme</b> & \"Co\""));
-        assert!(rendered.text.contains("<script>alert(1)</script>"));
+fn user_values_are_escaped() {
+    const HOSTILE: &str = "x\"'><script>alert(1)</script><img src=x onerror=alert(2)>&amp;";
+    let when = datetime!(2026-11-16 14:05 UTC);
+    let mut emails = code(HOSTILE).to_vec();
+    emails.extend([
+        AuthEmail::EmailChanged {
+            new_email: format!("{HOSTILE}@example.com"),
+        },
+        AuthEmail::NewSignIn {
+            when,
+            device: HOSTILE.to_owned(),
+            ip: HOSTILE.to_owned(),
+        },
+    ]);
+    // The rest print no outside value but the brand.
+    emails.extend(every_email().into_iter().filter(|email| {
+        matches!(
+            email,
+            AuthEmail::PasswordChanged { .. }
+                | AuthEmail::SignUpAttempt
+                | AuthEmail::SecondFactorAdded { .. }
+                | AuthEmail::SecondFactorRemoved { .. }
+        )
+    }));
+    let logo = format!("https://auth.example.com/assets/logo.png?{HOSTILE}");
+    let escaped_markup = "&lt;script&gt;alert(1)&lt;/script&gt;";
+    for brand in [branding(HOSTILE), with_logo(HOSTILE, &logo)] {
+        for email in &emails {
+            for locale in LOCALES {
+                let rendered = render(email, locale, &brand).expect("renders");
+                let what = format!(
+                    "{} {locale:?} logo={}",
+                    email.template_id(),
+                    brand.logo_url.is_some()
+                );
+                // (The logo shape has its own `<img`, with the URL escaped
+                // in its `src`.)
+                for raw in ["<script", "<img src=x", "\"'>"] {
+                    assert!(!rendered.html.contains(raw), "{what}: {raw} in the HTML");
+                }
+                assert!(rendered.html.contains(escaped_markup), "{what}");
+                // An `&` the value carried is escaped too, not taken as an
+                // entity.
+                assert!(rendered.html.contains("&amp;amp;"), "{what}");
+            }
+        }
     }
-    let changed = AuthEmail::EmailChanged {
-        new_email: "x\"><img src=x onerror=alert(1)>@example.com".to_owned(),
-    };
-    let rendered = render(&changed, Locale::En, &branding("WeldSuite")).expect("renders");
-    assert!(!rendered.html.contains("<img src=x"));
-    assert!(rendered.html.contains("&lt;img src=x onerror=alert(1)&gt;"));
+    // As written in the subject and the text.
+    let rendered = render(
+        &AuthEmail::NewSignIn {
+            when,
+            device: HOSTILE.to_owned(),
+            ip: "203.0.113.24".to_owned(),
+        },
+        Locale::En,
+        &branding(HOSTILE),
+    )
+    .expect("renders");
+    assert!(rendered.subject.contains(HOSTILE));
+    assert!(rendered.text.contains(HOSTILE));
 }
 
 #[test]

@@ -2123,6 +2123,115 @@ audience = ["weldid-admin"]
         }
     }
 
+    /// Registered redirect URIs of every shape `redirect_uri_rules` allows.
+    fn any_registered_uri() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        let path = proptest::collection::vec(
+            proptest::sample::select(&['a', 'Z', '0', '-', '.', '_', '~', '/', '%', '2', 'F'][..]),
+            0..12,
+        )
+        .prop_map(|chars| chars.into_iter().collect::<String>());
+        let query = proptest::option::of(
+            proptest::collection::vec(
+                proptest::sample::select(&['a', 'b', '=', '&', '1', '%'][..]),
+                0..8,
+            )
+            .prop_map(|chars| chars.into_iter().collect::<String>()),
+        );
+        let base = proptest::sample::select(
+            &[
+                "https://app.example.com",
+                "https://app.example.com:8443",
+                "https://127.0.0.1",
+                "http://localhost:3000",
+                "http://127.0.0.1:51234",
+                "http://[::1]:51234",
+                "weldmail:/",
+                "com.example.app:",
+            ][..],
+        );
+        (base, path, query).prop_map(|(base, path, query)| {
+            let mut uri = format!("{base}/{path}");
+            if let Some(query) = query {
+                uri.push('?');
+                uri.push_str(&query);
+            }
+            uri
+        })
+    }
+
+    /// Strings a client could send instead of the registered one: one
+    /// changed, added or removed character, case, encoding, a port, a
+    /// trailing dot or slash, a fragment, credentials, a lookalike host.
+    fn variants(registered: &str, at: usize, c: char) -> Vec<String> {
+        let mut out = vec![registered.to_owned()];
+        let chars: Vec<char> = registered.chars().collect();
+        let at = at % (chars.len() + 1);
+        let with = |f: &dyn Fn(&mut Vec<char>)| {
+            let mut changed = chars.clone();
+            f(&mut changed);
+            changed.into_iter().collect::<String>()
+        };
+        out.push(with(&|v| v.insert(at, c)));
+        if at < chars.len() {
+            out.push(with(&|v| {
+                v.remove(at);
+            }));
+            out.push(with(&|v| v[at] = c));
+            out.push(with(&|v| v[at] = v[at].to_ascii_uppercase()));
+            out.push(with(&|v| {
+                let encoded: Vec<char> = format!("%{:02X}", u32::from(v[at]) & 0xff)
+                    .chars()
+                    .collect();
+                v.splice(at..=at, encoded);
+            }));
+        }
+        out.push(registered.to_uppercase());
+        for suffix in ["/", "?", "#", "#x", "%20", "/.", "/..", "&", ":443"] {
+            out.push(format!("{registered}{suffix}"));
+        }
+        out.push(registered.replacen("://", "://user@", 1));
+        out.push(registered.replacen("example.com", "example.com.", 1));
+        out.push(registered.replacen("example.com", "example.com.evil.example", 1));
+        out.push(registered.replacen("example.com", "examp\u{1d5c}e.com", 1));
+        out.push(registered.replacen("localhost", "127.0.0.1", 1));
+        out.push(registered.replacen("https", "http", 1));
+        out.push(registered.replacen('/', "//", 1));
+        out.push(format!(" {registered}"));
+        out
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1_000))]
+
+        /// Rule 9: a configured client's redirect and post-logout redirect
+        /// URIs match only the registered string, exactly: no
+        /// normalisation, case folding, decoding or prefix match.
+        #[test]
+        fn redirect_match_is_exact(
+            registered in any_registered_uri(),
+            at in 0usize..64,
+            c in proptest::prelude::any::<char>(),
+        ) {
+            let text = client(&format!(
+                "{PUBLIC}\nredirect_uris = [{uri}]\npost_logout_redirect_uris = [{uri}]",
+                uri = toml::Value::String(registered.clone()),
+            ));
+            let config = parse(&text).unwrap_or_else(|e| panic!("{registered}: {e}"));
+            let app = &config.clients[0];
+            for candidate in variants(&registered, at, c) {
+                let exact = candidate == registered;
+                proptest::prop_assert_eq!(app.has_redirect_uri(&candidate), exact, "{:?}", candidate);
+                proptest::prop_assert_eq!(
+                    app.has_post_logout_redirect_uri(&candidate),
+                    exact,
+                    "{:?}",
+                    candidate
+                );
+            }
+        }
+    }
+
     #[test]
     fn http_loopback_is_for_public_clients_only() {
         let text = client(
