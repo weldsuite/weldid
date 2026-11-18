@@ -11,6 +11,7 @@
 
 mod account_pages;
 mod admin_api;
+mod advisories;
 mod cli_ops;
 mod clients;
 mod complete;

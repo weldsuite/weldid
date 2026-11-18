@@ -6,6 +6,7 @@
 //! full-width IME) still matches.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use argon2::password_hash::{PasswordHash, PasswordHasher as _, PasswordVerifier as _, SaltString};
@@ -61,6 +62,9 @@ pub struct PasswordHasher {
     /// A hash of a random password with the current parameters, for
     /// [`PasswordHasher::verify_dummy`]. Made on first use.
     dummy: Arc<OnceLock<String>>,
+    /// Argon2id computations run by [`PasswordHasher::verify`] (and so by
+    /// the dummy verify), shared by clones.
+    verifications: Arc<AtomicU64>,
 }
 
 impl PasswordHasher {
@@ -75,6 +79,7 @@ impl PasswordHasher {
         Ok(PasswordHasher {
             params,
             dummy: Arc::new(OnceLock::new()),
+            verifications: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -114,6 +119,7 @@ impl PasswordHasher {
             return false;
         }
         let normalized = normalize(password);
+        self.verifications.fetch_add(1, Ordering::Relaxed);
         // `verify_password` takes algorithm, version and parameters from the
         // hash and compares the output in constant time.
         self.argon2()
@@ -159,6 +165,14 @@ impl PasswordHasher {
         });
         std::hint::black_box(self.verify(password, dummy));
     }
+
+    /// How many Argon2id verifications this hasher and its clones have
+    /// run, the dummy ones included. Rule 15 says an unknown account costs
+    /// exactly what a wrong password costs; this count is how a test sees
+    /// that without measuring time.
+    pub fn verifications(&self) -> u64 {
+        self.verifications.load(Ordering::Relaxed)
+    }
 }
 
 impl Default for PasswordHasher {
@@ -167,6 +181,7 @@ impl Default for PasswordHasher {
         PasswordHasher {
             params: Params::DEFAULT,
             dummy: Arc::new(OnceLock::new()),
+            verifications: Arc::new(AtomicU64::new(0)),
         }
     }
 }
@@ -410,6 +425,11 @@ mod tests {
         let clone = hasher.clone();
         clone.verify_dummy("clone");
         assert_eq!(clone.dummy.get().unwrap(), &dummy, "shared with clones");
+        // Each dummy verify is one Argon2id run, like a real one, counted
+        // across clones; an unreadable hash runs nothing.
+        assert_eq!(hasher.verifications(), 5);
+        assert!(!hasher.verify("anything", "not a hash"));
+        assert_eq!(clone.verifications(), 5);
     }
 
     #[test]

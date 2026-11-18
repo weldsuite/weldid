@@ -30,3 +30,6 @@ totp-rs = { version = "6.0.0", default-features = false, features = ["alloc", "z
 # Enterprise SSO: refuses a domain that is only a public suffix (`co.uk`,
 # `com`) when a workspace claims it. Mozilla's Public Suffix List, compiled in.
 psl = "2.1.255"
+
+[dev-dependencies]
+proptest.workspace = true

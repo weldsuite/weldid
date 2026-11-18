@@ -15,7 +15,7 @@ use crate::signin_support::{P, admin, browser, password_login};
 
 /// What a route requires before its handler does anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Needs {
+pub(crate) enum Needs {
     /// Nothing (public documents, static files, CORS preflights).
     Public,
     /// A browser session (created anonymous when missing); a POST needs its
@@ -288,7 +288,9 @@ fn served(debug: &str) -> BTreeSet<(String, String)> {
     out
 }
 
-fn listed() -> Vec<(String, String, Needs)> {
+/// Every route of the public listener: method, path (with `{…}`
+/// placeholders) and requirement. Also read by the advisory tests.
+pub(crate) fn listed() -> Vec<(String, String, Needs)> {
     let mut all = Vec::new();
     for prefix in ["", "/staff"] {
         for (method, path, needs) in ISSUER_ROUTES {
@@ -302,6 +304,17 @@ fn listed() -> Vec<(String, String, Needs)> {
         all.push(((*method).to_owned(), (*path).to_owned(), *needs));
     }
     all
+}
+
+/// A path of the inventory with its placeholders filled in.
+pub(crate) fn concrete(path: &str) -> String {
+    path.replace("{name}", "nothing.css")
+        .replace("{id}", "usr_00000000000000000000000000")
+        .replace("{provider}", "google")
+        .replace("{connection}", "ssc_00000000000000000000000000")
+        .replace("{tenant}", "ws_test")
+        .replace("{domain}", "ssd_00000000000000000000000000")
+        .replace("{*rest}", "anything")
 }
 
 #[tokio::test]
@@ -334,14 +347,7 @@ async fn route_inventory_matches_the_router() {
         .create_user(P, "ada@example.com", TestApp::PASSWORD)
         .await;
     for (method, path, needs) in listed() {
-        let concrete = path
-            .replace("{name}", "nothing.css")
-            .replace("{id}", "usr_00000000000000000000000000")
-            .replace("{provider}", "google")
-            .replace("{connection}", "ssc_00000000000000000000000000")
-            .replace("{tenant}", "ws_test")
-            .replace("{domain}", "ssd_00000000000000000000000000")
-            .replace("{*rest}", "anything");
+        let concrete = concrete(&path);
         let method = if method == "ANY" {
             "GET".to_owned()
         } else {

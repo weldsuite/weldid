@@ -242,8 +242,112 @@ mod tests {
         );
     }
 
+    /// Characters where case mapping and Unicode normalisation interact:
+    /// compatibility forms (full width, ligatures, Kelvin and Ohm signs,
+    /// roman numerals), letters whose lowercase is longer or composes
+    /// differently (`İ`, `ẞ`, `ǅ`, final sigma), combining marks that only
+    /// compose with the lowercase letter (`W` + ring, `J` + caron), and the
+    /// characters `parse` refuses (`@`, spaces, controls, invisibles).
+    const TRICKY: &[char] = &[
+        'A', 'Z', 'a', 'z', '0', '9', '.', '+', '-', '_', '\'', '~', '!', '#', '{', '|', '\u{c9}',
+        '\u{e9}', '\u{dc}', '\u{fc}', '\u{df}', '\u{1e9e}', '\u{130}', '\u{131}', '\u{3a3}',
+        '\u{3c2}', '\u{3c3}', '\u{390}', '\u{3f4}', '\u{212a}', '\u{212b}', '\u{2126}', '\u{fb01}',
+        '\u{fb00}', '\u{2168}', '\u{2178}', '\u{2460}', '\u{ff21}', '\u{ff41}', '\u{ff20}',
+        '\u{ff0e}', 'W', 'J', 'Y', 'w', 'j', '\u{30a}', '\u{30c}', '\u{301}', '\u{308}', '\u{345}',
+        '\u{1c4}', '\u{1c5}', '\u{1c6}', '\u{149}', '\u{1e98}', '\u{1f0}', '\u{13a0}', '\u{ab70}',
+        '\u{1c90}', '\u{10d0}', '\u{24b6}', '\u{1d2c}', '\u{fb8e}',
+    ];
+
+    /// What `parse` refuses inside an address.
+    const REFUSED: &[char] = &[
+        '\u{3000}', '\u{200b}', '\u{202e}', '\u{0}', '@', ' ', '"', ',',
+    ];
+
+    fn tricky_text(max: usize) -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        proptest::collection::vec(
+            prop_oneof![
+                16 => proptest::sample::select(TRICKY),
+                2 => any::<char>(),
+                1 => proptest::sample::select(REFUSED),
+            ],
+            1..max,
+        )
+        .prop_map(|chars| chars.into_iter().collect())
+    }
+
+    fn domain() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        prop_oneof![
+            proptest::sample::select(
+                &[
+                    "example.com",
+                    "Example.COM",
+                    "B\u{fc}cher.de",
+                    "B\u{dc}CHER.de",
+                    "xn--bcher-kva.de",
+                    "\u{ff45}\u{ff58}\u{ff41}\u{ff4d}\u{ff50}\u{ff4c}\u{ff45}.com",
+                    "stra\u{df}e.de",
+                    "STRASSE.de",
+                    "\u{3a3}\u{399}\u{3a3}\u{3a5}\u{3a6}\u{39f}\u{3a3}.gr",
+                    "\u{130}stanbul.tr",
+                    "sub.example.co.uk",
+                ][..]
+            )
+            .prop_map(str::to_owned),
+            (tricky_text(12), tricky_text(5)).prop_map(|(label, tld)| format!("{label}.{tld}")),
+        ]
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(20_000))]
+
+        /// Rule 15: one normalisation, so an address and its normalised
+        /// form are one account. Whatever `parse` accepts, its normalised
+        /// form (and its display form) parse again to the same key.
+        #[test]
+        fn normalisation_is_idempotent(local in tricky_text(20), domain in domain()) {
+            let input = format!("{local}@{domain}");
+            if let Ok(first) = NormalizedEmail::parse(&input) {
+                let again = NormalizedEmail::parse(&first.normalized);
+                proptest::prop_assert_eq!(
+                    again.as_ref().map(|email| email.normalized.as_str()),
+                    Ok(first.normalized.as_str()),
+                    "normalised form of {:?}", input
+                );
+                let display = NormalizedEmail::parse(&first.display);
+                proptest::prop_assert_eq!(
+                    display.as_ref().map(|email| email.normalized.as_str()),
+                    Ok(first.normalized.as_str()),
+                    "display form of {:?}", input
+                );
+            }
+        }
+    }
+
+    /// The generators above produce enough valid addresses for the
+    /// property to mean something (a change that made nearly every
+    /// generated address invalid would make it pass vacuously).
     #[test]
-    fn normalisation_is_idempotent() {
+    fn the_generators_make_valid_addresses() {
+        use proptest::strategy::{Strategy as _, ValueTree as _};
+        let mut runner = proptest::test_runner::TestRunner::deterministic();
+        let strategy = (tricky_text(20), domain());
+        let (mut valid, mut changed) = (0, 0);
+        for _ in 0..2_000 {
+            let (local, domain) = strategy.new_tree(&mut runner).unwrap().current();
+            let input = format!("{local}@{domain}");
+            if let Ok(email) = NormalizedEmail::parse(&input) {
+                valid += 1;
+                changed += usize::from(email.normalized != input);
+            }
+        }
+        assert!(valid > 400, "{valid} of 2000 valid");
+        assert!(changed > 200, "{changed} of 2000 changed by normalisation");
+    }
+
+    #[test]
+    fn normalisation_examples_are_idempotent() {
         for input in [
             "Jan.Jansen@Example.COM",
             "jan@B\u{fc}cher.de",
