@@ -54,8 +54,13 @@ fuzz_target!(|data: &[u8]| {
         }
         1 => {
             if let Ok(document) = discovery(rest, ISSUER) {
-                let raw: serde_json::Value = serde_json::from_slice(rest).expect("JSON");
-                assert_eq!(raw["issuer"], ISSUER);
+                // serde skips the members WeldID doesn't read without
+                // checking them (invalid UTF-8 there is accepted), so the
+                // whole document need not be valid JSON; where it is, it
+                // names the expected issuer.
+                if let Ok(raw) = serde_json::from_slice::<serde_json::Value>(rest) {
+                    assert_eq!(raw["issuer"], ISSUER);
+                }
                 check_endpoint(&document.authorization_endpoint);
                 check_endpoint(&document.token_endpoint);
                 check_endpoint(&document.jwks_uri);
