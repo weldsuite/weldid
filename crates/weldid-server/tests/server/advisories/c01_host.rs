@@ -182,9 +182,14 @@ async fn email_links_ignore_forwarded_headers() {
     let signed_in = password_login(&mut other, "", "ada@example.com", NEW_PASSWORD).await;
     assert_eq!(signed_in.status, StatusCode::SEE_OTHER);
 
-    let mut emails = mails_to(&app, "ada@example.com", 4).await;
-    emails.extend(mails_to(&app, "new@example.com", 1).await);
-    assert!(emails.len() >= 5, "{} emails", emails.len());
+    // Ada: the sign-up attempt notice, the sign-in code, the reset code,
+    // the password-changed notice and the new-sign-in notice (sent in the
+    // background, so wait for all five).
+    let mut emails = mails_to(&app, "ada@example.com", 5).await;
+    assert!(emails.len() >= 5, "{} emails to ada", emails.len());
+    let new = mails_to(&app, "new@example.com", 1).await;
+    assert_eq!(new.len(), 1, "the verification code");
+    emails.extend(new);
     for email in emails {
         for (part, text) in [
             ("subject", &email.subject),
