@@ -189,6 +189,16 @@ registration:
   # asked for one gets `audience`; any other resource is invalid_target.
   resources: []
 
+# /.well-known/security.txt (RFC 9116): where people report a weakness in
+# this install. Empty: WeldID's own private vulnerability reporting and its
+# SECURITY.md. An operator lists their own security contact, so reports about
+# their install reach them. docs/deploy.md ("security.txt").
+securityTxt:
+  # mailto: an address, or https URLs; at most 5, listed in this order.
+  contacts: []
+  # An https URL of the install's security policy.
+  policy: ""
+
 # More tables for weldid.toml, appended verbatim after everything above (TOML
 # text): settings newer than this chart. Only whole tables the chart doesn't
 # render itself (a table can't be defined twice), and only ones the server

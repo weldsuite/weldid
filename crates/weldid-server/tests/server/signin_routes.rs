@@ -151,6 +151,8 @@ const PLATFORM_ROUTES: &[(&str, &str, Needs)] = &[
 
 /// Routes outside the issuers (full paths).
 const OTHER_ROUTES: &[(&str, &str, Needs)] = &[
+    // RFC 9116: one security.txt for the origin, so for both issuers.
+    ("GET", "/.well-known/security.txt", Public),
     // RFC 8414 3.1: the staff issuer's metadata, with the issuer's path
     // after the well-known segment.
     (

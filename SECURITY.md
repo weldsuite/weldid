@@ -8,7 +8,7 @@ work with you to fix it before it is made public.
 
 | Version | Supported |
 |---|---|
-| Before 1.0 | Only the latest commit on `main`. There are no releases yet, and the repository is private until the outside review before 1.0 has passed |
+| Before 1.0 | The latest pre-release (`v0.1.0-alpha.N`) and the latest commit on `main`. The repository is private until the outside review before 1.0 has passed |
 | 1.x | The latest minor release. Security fixes ship as a patch release of that minor version |
 
 When a release is no longer supported, its release notes say so.
@@ -26,8 +26,11 @@ stays private between you and the maintainers until we publish an advisory.
 Please do not open a public issue, pull request or discussion for a
 vulnerability.
 
-From 1.0, every WeldID install also serves `/.well-known/security.txt`
-(RFC 9116) pointing here.
+Every WeldID install serves `/.well-known/security.txt` (RFC 9116). By
+default it points here; an operator lists their own security contact in
+`[security_txt]` (see ARCHITECTURE.md, "Configuration"), so a report about
+their install reaches them. A weakness in WeldID itself belongs here either
+way.
 
 Until the repository is public, private vulnerability reporting is not
 available on it. The outside reviewers report through the channel agreed in
@@ -85,7 +88,9 @@ through a private report.
 **In scope**
 
 - The code in this repository: the `weldid` binary and its crates, the
-  sign-in pages, account pages and emails, the OIDC and admin endpoints.
+  sign-in pages, account pages and emails, the OIDC and admin endpoints,
+  social sign-in and enterprise SSO (OpenID Connect and SAML), and client
+  registration (RFC 7591 and client ID metadata documents).
 - The container image and Helm chart built from this repository.
 - WeldID's default configuration, and configuration mistakes that WeldID
   should refuse but accepts (`weldid check-config`).

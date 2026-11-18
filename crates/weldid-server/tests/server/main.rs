@@ -38,6 +38,7 @@ mod ops_and_startup;
 mod passkey_ceremonies;
 mod passkey_support;
 mod registration;
+mod security_txt;
 mod sessions;
 mod signin_codes;
 mod signin_enumeration;

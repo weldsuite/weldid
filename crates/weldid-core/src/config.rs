@@ -48,6 +48,8 @@ pub struct Config {
     /// 7591) or name a client ID metadata document. The platform issuer's
     /// only; the staff issuer never takes them ([`Config::registration_of`]).
     pub registration: RegistrationConfig,
+    /// `[security_txt]`: what `/.well-known/security.txt` (RFC 9116) says.
+    pub security_txt: SecurityTxtConfig,
     pub secrets: Secrets,
     /// `host[:port]` of `public_url`, as it appears in a `Host` header.
     public_host: String,
@@ -206,6 +208,38 @@ impl IssuersConfig {
         match issuer {
             Issuer::Platform => &self.platform,
             Issuer::Staff => &self.staff,
+        }
+    }
+}
+
+/// `[security_txt]`: the contacts and policy `/.well-known/security.txt`
+/// (RFC 9116) names. Without the section, WeldID's own: its private
+/// vulnerability reporting and SECURITY.md. An operator lists their own
+/// security contact first, so reports about their install reach them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecurityTxtConfig {
+    /// `Contact:` lines, in order: `mailto:` an address, or an https URL.
+    pub contacts: Vec<String>,
+    /// `Policy:`, an https URL.
+    pub policy: String,
+}
+
+impl SecurityTxtConfig {
+    /// Where WeldID's SECURITY.md asks for reports.
+    pub const WELDID_REPORTING: &'static str =
+        "https://github.com/weldsuite/weldid/security/advisories/new";
+    /// WeldID's security policy.
+    pub const WELDID_POLICY: &'static str =
+        "https://github.com/weldsuite/weldid/blob/main/SECURITY.md";
+    /// The most `Contact:` lines.
+    pub const MAX_CONTACTS: usize = 5;
+}
+
+impl Default for SecurityTxtConfig {
+    fn default() -> SecurityTxtConfig {
+        SecurityTxtConfig {
+            contacts: vec![Self::WELDID_REPORTING.to_owned()],
+            policy: Self::WELDID_POLICY.to_owned(),
         }
     }
 }
@@ -572,6 +606,7 @@ impl Config {
         let issuers = resolve_issuers(raw.issuers, &mut problems);
         let clients = validate_clients(raw.clients, &mut problems);
         let registration = resolve_registration(raw.registration, &mut problems);
+        let security_txt = validate_security_txt(raw.security_txt, &mut problems);
         let secrets = load_secrets(&clients, env, &mut problems);
         let (social, social_problems) = crate::social::resolve(raw.social, env);
         for problem in social_problems {
@@ -595,6 +630,7 @@ impl Config {
             clients,
             social,
             registration,
+            security_txt,
             secrets,
             public_host,
         })
@@ -676,6 +712,16 @@ struct RawConfig {
     social: Vec<crate::social::RawSocial>,
     #[serde(default)]
     registration: RawRegistration,
+    #[serde(default)]
+    security_txt: RawSecurityTxt,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawSecurityTxt {
+    #[serde(default)]
+    contacts: Vec<String>,
+    policy: Option<String>,
 }
 
 /// `[registration]`: one table per issuer, of which only `platform` may
@@ -923,6 +969,53 @@ fn validate_branding(raw: &RawBranding, problems: &mut Problems) -> BrandingConf
         product_name,
         accent,
         logo_path,
+    }
+}
+
+/// `[security_txt]`. Each value becomes one line of a text file, so no
+/// whitespace or control character may appear in it (no line of the
+/// operator's can become two).
+fn validate_security_txt(raw: RawSecurityTxt, problems: &mut Problems) -> SecurityTxtConfig {
+    let defaults = SecurityTxtConfig::default();
+    let one_token = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 2000
+            && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+    };
+    let https = |value: &str| {
+        one_token(value)
+            && Url::parse(value).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
+    };
+    let contacts: Vec<String> = raw.contacts.iter().map(|c| c.trim().to_owned()).collect();
+    if contacts.len() > SecurityTxtConfig::MAX_CONTACTS {
+        problems.push("security_txt.contacts may list at most 5 contacts");
+    }
+    for contact in &contacts {
+        let mailto = contact
+            .strip_prefix("mailto:")
+            .is_some_and(|address| one_token(address) && NormalizedEmail::parse(address).is_ok());
+        if !(mailto || https(contact)) {
+            problems.push(
+                "security_txt.contacts must each be mailto: and an email address, or an https URL",
+            );
+        }
+    }
+    let policy = raw.policy.map(|policy| policy.trim().to_owned());
+    if policy.as_deref().is_some_and(|policy| !https(policy)) {
+        problems.push("security_txt.policy must be an https URL");
+    }
+    SecurityTxtConfig {
+        contacts: if contacts.is_empty() {
+            defaults.contacts
+        } else {
+            contacts
+        },
+        policy: policy.unwrap_or(defaults.policy),
     }
 }
 
@@ -2121,6 +2214,58 @@ audience = ["weldid-admin"]
             let message = error_of(&with_redirect(bad));
             assert!(message.contains("redirect_uris"), "{bad}: {message}");
         }
+    }
+
+    #[test]
+    fn security_txt_values_are_one_line_contacts_and_https_urls() {
+        let defaults = parse(MINIMAL).unwrap().security_txt;
+        assert_eq!(defaults, SecurityTxtConfig::default());
+        assert_eq!(defaults.contacts, [SecurityTxtConfig::WELDID_REPORTING]);
+
+        let with = |contacts: &str, policy: &str| {
+            format!("{MINIMAL}\n[security_txt]\ncontacts = {contacts}\n{policy}\n")
+        };
+        let config = parse(&with(
+            r#"[" mailto:security@example.com ", "https://example.com/security"]"#,
+            r#"policy = "https://example.com/policy""#,
+        ))
+        .unwrap();
+        assert_eq!(
+            config.security_txt.contacts,
+            [
+                "mailto:security@example.com",
+                "https://example.com/security"
+            ]
+        );
+        assert_eq!(config.security_txt.policy, "https://example.com/policy");
+
+        for bad in [
+            r#"["security@example.com"]"#,
+            r#"["mailto:not-an-address"]"#,
+            r#"["http://example.com/security"]"#,
+            r#"["https://user:pw@example.com/"]"#,
+            r#"["https://example.com/a\nContact: https://evil.example"]"#,
+            r#"["https://example.com/a b"]"#,
+            r#"["mailto:a@example.com\r\nPolicy: x"]"#,
+            r#"["tel:+31201234567"]"#,
+            r#"["javascript:alert(1)"]"#,
+            r#"["https://a.example", "https://b.example", "https://c.example", "https://d.example", "https://e.example", "https://f.example"]"#,
+        ] {
+            let message = error_of(&with(bad, ""));
+            assert!(
+                message.contains("security_txt.contacts"),
+                "{bad}: {message}"
+            );
+        }
+        for bad in [
+            r#"policy = "http://example.com/policy""#,
+            r#"policy = "https://example.com/policy\nContact: x""#,
+            r#"policy = "/SECURITY.md""#,
+        ] {
+            let message = error_of(&with("[]", bad));
+            assert!(message.contains("security_txt.policy"), "{bad}: {message}");
+        }
+        assert!(error_of(&with("[]", "hiring = \"https://example.com\"")).contains("hiring"));
     }
 
     #[test]

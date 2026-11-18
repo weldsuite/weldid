@@ -23,6 +23,7 @@ pub mod ops;
 pub mod ratelimit;
 pub mod registration;
 pub mod render;
+pub mod security_txt;
 pub mod signin;
 pub mod sso;
 pub mod startup;
@@ -118,6 +119,7 @@ pub fn routes_with(
             issuer_routes(state, Issuer::Staff, staff_extra),
         )
         .merge(oidc::root_routes())
+        .merge(security_txt::routes())
         .merge(admin::routes());
     if state.dev_preview {
         router = router
