@@ -29,6 +29,7 @@ on:
       - 'deploy/**'
       - 'tests/conformance/**'
       - 'tests/e2e/**'
+      - 'fuzz/**'
       - 'crates/*/preview/**'
       - 'crates/*/tools/**'
       - 'Dockerfile'
@@ -38,6 +39,7 @@ on:
       - '.github/workflows/audit.yml'
       - '.github/workflows/codeql.yml'
       - '.github/workflows/conformance.yml'
+      - '.github/workflows/fuzz.yml'
       - '.github/workflows/helm.yml'
       - '.github/workflows/release.yml'
   push:

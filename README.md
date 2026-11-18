@@ -102,8 +102,8 @@ need its C libraries: `apt install libxmlsec1-dev libxml2-dev libssl-dev
 pkg-config libclang-dev` (Debian, Ubuntu) or `brew install libxmlsec1
 pkg-config` (macOS). Windows builds leave SAML out: everything else builds
 and runs there, and a SAML sign-in is refused. The SAML tests run on Linux
-and macOS only; `fuzz/` holds the fuzz targets (`cargo +nightly fuzz run
-saml_response`).
+and macOS only; `fuzz/` holds the fuzz targets, one per parser of outside
+input (`cargo +nightly fuzz run id_token`; see [docs/fuzzing.md](docs/fuzzing.md)).
 
 Build output goes to `target/` in the checkout. To keep it elsewhere, for
 example on a faster disk, set `CARGO_TARGET_DIR` in your own shell. The

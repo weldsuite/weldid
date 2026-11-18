@@ -97,6 +97,8 @@ mod apple;
 mod discovery;
 mod error;
 mod flow;
+#[cfg(feature = "testing")]
+pub mod fuzzing;
 mod http;
 mod id_token;
 mod jwks;

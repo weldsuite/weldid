@@ -2,11 +2,12 @@
 # cargo-fuzz builds them with a nightly toolchain and sanitizers.
 #
 #   cargo install cargo-fuzz
-#   cargo +nightly fuzz run saml_response
-#   cargo +nightly fuzz run saml_metadata
+#   cargo +nightly fuzz run id_token -- -max_total_time=600
 #
-# Linux and macOS only (SAML signatures need xmlsec1, as in the main build).
-# See docs/rules.md, rule 7, and the plan's nightly fuzzing.
+# Every parser that reads outside input has a target (docs/rules.md, rule
+# 7; docs/fuzzing.md lists them and how to run them, locally and in the
+# manual `fuzz` workflow). Linux and macOS only: SAML signatures need
+# xmlsec1, as in the main build.
 
 [package]
 name = "weldid-fuzz"
@@ -21,7 +22,17 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4.10"
 time = { version = "0.3.55", features = ["macros"] }
+weldid-core = { path = "../crates/weldid-core" }
 weldid-federation = { path = "../crates/weldid-federation", features = ["testing"] }
+# request_params: the OAuth parameter and cookie readers.
+weldid-server = { path = "../crates/weldid-server" }
+http = "1.5.0"
+# The id_token target signs with a key it makes itself (as the federation
+# crate's tests do).
+aws-lc-rs = "1.19.0"
+base64 = "0.22.1"
+serde_json = "1.0.154"
+url = "2.5.8"
 
 [workspace]
 members = ["."]
@@ -36,6 +47,34 @@ bench = false
 [[bin]]
 name = "saml_metadata"
 path = "fuzz_targets/saml_metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "id_token"
+path = "fuzz_targets/id_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "provider_documents"
+path = "fuzz_targets/provider_documents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client_input"
+path = "fuzz_targets/client_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request_params"
+path = "fuzz_targets/request_params.rs"
 test = false
 doc = false
 bench = false

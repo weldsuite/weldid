@@ -13,6 +13,8 @@ fuzz_target!(|data: &[u8]| {
         assert!(!metadata.entity_id.is_empty() && metadata.entity_id.len() <= MAX_URI_BYTES);
         assert!(!metadata.certificates.is_empty());
         assert!(metadata.certificates.len() <= MAX_CERTIFICATES);
-        assert!(metadata.sso_url.starts_with("https://") || metadata.sso_url.starts_with("http://"));
+        assert!(
+            metadata.sso_url.starts_with("https://") || metadata.sso_url.starts_with("http://")
+        );
     }
 });
