@@ -76,7 +76,9 @@ private to a crate is reached through that crate's `testing` feature (see
 | 2026-11-18 | same | `id_token`, 15 min | 17.8 million | Nothing |
 | 2026-11-18 | same | `saml_metadata`, 15 min | 95 million | Nothing |
 | 2026-11-18 | same | `saml_response`, `request_params`, `provider_documents`, twice 15 min | 0.8, 0.3 and 16.6 million before stopping | Heap corruption in each (bad frees, a jump to address 0, a pointer-sized slice index), none of it reproducible: every saved input passes 8 runs out of 8. Two of the crashes were in code with no `unsafe` and no C (`Params` dropping a `Vec<String>`, JSON parsing), and rustc itself crashed with segmentation faults and heap corruption on the same machine, on Windows and in Linux. Put down to that machine; see the next row |
-| | GitHub runner (the `Fuzz` workflow) | (see the hardening PR) | | |
+| 2026-11-18 | GitHub runner (the `Fuzz` workflow, one process per target) | `saml_response`, 8 min | 8.8 million | Nothing |
+| 2026-11-18 | same | `request_params`, 8 min | 3.2 million | Nothing |
+| 2026-11-18 | same | `provider_documents`, 8 min | 12.3 million | Nothing. (The first run stopped on the target's own assertion: the discovery parser accepts a document with invalid UTF-8 in a member WeldID doesn't read, which serde skips unchecked. Every member WeldID reads is still a valid string; the target was too strict, and the input is a seed now) |
 
 A crash that doesn't reproduce from its input, on a machine that also
 crashes compilers, is not a finding. A crash that reproduces, or one that
