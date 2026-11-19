@@ -124,17 +124,32 @@ pub async fn create_user(
         password_hash: None,
         metadata,
     };
+    insert_user(store, issuer, public_url, &new, "account_created", now).await
+}
+
+/// Inserts `new` in one transaction with its audit event (`audit_kind`) and
+/// `user.created` in the outbox. A taken address is [`CliError::EmailTaken`];
+/// a taken id (a deleted user's, or the other issuer's) [`CliError::IdTaken`].
+async fn insert_user(
+    store: &Store,
+    issuer: Issuer,
+    public_url: &str,
+    new: &NewUser,
+    audit_kind: &str,
+    now: OffsetDateTime,
+) -> Result<User, CliError> {
     let mut tx = store.begin().await?;
-    let user = match store.create_user(&mut *tx, issuer, &new, now).await {
+    let user = match store.create_user(&mut *tx, issuer, new, now).await {
         Ok(user) => user,
         Err(StoreError::EmailTaken) => return Err(CliError::EmailTaken),
+        Err(StoreError::Conflict { .. }) => return Err(CliError::IdTaken),
         Err(error) => return Err(error.into()),
     };
     store
         .append_audit_event(
             &mut *tx,
             issuer,
-            &audit("account_created", &user.id, now, json!({ "via": "cli" })),
+            &audit(audit_kind, &user.id, now, json!({ "via": "cli" })),
         )
         .await?;
     store
@@ -250,29 +265,7 @@ pub async fn import_user(
         password_hash: None,
         metadata: json!({}),
     };
-    let mut tx = store.begin().await?;
-    let user = match store.create_user(&mut *tx, issuer, &new, now).await {
-        Ok(user) => user,
-        Err(StoreError::EmailTaken) => return Err(CliError::EmailTaken),
-        // The id of a deleted user, or of the other issuer's.
-        Err(StoreError::Conflict { .. }) => return Err(CliError::IdTaken),
-        Err(error) => return Err(error.into()),
-    };
-    store
-        .append_audit_event(
-            &mut *tx,
-            issuer,
-            &audit("account_imported", &user.id, now, json!({ "via": "cli" })),
-        )
-        .await?;
-    store
-        .append_outbox_event(
-            &mut *tx,
-            issuer,
-            &user_event("user.created", &user, public_url, now),
-        )
-        .await?;
-    tx.commit().await.map_err(StoreError::from)?;
+    insert_user(store, issuer, public_url, &new, "account_imported", now).await?;
     Ok(ImportOutcome::Imported)
 }
 
