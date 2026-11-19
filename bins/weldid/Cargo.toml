@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 weldid-core.workspace = true
 weldid-store.workspace = true
+serde_json.workspace = true
 weldid-server.workspace = true
 clap.workspace = true
 time.workspace = true

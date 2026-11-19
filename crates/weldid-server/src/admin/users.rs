@@ -110,18 +110,23 @@ fn locale_field(raw: Option<&str>) -> Result<Option<Locale>, AdminError> {
     }
 }
 
-fn picture_field(raw: Option<&str>) -> Result<Option<String>, AdminError> {
-    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
-        return Ok(None);
-    };
-    let usable = raw.len() <= MAX_PICTURE_CHARS
+/// True when `raw` can be a user's picture: an https URL with a host and
+/// no credentials, at most [`MAX_PICTURE_CHARS`].
+pub(crate) fn is_usable_picture(raw: &str) -> bool {
+    raw.len() <= MAX_PICTURE_CHARS
         && url::Url::parse(raw).is_ok_and(|url| {
             url.scheme() == "https"
                 && url.host_str().is_some()
                 && url.username().is_empty()
                 && url.password().is_none()
-        });
-    if usable {
+        })
+}
+
+fn picture_field(raw: Option<&str>) -> Result<Option<String>, AdminError> {
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(None);
+    };
+    if is_usable_picture(raw) {
         Ok(Some(raw.to_owned()))
     } else {
         Err(invalid("picture must be an https URL."))

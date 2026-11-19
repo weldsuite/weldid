@@ -19,7 +19,7 @@ as the code that changes the contract.
 | `weldid-ui` | Page templates, the stylesheet, small TS modules, i18n catalogs (en, nl), `render(page, ctx)` | core |
 | `weldid-federation` | WeldID as an OpenID Connect client of outside identity providers (Google, Microsoft, Apple; a workspace's enterprise OIDC connection as `GenericOidc`): discovery, the authorization request (state, nonce, PKCE), the token request, ID token validation (rule 7), and the one outbound HTTP client (rule 11), which also fetches client ID metadata documents (`SafeHttpClient::get_document`) and SAML metadata. And WeldID as a SAML 2.0 service provider (`saml`): the `AuthnRequest` (HTTP-Redirect), IdP metadata in and SP metadata out, and the strict profile of a response (rule 7), its own namespace-aware reader (quick-xml) plus XML signatures through `samael` on xmlsec1 (not on Windows). Keeps no state but caches; its crate documentation is the contract for what the server stores and checks | core |
 | `weldid-server` | HTTP: OIDC endpoints, sign-in flows, enterprise SSO (routing, the DNS proof through hickory-resolver, the OpenID Connect callback, the SAML ACS and SP metadata), account pages, admin API, middleware, signing keys, token minting, rate limiting, `AppState` | all of the above |
-| `weldid` (bin) | CLI (clap): `serve`, `migrate`, `check-config` (every problem, exit 1), `keys rotate [--issuer]`, `admin user create\|disable\|enable\|revoke-sessions`, `admin staff add --email --name [--roles a,b]` (no password: the person sets one at `/staff/forgot`); `--config` or `WELDID_CONFIG`; JSON logs on stderr (`--log-format text`), `RUST_LOG`; exit codes 0 done, 1 configuration, 2 arguments, 3 runtime failure, 4 no such user, 5 email taken | server |
+| `weldid` (bin) | CLI (clap): `serve`, `migrate`, `check-config` (every problem, exit 1), `keys rotate [--issuer]`, `admin user create\|disable\|enable\|revoke-sessions`, `admin user import [--dry-run]` (accounts from an earlier provider as JSON lines on stdin, each keeping its id), `admin staff add --email --name [--roles a,b]` (no password: the person sets one at `/staff/forgot`); `--config` or `WELDID_CONFIG`; JSON logs on stderr (`--log-format text`), `RUST_LOG`; exit codes 0 done, 1 configuration, 2 arguments, 3 runtime failure, 4 no such user, 5 email taken (on import: an id taken, or any account refused) | server |
 
 Rules for every crate: `#![forbid(unsafe_code)]` (workspace lint), no
 `unwrap`/`expect` outside tests, no SQL built with `format!` (bound parameters
@@ -171,7 +171,11 @@ Random, never reused, `prefix_` + 26 Crockford base32 characters (128 bits):
 `cer_` (a passkey ceremony in progress), `dcr_` (a registered client: its
 `client_id`), `grt_` (a person's grant to a client), `ssc_` (an enterprise
 SSO connection), `ssd_` (one email domain of a connection); and, never stored as rows, `at_` (an access token's `jti`) and `err_` (the
-reference an internal error shows and logs). Ids are not secrets. Anything
+reference an internal error shows and logs). One exception: a user imported
+from an earlier provider (`weldid admin user import`) keeps that provider's
+id, so the `sub` the applications already know stays the same; only
+Zitadel's are accepted, 6 to 32 decimal digits (`ids::is_imported_user_id`).
+Ids are not secrets. Anything
 that grants access (session cookie, authorization codes, refresh tokens) is a
 separate 256-bit random token, and only its SHA-256 is stored; one-time codes
 are stored as HMAC-SHA-256 (see "Flows").
