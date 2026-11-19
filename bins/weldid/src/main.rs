@@ -365,7 +365,7 @@ async fn admin(command: AdminCommand, now: time::OffsetDateTime) -> Result<(), u
                 name,
                 roles: Vec::new(),
             };
-            let user = cli::create_user(&store, issuer.into(), &account, now)
+            let user = cli::create_user(&store, issuer.into(), &config.public_url, &account, now)
                 .await
                 .map_err(|error| cli_failure(&error))?;
             out(user.id.as_str());
@@ -409,7 +409,7 @@ async fn admin(command: AdminCommand, now: time::OffsetDateTime) -> Result<(), u
                     .filter(|role| !role.is_empty())
                     .collect(),
             };
-            let user = cli::create_user(&store, Issuer::Staff, &account, now)
+            let user = cli::create_user(&store, Issuer::Staff, &config.public_url, &account, now)
                 .await
                 .map_err(|error| cli_failure(&error))?;
             out(user.id.as_str());
@@ -428,6 +428,7 @@ async fn set_active(
     let user = cli::set_active(
         &store,
         target.issuer.into(),
+        &config.public_url,
         &target.who.user_ref(),
         active,
         now,

@@ -79,10 +79,11 @@ pub fn is_valid_role(role: &str) -> bool {
 
 /// Creates a user without a password and with an unverified address (the
 /// person sets a password with "forgot password", which proves the
-/// address). `user.created` in the outbox.
+/// address). `user.created` in the outbox, its `picture` on `public_url`.
 pub async fn create_user(
     store: &Store,
     issuer: Issuer,
+    public_url: &str,
     account: &NewAccount,
     now: OffsetDateTime,
 ) -> Result<User, CliError> {
@@ -133,7 +134,11 @@ pub async fn create_user(
         )
         .await?;
     store
-        .append_outbox_event(&mut *tx, issuer, &user_event("user.created", &user, now))
+        .append_outbox_event(
+            &mut *tx,
+            issuer,
+            &user_event("user.created", &user, public_url, now),
+        )
         .await?;
     tx.commit().await.map_err(StoreError::from)?;
     Ok(user)
@@ -161,6 +166,7 @@ pub async fn find_user(store: &Store, issuer: Issuer, user: &UserRef) -> Result<
 pub async fn set_active(
     store: &Store,
     issuer: Issuer,
+    public_url: &str,
     user: &UserRef,
     active: bool,
     now: OffsetDateTime,
@@ -202,7 +208,11 @@ pub async fn set_active(
     updated.status = status;
     updated.updated_at = now;
     store
-        .append_outbox_event(&mut *tx, issuer, &user_event("user.updated", &updated, now))
+        .append_outbox_event(
+            &mut *tx,
+            issuer,
+            &user_event("user.updated", &updated, public_url, now),
+        )
         .await?;
     for id in &revoked {
         store

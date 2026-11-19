@@ -12,6 +12,7 @@
 pub mod account;
 pub mod admin;
 pub mod audit;
+pub mod avatar;
 pub mod clients;
 pub mod error;
 pub mod factors;
@@ -99,7 +100,8 @@ fn issuer_routes(state: &AppState, issuer: Issuer, extra: Router<AppState>) -> R
 }
 
 /// Every route of the public listener: both issuers' routes (platform at
-/// `/`, staff at `/staff`), the admin API, and `/dev/preview` when enabled.
+/// `/`, staff at `/staff`), the letter avatars, the admin API, and
+/// `/dev/preview` when enabled.
 pub fn routes(state: &AppState) -> Router<AppState> {
     routes_with(state, Router::new(), Router::new())
 }
@@ -120,6 +122,7 @@ pub fn routes_with(
         )
         .merge(oidc::root_routes())
         .merge(security_txt::routes())
+        .merge(avatar::routes())
         .merge(admin::routes());
     if state.dev_preview {
         router = router

@@ -153,6 +153,9 @@ const PLATFORM_ROUTES: &[(&str, &str, Needs)] = &[
 const OTHER_ROUTES: &[(&str, &str, Needs)] = &[
     // RFC 9116: one security.txt for the origin, so for both issuers.
     ("GET", "/.well-known/security.txt", Public),
+    // Letter avatars: one set for the origin; the file name says what is
+    // drawn, so no account is read.
+    ("GET", "/avatars/v1/{file}", Public),
     // RFC 8414 3.1: the staff issuer's metadata, with the issuer's path
     // after the well-known segment.
     (

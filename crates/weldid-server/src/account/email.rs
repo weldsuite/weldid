@@ -282,7 +282,12 @@ async fn change_address(
                 .into_event(),
         )
         .await?;
-    let mut event = user_event("user.email_changed", &updated, now);
+    let mut event = user_event(
+        "user.email_changed",
+        &updated,
+        &state.config.public_url,
+        now,
+    );
     if let Value::Object(map) = &mut event.data {
         map.insert("previousEmail".to_owned(), Value::from(old.email.clone()));
     }

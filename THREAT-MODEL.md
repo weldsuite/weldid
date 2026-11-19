@@ -165,6 +165,8 @@ ARCHITECTURE § Sign-in UI, § Flows.
 | T | Script injection through parameters, names or `login_hint` | Autoescaping templates, CSP with nonces, no uploaded content (rule 10) |
 | R | A user says they never signed in | Audit trail with IP and user agent; "new sign-in" email |
 | I | Account enumeration through answers or timing | Same pages, codes and similar timing for known and unknown emails; dummy Argon2id verify; one normalisation (rule 15) |
+| I | The public letter-avatar route (`/avatars/v1/…`) tells who has an account or what their name is | It reads no account: the file name holds the colour and the letter it draws, so every name answers the same for anyone; only a user's `picture` (by scope, or through the admin API) says which picture is theirs (ARCHITECTURE § Letter avatars) |
+| T | Script or markup injected through the letter of a letter avatar | Only a letter or digit is served, written into the SVG as a numeric character reference; the SVG has no script, style element or external reference, and gets the same CSP and `nosniff` as every response |
 | I | Codes leak through a response or a log | No API returns a code; secrets never logged (rule 4) |
 | D | Mass sign-ups, code emails as a spam cannon | Sign-ups per IP (10 per hour), code sends per email (5 per hour); lockouts are temporary only, so an attacker can delay a user but not lock them out for good |
 | E | Acting on an account after typing only its email (enrolling a factor, renaming, linking) | An identified user lives in the flow, not the session; every change needs a proven factor (rules 3 and 12) |

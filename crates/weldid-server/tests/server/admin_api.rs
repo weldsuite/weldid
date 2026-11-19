@@ -4,6 +4,7 @@
 
 use http::{Method, StatusCode};
 use serde_json::json;
+use weldid_core::avatar::Avatar;
 use weldid_server::testing::TestApp;
 
 use crate::signin_support::{ALL_SCOPES, P, S, admin, admin_token, browser};
@@ -185,13 +186,15 @@ async fn users_can_be_read_created_updated_and_deleted() {
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.text());
     let user = created.json()["data"].clone();
     let id = user["id"].as_str().unwrap().to_owned();
+    // No picture of her own: her letter avatar.
+    let avatar = Avatar::of(&id, Some("Grace"), "Grace Hopper", "Grace@Example.com").unwrap();
     for (field, value) in [
         ("email", json!("Grace@Example.com")),
         ("emailVerified", json!(false)),
         ("name", json!("Grace Hopper")),
         ("givenName", json!("Grace")),
         ("familyName", json!("Hopper")),
-        ("picture", json!(null)),
+        ("picture", json!(avatar.url(TestApp::PUBLIC_URL))),
         ("locale", json!("nl")),
         ("status", json!("active")),
         ("metadata", json!({ "workspace": "ws_1" })),

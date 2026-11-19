@@ -1,9 +1,10 @@
 //! The domain core of the OIDC provider: ids, issuers, configuration,
 //! crypto helpers, passwords, one-time codes, factors and the sign-in
-//! assessment.
+//! assessment, letter avatars.
 //! See ARCHITECTURE.md.
 
 pub mod assessment;
+pub mod avatar;
 pub mod client_metadata;
 pub mod clock;
 pub mod codes;

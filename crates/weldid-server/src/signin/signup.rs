@@ -336,7 +336,7 @@ async fn create_account(
                 at: now,
                 kind: "user.created".to_owned(),
                 user_id: Some(user.id.clone()),
-                data: crate::admin::user_json(&user),
+                data: crate::admin::user_json(&user, &state.config.public_url),
             },
         )
         .await?;

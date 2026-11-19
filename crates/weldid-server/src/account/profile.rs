@@ -139,7 +139,11 @@ pub async fn update(
         )
         .await?;
     store
-        .append_outbox_event(&mut *tx, issuer, &user_event("user.updated", &updated, now))
+        .append_outbox_event(
+            &mut *tx,
+            issuer,
+            &user_event("user.updated", &updated, &state.config.public_url, now),
+        )
         .await?;
     tx.commit().await.map_err(StoreError::from)?;
     Ok(overview_page(

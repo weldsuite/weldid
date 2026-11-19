@@ -681,7 +681,11 @@ async fn link_existing(
             .await?;
     }
     store
-        .append_outbox_event(&mut *tx, issuer, &user_event("user.updated", &user, now))
+        .append_outbox_event(
+            &mut *tx,
+            issuer,
+            &user_event("user.updated", &user, &state.config.public_url, now),
+        )
         .await?;
     tx.commit().await.map_err(StoreError::from)?;
     Ok(Some(user))
@@ -764,7 +768,11 @@ async fn create_account(
             .await?;
     }
     store
-        .append_outbox_event(&mut *tx, issuer, &user_event("user.created", &user, now))
+        .append_outbox_event(
+            &mut *tx,
+            issuer,
+            &user_event("user.created", &user, &state.config.public_url, now),
+        )
         .await?;
     tx.commit().await.map_err(StoreError::from)?;
     Ok(Some(user))

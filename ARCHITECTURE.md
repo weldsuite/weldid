@@ -768,6 +768,39 @@ issuers): `Contact` and `Policy` from `[security_txt]`, `Canonical` from
 its configuration, so it never goes stale), `Preferred-Languages: en, nl`.
 Plain text, cached for a day.
 
+`GET /avatars/v1/{colour}-{letter}.svg`, once for the origin (both issuers):
+a letter avatar (see "Letter avatars").
+
+### Letter avatars
+
+A user without a picture of their own gets a letter avatar as their
+`picture`, as Google does: a coloured square with one white letter in the
+middle (`weldid_core::avatar`).
+
+- **Never stored.** `picture_url` stays empty. Wherever a user is shown
+  (ID token, userinfo, the admin API and the outbox) `picture` is
+  `picture_url` when set, else `{public_url}/avatars/v1/{colour}-{letter}.svg`.
+  A picture set through the admin API or brought by a social or SSO sign-in
+  replaces it; clearing that brings the letter back.
+- **Colour**: one of 12 (`PALETTE`, each with a contrast ratio of at least
+  4.5:1 against the white letter), picked by the SHA-256 of the user id, so
+  the same for one person every time.
+- **Letter**: the first letter or digit (after NFC) of the given name, else
+  of the name, else of the email address, in uppercase when that is one
+  character. Read when the user is shown, so a rename gives a new URL, on the
+  same colour.
+- **The route** reads no account: the file name says everything it draws
+  (the colour's index in decimal, the letter's code point in lowercase hex),
+  so it answers the same for anyone and tells nothing about who has an
+  account. Only the one file name each picture has is served (no leading
+  zeros, a letter the rule above can give); anything else is a `404`. The
+  SVG has no script, style element or external reference, and the letter is
+  a character reference. `Cache-Control: public, max-age=31536000,
+  immutable` (a new drawing gets a new version in the path) and
+  `Cross-Origin-Resource-Policy: cross-origin`, since clients show it on
+  their own origin; no cookie. The fonts are the viewer's system fonts, so
+  every script draws.
+
 ### OIDC (per issuer, prefix `P`)
 
 | Method | Path | Notes |
@@ -789,7 +822,8 @@ one value, an array otherwise); `sub` is the client id for
 `client_credentials`. ID token (`typ: JWT`, RS256 unless the client chose
 ES256, as long-lived as an access token): `iss sub aud exp iat auth_time nonce
 sid amr acr azp at_hash` plus `email email_verified` (scope `email`) and `name
-given_name family_name picture locale` (scope `profile`). Staff issuer only,
+given_name family_name picture locale` (scope `profile`; `picture` falls back
+to the letter avatar, see "Letter avatars"). Staff issuer only,
 scope `roles` (Grafana, the admin console): a `roles` claim (array) in the
 ID token, the access token and userinfo, read from the user's
 `metadata.roles` at issuance; values that aren't `^[a-z0-9][a-z0-9_.:-]{0,63}$`
@@ -953,7 +987,8 @@ need a token too, then answer 404.
 
 Bodies are JSON in camelCase. A user: `{id, email, emailVerified, name,
 givenName, familyName, picture, locale, status, metadata, createdAt,
-updatedAt, deletedAt}`; a session: `{id, userId, active, factors, authTime,
+updatedAt, deletedAt}`, `picture` being the letter avatar when the user has
+none of their own ("Letter avatars"); a session: `{id, userId, active, factors, authTime,
 createdAt, lastSeenAt, idleExpiresAt, absoluteExpiresAt, revokedAt, ip,
 userAgent}`; an event: `{id, at, kind, userId, data}` (`id` a number;
 `pagination.cursor` the page's last id as a string, `null` for an empty

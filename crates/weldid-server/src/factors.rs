@@ -166,7 +166,7 @@ async fn record_change_in(
         .append_outbox_event(
             &mut *tx,
             user.issuer,
-            &crate::account::user_event("user.updated", user, now),
+            &crate::account::user_event("user.updated", user, &state.config.public_url, now),
         )
         .await?;
     Ok(())

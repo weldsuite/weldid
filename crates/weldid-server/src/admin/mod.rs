@@ -298,8 +298,9 @@ pub fn timestamp(at: OffsetDateTime) -> Value {
     at.format(&Rfc3339).map_or(Value::Null, Value::from)
 }
 
-/// A user as the admin API (and the outbox) shows it.
-pub fn user_json(user: &User) -> Value {
+/// A user as the admin API (and the outbox) shows it. `picture` is the
+/// user's own, else their letter avatar on `public_url`.
+pub fn user_json(user: &User, public_url: &str) -> Value {
     json!({
         "id": user.id.as_str(),
         "email": user.email,
@@ -307,7 +308,7 @@ pub fn user_json(user: &User) -> Value {
         "name": user.name,
         "givenName": user.given_name,
         "familyName": user.family_name,
-        "picture": user.picture_url,
+        "picture": crate::avatar::picture(user, public_url),
         "locale": user.locale.map(Locale::as_str),
         "status": user.status.as_str(),
         "metadata": user.metadata,

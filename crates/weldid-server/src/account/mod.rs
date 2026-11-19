@@ -129,17 +129,18 @@ pub async fn require_recent(
 }
 
 /// The `user.updated` / `user.created` / `user.email_changed` outbox event
-/// of `user` (its admin API representation).
+/// of `user` (its admin API representation, `picture` on `public_url`).
 pub fn user_event(
     kind: &str,
     user: &weldid_store::users::User,
+    public_url: &str,
     at: OffsetDateTime,
 ) -> NewOutboxEvent {
     NewOutboxEvent {
         at,
         kind: kind.to_owned(),
         user_id: Some(user.id.clone()),
-        data: crate::admin::user_json(user),
+        data: crate::admin::user_json(user, public_url),
     }
 }
 

@@ -227,7 +227,11 @@ pub async fn unlink(
             )
             .await?;
         store
-            .append_outbox_event(&mut *tx, issuer, &user_event("user.updated", user, now))
+            .append_outbox_event(
+                &mut *tx,
+                issuer,
+                &user_event("user.updated", user, &state.config.public_url, now),
+            )
             .await?;
     }
     tx.commit().await.map_err(StoreError::from)?;
