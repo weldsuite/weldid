@@ -5020,6 +5020,7 @@ name = "weldid"
 version = "0.1.0-alpha.1"
 dependencies = [
  "clap",
+ "serde_json",
  "time",
  "tokio",
  "tracing",

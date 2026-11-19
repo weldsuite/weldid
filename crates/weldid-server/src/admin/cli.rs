@@ -3,12 +3,14 @@
 //! as the admin API) and `check-config`. The binary parses arguments and
 //! calls these.
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use weldid_core::Issuer;
 use weldid_core::config::Config;
 use weldid_core::email::NormalizedEmail;
 use weldid_core::ids::{SessionId, UserId};
+use weldid_core::locale::Locale;
 use weldid_core::password::{PasswordHasher, PasswordParams};
 use weldid_store::audit::NewAuditEvent;
 use weldid_store::outbox::NewOutboxEvent;
@@ -26,6 +28,8 @@ pub enum CliError {
     NotFound,
     #[error("a user with that email address exists")]
     EmailTaken,
+    #[error("a user with that id exists with another email address, or was deleted")]
+    IdTaken,
     #[error("{0}")]
     Invalid(&'static str),
     #[error("database: {0}")]
@@ -144,6 +148,134 @@ pub async fn create_user(
     Ok(user)
 }
 
+/// One account to import (`weldid admin user import`: one JSON object per
+/// line), from an earlier provider. `id` is its id there, which WeldID
+/// keeps as the user's id and so as the subject of its tokens: Zitadel's
+/// decimal ids ([`weldid_core::ids::is_imported_user_id`]), or a `usr_` id.
+/// `name` is the full name; without it, the given and family names make it.
+/// `picture` is kept when it is an https URL, so the applications' copy of
+/// it (which WeldID's `user.created` event refreshes) stays the same.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ImportedAccount {
+    pub id: String,
+    pub email: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub given_name: Option<String>,
+    #[serde(default)]
+    pub family_name: Option<String>,
+    /// A language tag (`nl`, `en-GB`); one WeldID doesn't speak is dropped.
+    #[serde(default)]
+    pub locale: Option<String>,
+    /// An https URL; anything else is dropped.
+    #[serde(default)]
+    pub picture: Option<String>,
+}
+
+/// What importing one account did.
+#[derive(Debug)]
+pub enum ImportOutcome {
+    /// Created (or, in a dry run, would be).
+    Imported,
+    /// A live user with this id and email is there already (an earlier run).
+    AlreadyThere,
+}
+
+/// Imports one account under its own id: no password and an unverified
+/// address, as `create_user` (the person signs in with an email code or sets
+/// a password with "forgot password", either of which proves the address).
+/// `account_imported` in the audit log, `user.created` in the outbox.
+/// Running it again for the same account changes nothing. A dry run checks
+/// the same and writes nothing.
+pub async fn import_user(
+    store: &Store,
+    issuer: Issuer,
+    public_url: &str,
+    account: &ImportedAccount,
+    dry_run: bool,
+    now: OffsetDateTime,
+) -> Result<ImportOutcome, CliError> {
+    let id = UserId::parse(account.id.trim()).ok_or(CliError::Invalid(
+        "id is neither a user id (usr_…) nor an imported provider's (6 to 32 digits)",
+    ))?;
+    let email = NormalizedEmail::parse(&account.email)
+        .map_err(|_| CliError::Invalid("email is not a valid email address"))?;
+    let clean = |raw: Option<&str>| {
+        clean_name(raw.unwrap_or(""), false)
+            .map_err(|_| CliError::Invalid("a name must be at most 100 printable characters"))
+    };
+    let given = clean(account.given_name.as_deref())?;
+    let family = clean(account.family_name.as_deref())?;
+    let name = match clean(account.name.as_deref())? {
+        Some(name) => name,
+        None => crate::signin::full_name(given.as_deref(), family.as_deref()),
+    };
+    let locale = account.locale.as_deref().and_then(Locale::parse_tag);
+    let picture = account
+        .picture
+        .as_deref()
+        .map(str::trim)
+        .filter(|picture| super::users::is_usable_picture(picture))
+        .map(str::to_owned);
+
+    if let Some(existing) = store.find_user_by_id(issuer, &id).await? {
+        return if existing.email_normalized == email.normalized {
+            Ok(ImportOutcome::AlreadyThere)
+        } else {
+            Err(CliError::IdTaken)
+        };
+    }
+    if store
+        .find_user_by_email(issuer, &email.normalized)
+        .await?
+        .is_some()
+    {
+        return Err(CliError::EmailTaken);
+    }
+    if dry_run {
+        return Ok(ImportOutcome::Imported);
+    }
+    let new = NewUser {
+        id,
+        email: email.display,
+        email_normalized: email.normalized,
+        email_verified_at: None,
+        name,
+        given_name: given,
+        family_name: family,
+        picture_url: picture,
+        locale,
+        password_hash: None,
+        metadata: json!({}),
+    };
+    let mut tx = store.begin().await?;
+    let user = match store.create_user(&mut *tx, issuer, &new, now).await {
+        Ok(user) => user,
+        Err(StoreError::EmailTaken) => return Err(CliError::EmailTaken),
+        // The id of a deleted user, or of the other issuer's.
+        Err(StoreError::Conflict { .. }) => return Err(CliError::IdTaken),
+        Err(error) => return Err(error.into()),
+    };
+    store
+        .append_audit_event(
+            &mut *tx,
+            issuer,
+            &audit("account_imported", &user.id, now, json!({ "via": "cli" })),
+        )
+        .await?;
+    store
+        .append_outbox_event(
+            &mut *tx,
+            issuer,
+            &user_event("user.created", &user, public_url, now),
+        )
+        .await?;
+    tx.commit().await.map_err(StoreError::from)?;
+    Ok(ImportOutcome::Imported)
+}
+
 /// The live user `user` names.
 pub async fn find_user(store: &Store, issuer: Issuer, user: &UserRef) -> Result<User, CliError> {
     let found = match user {
@@ -153,7 +285,9 @@ pub async fn find_user(store: &Store, issuer: Issuer, user: &UserRef) -> Result<
             store.find_user_by_email(issuer, &email.normalized).await?
         }
         UserRef::Id(id) => {
-            let id = UserId::parse(id).ok_or(CliError::Invalid("--id is not a user id (usr_…)"))?;
+            let id = UserId::parse(id).ok_or(CliError::Invalid(
+                "--id is not a user id (usr_…, or an imported provider's digits)",
+            ))?;
             store.find_user_by_id(issuer, &id).await?
         }
     };

@@ -8,6 +8,7 @@
 //! weldid keys rotate --config weldid.toml [--issuer platform|staff]
 //! weldid admin user create --config weldid.toml --email ada@example.com --name "Ada Lovelace"
 //! weldid admin user disable|enable|revoke-sessions --config weldid.toml (--email … | --id usr_…)
+//! weldid admin user import --config weldid.toml [--dry-run] < accounts.jsonl
 //! weldid admin staff add --config weldid.toml --email … --name … [--roles a,b]
 //! ```
 //!
@@ -16,7 +17,7 @@
 //! stderr, as JSON unless `--log-format text`; `RUST_LOG` filters them
 //! (default `info`). Command output goes to stdout.
 
-use std::io::Write as _;
+use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -26,7 +27,9 @@ use weldid_core::Issuer;
 use weldid_core::clock::{Clock, SystemClock};
 use weldid_core::config::Config;
 use weldid_core::crypto::Sealer;
-use weldid_server::admin::cli::{self, CliError, NewAccount, UserRef};
+use weldid_server::admin::cli::{
+    self, CliError, ImportOutcome, ImportedAccount, NewAccount, UserRef,
+};
 use weldid_server::keys::KeyManager;
 use weldid_store::Store;
 
@@ -42,7 +45,8 @@ pub mod exit {
     pub const FAILURE: u8 = 3;
     /// No user matched `--email` / `--id`.
     pub const NOT_FOUND: u8 = 4;
-    /// A user with that email address exists.
+    /// A user with that email address (or, on import, that id) exists; or
+    /// an import refused at least one account.
     pub const CONFLICT: u8 = 5;
 }
 
@@ -196,6 +200,23 @@ pub enum UserCommand {
     Enable(UserTarget),
     /// Revoke every session and refresh token of a user.
     RevokeSessions(UserTarget),
+    /// Import accounts from an earlier provider, one JSON object per line
+    /// on stdin: {"id", "email", "name"?, "givenName"?, "familyName"?,
+    /// "locale"?, "picture"?}. Each keeps its id (Zitadel's digits), so the subject the
+    /// applications know stays the same. No password, address unverified:
+    /// people sign in with an email code or set a password with "forgot
+    /// password". Prints one line per account (its id, never its email) and
+    /// a count; running it again skips what is there. Exit 5 if any account
+    /// was refused.
+    Import {
+        #[command(flatten)]
+        config: ConfigArg,
+        #[arg(long, value_enum, default_value_t = IssuerArg::Platform)]
+        issuer: IssuerArg,
+        /// Check every account and print what would happen; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -261,7 +282,7 @@ fn cli_failure(error: &CliError) -> u8 {
     err(&format!("error: {error}"));
     match error {
         CliError::NotFound => exit::NOT_FOUND,
-        CliError::EmailTaken => exit::CONFLICT,
+        CliError::EmailTaken | CliError::IdTaken => exit::CONFLICT,
         CliError::Invalid(_) => exit::USAGE,
         CliError::Store(_) => exit::FAILURE,
     }
@@ -372,6 +393,18 @@ async fn admin(command: AdminCommand, now: time::OffsetDateTime) -> Result<(), u
             Ok(())
         }
         AdminCommand::User {
+            command:
+                UserCommand::Import {
+                    config,
+                    issuer,
+                    dry_run,
+                },
+        } => {
+            let config = load_config(&config.config)?;
+            let store = connect(&config).await?;
+            import(&store, issuer.into(), &config.public_url, dry_run, now).await
+        }
+        AdminCommand::User {
             command: UserCommand::Disable(target),
         } => set_active(&target, false, now).await,
         AdminCommand::User {
@@ -415,6 +448,78 @@ async fn admin(command: AdminCommand, now: time::OffsetDateTime) -> Result<(), u
             out(user.id.as_str());
             Ok(())
         }
+    }
+}
+
+/// `admin user import`: every line of stdin, each on its own (one refused
+/// account doesn't stop the rest). A database failure stops the run; what
+/// it imported stays, and running it again goes on from there.
+async fn import(
+    store: &weldid_store::Store,
+    issuer: Issuer,
+    public_url: &str,
+    dry_run: bool,
+    now: time::OffsetDateTime,
+) -> Result<(), u8> {
+    let (mut imported, mut there, mut refused) = (0_u32, 0_u32, 0_u32);
+    for (index, line) in std::io::stdin().lock().lines().enumerate() {
+        let number = index + 1;
+        let line = line.map_err(|error| {
+            err(&format!("error: reading line {number}: {error}"));
+            exit::FAILURE
+        })?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let account: ImportedAccount = match serde_json::from_str(&line) {
+            Ok(account) => account,
+            Err(error) => {
+                // A missing or unknown field is named; any other message
+                // could quote a value (an email address), so only its kind.
+                let message = error.to_string();
+                let why = if message.starts_with("missing field")
+                    || message.starts_with("unknown field")
+                {
+                    message
+                } else {
+                    format!("{:?} error at column {}", error.classify(), error.column())
+                };
+                out(&format!("refused line {number}: not an account: {why}"));
+                refused += 1;
+                continue;
+            }
+        };
+        let id = account.id.trim().to_owned();
+        match cli::import_user(store, issuer, public_url, &account, dry_run, now).await {
+            Ok(ImportOutcome::Imported) => {
+                out(&format!(
+                    "{} {id}",
+                    if dry_run { "would import" } else { "imported" }
+                ));
+                imported += 1;
+            }
+            Ok(ImportOutcome::AlreadyThere) => {
+                out(&format!("already there {id}"));
+                there += 1;
+            }
+            Err(CliError::Store(error)) => {
+                err(&format!("error: line {number} ({id}): {error}"));
+                return Err(exit::FAILURE);
+            }
+            Err(error) => {
+                out(&format!("refused line {number} ({id}): {error}"));
+                refused += 1;
+            }
+        }
+    }
+    out(&format!(
+        "{imported} {}, {there} already there, {refused} refused",
+        if dry_run { "to import" } else { "imported" }
+    ));
+    if refused > 0 {
+        Err(exit::CONFLICT)
+    } else {
+        Ok(())
     }
 }
 
@@ -631,6 +736,32 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn admin_user_import_takes_a_dry_run() {
+        let cli = parse(&["admin", "user", "import", "--config", "w.toml", "--dry-run"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Admin {
+                command: AdminCommand::User {
+                    command: UserCommand::Import {
+                        issuer: IssuerArg::Platform,
+                        dry_run: true,
+                        ..
+                    }
+                }
+            }
+        ));
+        let cli = parse(&["admin", "user", "import", "--config", "w.toml"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Admin {
+                command: AdminCommand::User {
+                    command: UserCommand::Import { dry_run: false, .. }
+                }
+            }
+        ));
     }
 
     #[test]

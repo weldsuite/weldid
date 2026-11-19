@@ -255,3 +255,166 @@ async fn admin_staff_add_creates_a_staff_user_who_sets_a_password_by_reset() {
         Err(CliError::Invalid(_))
     ));
 }
+
+fn imported(id: &str, email: &str) -> cli::ImportedAccount {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "email": email,
+        "givenName": "Ada",
+        "familyName": "Lovelace",
+        "locale": "nl-NL",
+        "picture": "https://cdn.example.com/ada.png",
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn admin_user_import_keeps_the_earlier_provider_s_id() {
+    use cli::ImportOutcome;
+    let app = TestApp::new().await;
+    let store = app.store();
+    let now = app.now();
+    let ada = imported("399437944839995706", "Ada@Example.com");
+
+    // A dry run checks and writes nothing.
+    assert!(matches!(
+        cli::import_user(store, P, URL, &ada, true, now).await,
+        Ok(ImportOutcome::Imported)
+    ));
+    assert!(
+        store
+            .find_user_by_email(P, "ada@example.com")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Imported under its own id, without a password, address unverified.
+    assert!(matches!(
+        cli::import_user(store, P, URL, &ada, false, now).await,
+        Ok(ImportOutcome::Imported)
+    ));
+    let user = store
+        .find_user_by_email(P, "ada@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(user.id.as_str(), "399437944839995706");
+    assert_eq!(user.name, "Ada Lovelace");
+    assert_eq!(
+        user.locale.map(weldid_core::locale::Locale::as_str),
+        Some("nl")
+    );
+    assert_eq!(
+        user.picture_url.as_deref(),
+        Some("https://cdn.example.com/ada.png")
+    );
+    assert!(user.password_hash.is_none() && user.email_verified_at.is_none());
+
+    // Again: nothing changes.
+    assert!(matches!(
+        cli::import_user(store, P, URL, &ada, false, now).await,
+        Ok(ImportOutcome::AlreadyThere)
+    ));
+    // The same id with another address, another id with the same address,
+    // an id of neither kind: refused.
+    assert!(matches!(
+        cli::import_user(
+            store,
+            P,
+            URL,
+            &imported("399437944839995706", "eve@example.com"),
+            false,
+            now
+        )
+        .await,
+        Err(CliError::IdTaken)
+    ));
+    assert!(matches!(
+        cli::import_user(
+            store,
+            P,
+            URL,
+            &imported("399437944839995707", "ADA@example.com"),
+            false,
+            now
+        )
+        .await,
+        Err(CliError::EmailTaken)
+    ));
+    for bad in ["12345", "usr_x", "39943794483999570x", ""] {
+        assert!(
+            matches!(
+                cli::import_user(store, P, URL, &imported(bad, "x@example.com"), false, now).await,
+                Err(CliError::Invalid(_))
+            ),
+            "{bad}"
+        );
+    }
+    // A picture that isn't an https URL is left out.
+    let mut plain = imported("399437944839995708", "plain@example.com");
+    plain.picture = Some("http://cdn.example.com/p.png".to_owned());
+    cli::import_user(store, P, URL, &plain, false, now)
+        .await
+        .unwrap();
+    let plain = store
+        .find_user_by_email(P, "plain@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(plain.picture_url.is_none());
+
+    // Unknown fields are refused, not ignored.
+    assert!(
+        serde_json::from_value::<cli::ImportedAccount>(serde_json::json!({
+            "id": "123456", "email": "x@example.com", "password": "secret",
+        }))
+        .is_err()
+    );
+
+    // The other commands find it by that id.
+    let found = cli::find_user(store, P, &UserRef::Id("399437944839995706".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(found.id, user.id);
+
+    // Its tokens name the same subject, which userinfo takes back.
+    let token = app
+        .mint_access_token(P, TestApp::PUBLIC_CLIENT, user.id.as_str(), "openid email")
+        .await;
+    let response = app
+        .client()
+        .request(
+            http::Request::get("/oauth/userinfo")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["sub"], "399437944839995706");
+
+    // The person signs in (an email code proves the address): the session
+    // is theirs, under the imported id.
+    let mut client = browser(&app);
+    app.sign_in_with(
+        &mut client,
+        P,
+        &user,
+        weldid_core::factor::FactorKind::EmailCode,
+    )
+    .await;
+    assert_eq!(client.get("/account").await.status, StatusCode::OK);
+
+    // user.created in the outbox, under the imported id.
+    let events = store.list_outbox_events_after(P, 0, 50).await.unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].kind, "user.created");
+    assert_eq!(
+        events[0]
+            .user_id
+            .as_ref()
+            .map(weldid_core::ids::UserId::as_str),
+        Some("399437944839995706")
+    );
+}
