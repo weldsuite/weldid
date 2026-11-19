@@ -3,6 +3,7 @@
 use serde_json::Value;
 use time::Duration;
 use weldid_core::Issuer;
+use weldid_core::avatar::Avatar;
 use weldid_server::keys::SigningAlg;
 use weldid_server::testing::TestApp;
 use weldid_server::tokens::{
@@ -179,6 +180,9 @@ async fn id_tokens_follow_the_scope_and_the_clients_algorithm() {
         .claims;
     assert_eq!(claims.name.as_deref(), Some("Test User"));
     assert_eq!(claims.given_name.as_deref(), Some("Test"));
+    // No picture of her own: her letter avatar.
+    let avatar = Avatar::of(ada.id.as_str(), Some("Test"), "Test User", &ada.email).unwrap();
+    assert_eq!(claims.picture, Some(avatar.url(TestApp::PUBLIC_URL)));
     assert_eq!(claims.email, None);
     assert_eq!(claims.nonce, None);
     assert_eq!(claims.at_hash, None);

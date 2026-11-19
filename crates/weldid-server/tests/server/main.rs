@@ -12,6 +12,7 @@
 mod account_pages;
 mod admin_api;
 mod advisories;
+mod avatars;
 mod cli_ops;
 mod clients;
 mod complete;

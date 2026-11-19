@@ -12,6 +12,8 @@ use weldid_store::users::UserStatus;
 
 use crate::signin_support::{P, S, browser};
 
+const URL: &str = TestApp::PUBLIC_URL;
+
 fn env(name: &str) -> Option<String> {
     TestApp::test_env().get(name).cloned()
 }
@@ -89,19 +91,22 @@ async fn admin_user_commands() {
         name: "Grace  Brewster Hopper".to_owned(),
         roles: Vec::new(),
     };
-    let grace = cli::create_user(store, P, &account, now).await.unwrap();
+    let grace = cli::create_user(store, P, URL, &account, now)
+        .await
+        .unwrap();
     assert_eq!(grace.email_normalized, "grace@example.com");
     assert_eq!(grace.given_name.as_deref(), Some("Grace"));
     assert_eq!(grace.family_name.as_deref(), Some("Brewster Hopper"));
     assert!(grace.password_hash.is_none() && grace.email_verified_at.is_none());
     assert!(matches!(
-        cli::create_user(store, P, &account, now).await,
+        cli::create_user(store, P, URL, &account, now).await,
         Err(CliError::EmailTaken)
     ));
     assert!(matches!(
         cli::create_user(
             store,
             P,
+            URL,
             &NewAccount {
                 email: "nope".to_owned(),
                 ..account.clone()
@@ -124,12 +129,12 @@ async fn admin_user_commands() {
     .await;
     assert_eq!(client.get("/account").await.status, StatusCode::OK);
     let by_email = UserRef::Email("grace@EXAMPLE.com".to_owned());
-    let disabled = cli::set_active(store, P, &by_email, false, now)
+    let disabled = cli::set_active(store, P, URL, &by_email, false, now)
         .await
         .unwrap();
     assert_eq!(disabled.status, UserStatus::Disabled);
     assert_eq!(client.get("/account").await.location(), Some("/login"));
-    let enabled = cli::set_active(store, P, &UserRef::Id(grace.id.to_string()), true, now)
+    let enabled = cli::set_active(store, P, URL, &UserRef::Id(grace.id.to_string()), true, now)
         .await
         .unwrap();
     assert_eq!(enabled.status, UserStatus::Active);
@@ -152,6 +157,7 @@ async fn admin_user_commands() {
         cli::set_active(
             store,
             P,
+            URL,
             &UserRef::Email("nobody@example.com".to_owned()),
             false,
             now
@@ -164,7 +170,7 @@ async fn admin_user_commands() {
         Err(CliError::NotFound)
     ));
     assert!(matches!(
-        cli::set_active(store, P, &UserRef::Id("usr_x".to_owned()), true, now).await,
+        cli::set_active(store, P, URL, &UserRef::Id("usr_x".to_owned()), true, now).await,
         Err(CliError::Invalid(_))
     ));
 
@@ -195,6 +201,7 @@ async fn admin_staff_add_creates_a_staff_user_who_sets_a_password_by_reset() {
     let eve = cli::create_user(
         app.store(),
         S,
+        URL,
         &NewAccount {
             email: "eve@example.com".to_owned(),
             name: "Eve".to_owned(),
@@ -236,6 +243,7 @@ async fn admin_staff_add_creates_a_staff_user_who_sets_a_password_by_reset() {
         cli::create_user(
             app.store(),
             S,
+            URL,
             &NewAccount {
                 email: "bad@example.com".to_owned(),
                 name: "Bad".to_owned(),

@@ -7,7 +7,8 @@
 //! - ID token: a JWT, `typ: JWT`, RS256 unless the client chose ES256,
 //!   claims `iss sub aud exp iat auth_time nonce sid amr acr azp at_hash`,
 //!   plus `email email_verified` (scope `email`) and `name given_name
-//!   family_name picture locale` (scope `profile`).
+//!   family_name picture locale` (scope `profile`). `picture` is the user's
+//!   own, else their letter avatar ([`crate::avatar::picture`]).
 //! - Staff issuer, scope `roles`: a `roles` claim (array) in both, from the
 //!   user's `metadata.roles` ([`staff_roles`]).
 //! - `id_token_hint`: [`verify_id_token_hint`] (signature and issuer, not
@@ -317,8 +318,9 @@ pub fn at_hash(access_token: &str) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&digest[..16])
 }
 
-/// The identity claims a scope grants, from the user as stored.
-pub fn user_claims(user: &User, scope: &str) -> Map<String, Value> {
+/// The identity claims a scope grants, from the user as stored; `picture`
+/// falls back to the letter avatar on `public_url`.
+pub fn user_claims(user: &User, scope: &str, public_url: &str) -> Map<String, Value> {
     let scopes: Vec<&str> = scope.split(' ').collect();
     let mut claims = Map::new();
     if scopes.contains(&"email") {
@@ -335,7 +337,7 @@ pub fn user_claims(user: &User, scope: &str) -> Map<String, Value> {
         let optional = [
             ("given_name", user.given_name.clone()),
             ("family_name", user.family_name.clone()),
-            ("picture", user.picture_url.clone()),
+            ("picture", crate::avatar::picture(user, public_url)),
             (
                 "locale",
                 user.locale.map(|locale| locale.as_str().to_owned()),
@@ -358,7 +360,7 @@ pub async fn mint_id_token(
     request: &IdTokenRequest<'_>,
 ) -> Result<String, AppError> {
     let now = state.now();
-    let identity = user_claims(request.user, request.scope);
+    let identity = user_claims(request.user, request.scope, &state.config.public_url);
     let text = |name: &str| {
         identity
             .get(name)

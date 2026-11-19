@@ -162,7 +162,7 @@ pub async fn get(
 ) -> Result<Response, AdminError> {
     auth.require(&state, scope::USERS_READ)?;
     let user = find(&state, &id).await?;
-    Ok(data(&user_json(&user)))
+    Ok(data(&user_json(&user, &state.config.public_url)))
 }
 
 /// `GET /admin/v1/users?email=`: the user with this address (normalised as
@@ -182,7 +182,7 @@ pub async fn find_by_email(
             .await
             .map_err(AppError::from)?
             .into_iter()
-            .map(|user| user_json(&user))
+            .map(|user| user_json(&user, &state.config.public_url))
             .collect(),
         Err(_) => Vec::new(),
     };
@@ -242,14 +242,14 @@ pub async fn create(
         .append_outbox_event(
             &mut *tx,
             ADMIN_ISSUER,
-            &user_event("user.created", &user, now),
+            &user_event("user.created", &user, &state.config.public_url, now),
         )
         .await
         .map_err(AppError::from)?;
     tx.commit()
         .await
         .map_err(|error| AppError::from(StoreError::from(error)))?;
-    let mut response = data(&user_json(&user));
+    let mut response = data(&user_json(&user, &state.config.public_url));
     *response.status_mut() = StatusCode::CREATED;
     Ok(response)
 }
@@ -301,7 +301,7 @@ pub async fn update(
         && update.locale.is_none()
         && update.metadata.is_none();
     if unchanged {
-        return Ok(data(&user_json(&user)));
+        return Ok(data(&user_json(&user, &state.config.public_url)));
     }
     let now = state.now();
     let store = &state.store;
@@ -321,14 +321,14 @@ pub async fn update(
         .append_outbox_event(
             &mut *tx,
             ADMIN_ISSUER,
-            &user_event("user.updated", &updated, now),
+            &user_event("user.updated", &updated, &state.config.public_url, now),
         )
         .await
         .map_err(AppError::from)?;
     tx.commit()
         .await
         .map_err(|error| AppError::from(StoreError::from(error)))?;
-    Ok(data(&user_json(&updated)))
+    Ok(data(&user_json(&updated, &state.config.public_url)))
 }
 
 /// `DELETE /admin/v1/users/{id}`: 204.

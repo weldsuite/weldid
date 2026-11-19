@@ -137,7 +137,7 @@ pub async fn userinfo(
         }
     }
 
-    let mut body = user_claims(&user, &claims.scope);
+    let mut body = user_claims(&user, &claims.scope, &state.config.public_url);
     body.insert("sub".to_owned(), Value::from(user.id.as_str()));
     if let Some(roles) = staff_roles(issuer, &user, &claims.scope) {
         body.insert("roles".to_owned(), Value::from(roles));

@@ -1248,7 +1248,7 @@ async fn create_account(
         .append_outbox_event(
             &mut *tx,
             issuer,
-            &crate::account::user_event("user.created", &user, now),
+            &crate::account::user_event("user.created", &user, &state.config.public_url, now),
         )
         .await?;
     tx.commit().await.map_err(StoreError::from)?;
@@ -1327,7 +1327,7 @@ async fn link_identity(
         .append_outbox_event(
             &mut *tx,
             issuer,
-            &crate::account::user_event("user.updated", user, now),
+            &crate::account::user_event("user.updated", user, &state.config.public_url, now),
         )
         .await?;
     tx.commit().await.map_err(StoreError::from)?;
