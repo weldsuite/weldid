@@ -59,6 +59,7 @@ use crate::clients::{
     AuthMethodUsed, Client, ClientCredentials, ClientSource, authenticate_client,
 };
 use crate::error::{AppError, OAuthCode, OAuthError};
+use crate::middleware::client_ip::ClientIp;
 use crate::middleware::session::{CurrentIssuer, TOUCH_INTERVAL, assess_session};
 use crate::oidc::TOKEN_PATH;
 use crate::oidc::params::{Params, read_form};
@@ -121,7 +122,8 @@ pub async fn token(
         params.get("client_assertion"),
     );
     let endpoint = format!("{}{TOKEN_PATH}", state.issuer_url(issuer));
-    let authenticated = authenticate_client(&state, issuer, &credentials, &endpoint).await?;
+    let ip = ClientIp(ctx.ip).key();
+    let authenticated = authenticate_client(&state, issuer, &credentials, &endpoint, &ip).await?;
     let client = &authenticated.client;
 
     let grant = match params.get("grant_type") {

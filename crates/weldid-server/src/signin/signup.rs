@@ -26,8 +26,8 @@ use weldid_ui::{Errors, Page, Signup, VerifyEmail};
 
 use super::{
     FlowSpec, clean_name, code_minutes, create_flow, email_error, email_locale, full_name, ip_key,
-    is_rate_limited, load_auth_request, password_error, purpose, send_email, show, store_code,
-    store_decoy_code,
+    is_rate_limited, limit_code_send, load_auth_request, password_error, purpose, send_email, show,
+    store_code, store_decoy_code,
 };
 use crate::audit::Audit;
 use crate::error::AppError;
@@ -146,6 +146,19 @@ pub async fn submit(
         .rate_limit(Rule::SignUpPerIp, issuer, &ip_key(&ctx))
         .await
     {
+        if is_rate_limited(&error) {
+            return Ok(form_page(
+                StatusCode::TOO_MANY_REQUESTS,
+                Errors::form("err.rate_limited"),
+            ));
+        }
+        return Err(error);
+    }
+    // Every sign-up emails the address (its code, or "someone tried to sign
+    // up" when it has an account), so it counts against the address's code
+    // sends like any other code email: the same count for both branches, or
+    // sign-ups from many IPs would mail-bomb an address.
+    if let Err(error) = limit_code_send(&state, issuer, &valid.email.normalized).await {
         if is_rate_limited(&error) {
             return Ok(form_page(
                 StatusCode::TOO_MANY_REQUESTS,

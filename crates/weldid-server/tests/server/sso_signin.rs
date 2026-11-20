@@ -355,3 +355,66 @@ async fn the_staff_issuer_has_no_sso() {
     let state = app.state.user_state(Issuer::Staff, &staff).await.unwrap();
     assert!(!state.sso_required);
 }
+
+/// Rule 6: a link stands for its account only while that account's address
+/// is on a proven domain of the connection. Once Ada's address has moved off
+/// acme.com, Acme's IdP asserting her subject (with another acme.com
+/// address) doesn't sign in as Ada: the stale link goes, audited, and the
+/// asserted address gets its own account.
+#[tokio::test]
+async fn a_link_stands_only_while_its_account_is_on_the_connections_domains() {
+    let (idp, app) = sso_app().await;
+    connect(&app, &idp, ACME, "acme", "acme.com", json!({})).await;
+    let mut first = app.client();
+    let done = sso_sign_in(&app, &idp, &mut first, "ada@acme.com", "idp-ada").await;
+    assert_eq!(done.location(), Some("/account"), "{}", done.text());
+    let ada = app
+        .store()
+        .find_user_by_email(P, "ada@acme.com")
+        .await
+        .unwrap()
+        .unwrap();
+    // Ada's address moves off the connection's domain.
+    app.store()
+        .change_user_email(
+            app.store().pool(),
+            P,
+            &ada.id,
+            "ada@personal.example",
+            "ada@personal.example",
+            Some(app.now()),
+            app.now(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    // The IdP asserts Ada's subject with another address of its domain.
+    let mut browser = app.client();
+    let done = sso_sign_in(&app, &idp, &mut browser, "eve@acme.com", "idp-ada").await;
+    assert_eq!(done.location(), Some("/account"), "{}", done.text());
+    let account = browser.get("/account").await;
+    assert!(
+        account.text().contains("eve@acme.com"),
+        "{}",
+        account.text()
+    );
+    assert!(!account.text().contains("ada@personal.example"));
+    assert!(
+        app.store()
+            .list_linked_identities(P, &ada.id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the stale link is gone"
+    );
+    let events = app
+        .store()
+        .list_audit_events_for_user(P, &ada.id, 20)
+        .await
+        .unwrap();
+    assert!(
+        events.iter().any(|e| e.kind == "identity_unlinked"
+            && e.data["reason"] == "outside_the_connections_domains")
+    );
+}

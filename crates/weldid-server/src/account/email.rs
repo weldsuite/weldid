@@ -9,6 +9,7 @@ use axum::response::Response;
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::Value;
+use weldid_core::Issuer;
 use weldid_core::email::NormalizedEmail;
 use weldid_mail::AuthEmail;
 use weldid_store::StoreError;
@@ -103,6 +104,12 @@ pub async fn start(
             Errors::field("new_email", "err.email_same"),
         ));
     }
+    if leaves_enforced_sso(&state, issuer, &user.email_normalized, &email.normalized).await? {
+        return Ok(refuse(
+            StatusCode::FORBIDDEN,
+            Errors::field("new_email", "err.email_sso_enforced"),
+        ));
+    }
     if let Err(error) = limit_code_send(&state, issuer, &email.normalized).await {
         if is_rate_limited(&error) {
             return Ok(refuse(
@@ -147,6 +154,27 @@ pub async fn start(
         None,
         Errors::none(),
     ))
+}
+
+/// Whether changing the address `from` to `to` takes it away from an SSO
+/// connection that enforces SSO for it (rule 2): the person would then sign
+/// in with a password or a code, out of reach of the workspace's IdP and of
+/// its offboarding. Another address on a domain of the same connection
+/// stays with it.
+async fn leaves_enforced_sso(
+    state: &AppState,
+    issuer: Issuer,
+    from: &str,
+    to: &str,
+) -> Result<bool, AppError> {
+    let Some(current) = crate::sso::route_for(state, issuer, from).await? else {
+        return Ok(false);
+    };
+    if !current.enforce_sso {
+        return Ok(false);
+    }
+    let next = crate::sso::route_for(state, issuer, to).await?;
+    Ok(next.is_none_or(|next| next.id != current.id))
 }
 
 /// The signed-in user's `change_email` flow named by a form.
@@ -206,6 +234,27 @@ pub async fn verify(
     counted.passed(&state).await;
     consume(&state, &signed_in.session, &step.flow).await?;
     let old = signed_in.user.clone();
+    // Asked again: the connection may have started enforcing since the
+    // change began.
+    if leaves_enforced_sso(
+        &state,
+        issuer,
+        &old.email_normalized,
+        step.email_normalized(),
+    )
+    .await?
+    {
+        return Ok(overview_page(
+            &state,
+            &ctx,
+            &signed_in,
+            &old,
+            StatusCode::FORBIDDEN,
+            None,
+            "",
+            Errors::field("new_email", "err.email_sso_enforced"),
+        ));
+    }
     let Some(updated) = change_address(&state, &ctx, &signed_in, &step).await? else {
         // Another account has the address by now.
         return Ok(overview_page(

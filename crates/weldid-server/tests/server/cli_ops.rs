@@ -418,3 +418,74 @@ async fn admin_user_import_keeps_the_earlier_provider_s_id() {
         Some("399437944839995706")
     );
 }
+
+/// Clerk's ids (`user_` and base62) are imported as they are, so the
+/// subject a Clerk-era application knows stays the same. The person then
+/// signs in with an emailed code, which proves the address.
+#[tokio::test]
+async fn admin_user_import_takes_clerk_ids() {
+    use crate::signin_support::{code_for, flow_of, start_login};
+    let app = TestApp::new().await;
+    let store = app.store();
+    let clerk_id = "user_2NNEqL2nrIRdJ194ndJqAHwEfxC";
+    let grace = imported(clerk_id, "grace@example.com");
+    assert!(matches!(
+        cli::import_user(store, P, URL, &grace, false, app.now()).await,
+        Ok(cli::ImportOutcome::Imported)
+    ));
+    for bad in [
+        "user_2abc",
+        "user_2NNEqL2nrIRdJ194ndJqAHw-fxC",
+        "org_2NNEqL2nrIRdJ194ndJqAHwEfxC",
+    ] {
+        assert!(
+            matches!(
+                cli::import_user(
+                    store,
+                    P,
+                    URL,
+                    &imported(bad, "x@example.com"),
+                    false,
+                    app.now()
+                )
+                .await,
+                Err(CliError::Invalid(_))
+            ),
+            "{bad}"
+        );
+    }
+
+    let mut client = browser(&app);
+    let methods = start_login(&mut client, "", "grace@example.com").await;
+    let flow = flow_of(&methods);
+    client
+        .post_form("/login/code/send", &[("flow", &flow)])
+        .await;
+    let code = code_for(&app, "grace@example.com").await;
+    let done = client
+        .post_form("/login/code", &[("flow", &flow), ("code", &code)])
+        .await;
+    assert_eq!(done.location(), Some("/account"), "{}", done.text());
+    let user = store
+        .find_user_by_email(P, "grace@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(user.id.as_str(), clerk_id);
+    assert!(user.email_verified_at.is_some());
+
+    let token = app
+        .mint_access_token(P, TestApp::PUBLIC_CLIENT, clerk_id, "openid email")
+        .await;
+    let response = app
+        .client()
+        .request(
+            http::Request::get("/oauth/userinfo")
+                .header("authorization", format!("Bearer {token}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    assert_eq!(response.json()["sub"], clerk_id);
+}

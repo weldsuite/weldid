@@ -344,3 +344,80 @@ async fn metadata_fetches_are_rate_limited_per_ip() {
     assert_eq!(response.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(mock.hits("/oauth/one-more.json"), 0);
 }
+
+/// The token, revocation and logout endpoints also take a metadata
+/// document's URL as `client_id` and fetch it on a cache miss: those
+/// fetches count against the caller's IP like those of authorize, so
+/// made-up URLs there can't make WeldID fetch without limit (each URL would
+/// otherwise be a fresh bucket of the per-client rule).
+#[tokio::test]
+async fn metadata_fetches_from_token_revoke_and_logout_are_rate_limited_per_ip() {
+    let (_app, mock, mut browser) = setup().await;
+    browser.set_client_ip("203.0.113.51");
+    for i in 0..10 {
+        let (client_id, _) = document(&format!("/t/{i}.json"));
+        let token = browser
+            .post_form_raw(
+                "/oauth/token",
+                &[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", "wrt_x"),
+                    ("client_id", &client_id),
+                ],
+                &[],
+            )
+            .await;
+        assert_eq!(token.status, StatusCode::UNAUTHORIZED, "{}", token.text());
+        let (client_id, _) = document(&format!("/r/{i}.json"));
+        let revoke = browser
+            .post_form_raw(
+                "/oauth/revoke",
+                &[("token", "wrt_x"), ("client_id", &client_id)],
+                &[],
+            )
+            .await;
+        assert_eq!(revoke.status, StatusCode::UNAUTHORIZED, "{}", revoke.text());
+        let (client_id, _) = document(&format!("/l/{i}.json"));
+        let logout = browser
+            .get(&format!(
+                "/oauth/logout?client_id={}",
+                url::form_urlencoded::byte_serialize(client_id.as_bytes()).collect::<String>()
+            ))
+            .await;
+        assert_eq!(logout.status, StatusCode::BAD_REQUEST, "{}", logout.text());
+    }
+    // 30 fetches: the IP's budget is spent, whichever endpoint asks.
+    let (client_id, _) = document("/t/one-more.json");
+    let token = browser
+        .post_form_raw(
+            "/oauth/token",
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", "wrt_x"),
+                ("client_id", &client_id),
+            ],
+            &[],
+        )
+        .await;
+    assert_eq!(
+        token.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        token.text()
+    );
+    assert_eq!(mock.hits("/t/one-more.json"), 0);
+    let (client_id, _) = document("/l/one-more.json");
+    let logout = browser
+        .get(&format!(
+            "/oauth/logout?client_id={}",
+            url::form_urlencoded::byte_serialize(client_id.as_bytes()).collect::<String>()
+        ))
+        .await;
+    assert_eq!(
+        logout.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        logout.text()
+    );
+    assert_eq!(mock.hits("/l/one-more.json"), 0);
+}

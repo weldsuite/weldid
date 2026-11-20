@@ -34,6 +34,7 @@ use weldid_ui::{HiddenField, LogoutConfirm, Page};
 use crate::audit::Audit;
 use crate::clients::Client;
 use crate::error::AppError;
+use crate::middleware::client_ip::ClientIp;
 use crate::middleware::csrf::{check_origin, check_token};
 use crate::middleware::headers::{FormActionSources, form_action_source};
 use crate::middleware::session::{
@@ -76,10 +77,13 @@ fn bad_request(message: &'static str) -> AppError {
     AppError::bad_request("invalid_request", message)
 }
 
+/// `ip` is the caller's rate-limit key: a client id that names a metadata
+/// document not cached yet is fetched, and the fetch counts against it.
 async fn validate(
     state: &AppState,
     issuer: Issuer,
     params: &Params,
+    ip: &str,
 ) -> Result<LogoutRequest, AppError> {
     if !params.duplicated().is_empty() {
         return Err(bad_request("A parameter was sent more than once."));
@@ -104,7 +108,7 @@ async fn validate(
     };
     let client = match client_id {
         Some(id) => Some(
-            crate::registration::resolve_client(state, issuer, id, None)
+            crate::registration::resolve_client(state, issuer, id, Some(ip))
                 .await?
                 .ok_or_else(AppError::invalid_client_page)?,
         ),
@@ -162,8 +166,8 @@ async fn run(
     confirm: bool,
 ) -> Result<Response, AppError> {
     let issuer = issuer_of(&parts)?;
-    let request = validate(state, issuer, params).await?;
     let ctx = RequestCtx::from_request_parts(&mut parts, state).await?;
+    let request = validate(state, issuer, params, &ClientIp(ctx.ip).key()).await?;
     let OptionalBrowserSession(session) =
         OptionalBrowserSession::from_request_parts(&mut parts, state).await?;
     let Some(session) = session.filter(BrowserSession::is_signed_in) else {

@@ -44,10 +44,16 @@ pub enum Rule {
     CodeSendPerEmail,
     /// Sign-ups per client IP: 10 per hour.
     SignUpPerIp,
-    /// Token and revocation requests per client: 600 per minute, checked
-    /// before the client authenticates (every `client_secret_basic` request
-    /// costs an Argon2id verify).
+    /// Token and revocation requests per confidential client once it has
+    /// authenticated (a runaway job), and admin API requests per client: 600
+    /// per minute. Never counted for a client id nobody has proven: anyone
+    /// could spend a shared client's budget for everyone.
     TokenPerClient,
+    /// Token and revocation requests per client IP: 600 per minute, checked
+    /// before the client authenticates (a `client_secret_basic` or
+    /// `client_secret_post` request costs an Argon2id verify, a made-up
+    /// client id's too).
+    TokenPerIp,
     /// New anonymous browser sessions per client IP: 600 per hour (a page
     /// view without a cookie creates one).
     AnonymousSessionPerIp,
@@ -64,12 +70,13 @@ pub enum Rule {
 }
 
 impl Rule {
-    pub const ALL: [Rule; 9] = [
+    pub const ALL: [Rule; 10] = [
         Rule::SignInPerAccount,
         Rule::SignInPerIp,
         Rule::CodeSendPerEmail,
         Rule::SignUpPerIp,
         Rule::TokenPerClient,
+        Rule::TokenPerIp,
         Rule::AnonymousSessionPerIp,
         Rule::AuthorizePerIp,
         Rule::RegisterPerIp,
@@ -84,6 +91,7 @@ impl Rule {
             Rule::CodeSendPerEmail => "code_send_email",
             Rule::SignUpPerIp => "sign_up_ip",
             Rule::TokenPerClient => "token_client",
+            Rule::TokenPerIp => "token_ip",
             Rule::AnonymousSessionPerIp => "anonymous_session_ip",
             Rule::AuthorizePerIp => "authorize_ip",
             Rule::RegisterPerIp => "register_ip",
@@ -97,7 +105,7 @@ impl Rule {
             Rule::SignInPerAccount | Rule::SignUpPerIp => 10,
             Rule::SignInPerIp => 50,
             Rule::CodeSendPerEmail => 5,
-            Rule::TokenPerClient | Rule::AnonymousSessionPerIp => 600,
+            Rule::TokenPerClient | Rule::TokenPerIp | Rule::AnonymousSessionPerIp => 600,
             Rule::AuthorizePerIp => 300,
             Rule::RegisterPerIp => 20,
             Rule::MetadataFetchPerIp => 30,
@@ -111,7 +119,7 @@ impl Rule {
             | Rule::SignUpPerIp
             | Rule::AnonymousSessionPerIp
             | Rule::RegisterPerIp => Duration::hours(1),
-            Rule::TokenPerClient => Duration::minutes(1),
+            Rule::TokenPerClient | Rule::TokenPerIp => Duration::minutes(1),
             Rule::AuthorizePerIp | Rule::MetadataFetchPerIp => Duration::minutes(5),
         }
     }
@@ -131,6 +139,7 @@ impl Rule {
             | Rule::SignUpPerIp
             | Rule::RegisterPerIp => FailMode::Closed,
             Rule::TokenPerClient
+            | Rule::TokenPerIp
             | Rule::AnonymousSessionPerIp
             | Rule::AuthorizePerIp
             | Rule::MetadataFetchPerIp => FailMode::Open,
@@ -430,6 +439,9 @@ mod tests {
         assert_eq!(Rule::SignUpPerIp.limit(), 10);
         assert_eq!(Rule::TokenPerClient.limit(), 600);
         assert_eq!(Rule::TokenPerClient.window(), Duration::minutes(1));
+        assert_eq!(Rule::TokenPerIp.limit(), 600);
+        assert_eq!(Rule::TokenPerIp.window(), Duration::minutes(1));
+        assert_eq!(Rule::TokenPerIp.fail_mode(), FailMode::Open);
         for rule in [
             Rule::SignInPerAccount,
             Rule::SignInPerIp,

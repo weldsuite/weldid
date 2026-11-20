@@ -47,8 +47,8 @@ use weldid_mail::AuthEmail;
 use weldid_store::StoreError;
 use weldid_store::auth_requests::AuthRequest;
 use weldid_store::federation::{
-    FederationPurpose, FederationState, LINKED_IDENTITY_CONSTRAINT, NewFederationState,
-    NewLinkedIdentity,
+    FederationPurpose, FederationState, LINKED_IDENTITY_CONSTRAINT, LinkedIdentity,
+    NewFederationState, NewLinkedIdentity,
 };
 use weldid_store::flows::FlowKind;
 use weldid_store::outbox::NewOutboxEvent;
@@ -471,6 +471,45 @@ struct Outcome {
     linked: bool,
 }
 
+/// When the account `link` stands for has an address outside the proven
+/// domains of `connection`, drops the link (audited) and says so: the IdP
+/// no longer speaks for that account (rule 6).
+async fn dropped_off_its_domains(
+    state: &AppState,
+    ctx: &RequestCtx,
+    connection: &SsoConnection,
+    link: &LinkedIdentity,
+    user: &User,
+) -> Result<bool, AppError> {
+    let issuer = connection.issuer;
+    let domain = user
+        .email_normalized
+        .rsplit_once('@')
+        .map_or("", |(_, domain)| domain);
+    if state
+        .store
+        .is_verified_sso_domain_of(issuer, &connection.id, domain)
+        .await?
+    {
+        return Ok(false);
+    }
+    state
+        .store
+        .delete_linked_identity(state.store.pool(), issuer, &link.id, &link.user_id)
+        .await?;
+    Audit::new("identity_unlinked", state.now(), Some(ctx))
+        .user(&user.id)
+        .data(json!({
+            "provider": "sso",
+            "connectionId": connection.id.as_str(),
+            "tenantRef": connection.tenant_ref,
+            "reason": "outside_the_connections_domains",
+        }))
+        .record(state, issuer)
+        .await?;
+    Ok(true)
+}
+
 /// The account of a verified identity, then the sign-in.
 pub(super) async fn conclude(
     state: &AppState,
@@ -486,7 +525,12 @@ pub(super) async fn conclude(
     let disabled = || AppError::forbidden("account_disabled", "This account is disabled.");
     let mut outcome = None;
     // Linked already: by the IdP's own id of the person, so an address
-    // changed at the IdP keeps the link.
+    // changed at the IdP keeps the link. But the IdP speaks only for its
+    // connection's proven domains (rule 6): a link whose account has moved
+    // off them (its address changed, or the domain is no longer this
+    // connection's) stands for nobody any more. It goes, audited, and the
+    // sign-in goes on as an unlinked one, by the address the IdP asserts
+    // and the domain rule.
     if let Some(link) = state
         .store
         .find_linked_identity(
@@ -498,6 +542,9 @@ pub(super) async fn conclude(
         .await?
     {
         match state.store.find_user_by_id(issuer, &link.user_id).await? {
+            Some(user)
+                if is_active(&user)
+                    && dropped_off_its_domains(state, ctx, connection, &link, &user).await? => {}
             Some(user) if is_active(&user) => {
                 state
                     .store

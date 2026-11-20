@@ -16,6 +16,7 @@ use weldid_store::StoreError;
 use crate::audit::Audit;
 use crate::clients::{ClientCredentials, authenticate_client};
 use crate::error::{AppError, OAuthCode, OAuthError};
+use crate::middleware::client_ip::ClientIp;
 use crate::middleware::session::CurrentIssuer;
 use crate::oidc::REVOKE_PATH;
 use crate::oidc::params::read_form;
@@ -47,9 +48,15 @@ pub async fn revoke(
         params.get("client_assertion"),
     );
     let endpoint = format!("{}{REVOKE_PATH}", state.issuer_url(issuer));
-    let client = authenticate_client(&state, issuer, &credentials, &endpoint)
-        .await?
-        .client;
+    let client = authenticate_client(
+        &state,
+        issuer,
+        &credentials,
+        &endpoint,
+        &ClientIp(ctx.ip).key(),
+    )
+    .await?
+    .client;
     let token = params
         .get("token")
         .ok_or_else(|| AppError::oauth(OAuthCode::InvalidRequest, "token is required."))?;

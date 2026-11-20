@@ -30,8 +30,8 @@ use weldid_ui::{Errors, Forgot, Page, Reset};
 use super::login::FlowForm;
 use super::{
     FlowSpec, Step, active_user_by_email, after_bind, check_code, code_errors, code_minutes,
-    consume, create_flow, email_error, email_locale, expired, is_rate_limited, limit_code_send,
-    limit_credential_check, load_auth_request, load_step, mark_verified, password_error, purpose,
+    consume, create_flow, email_error, email_locale, expired, is_rate_limited, limit_code_check,
+    limit_code_send, load_auth_request, load_step, mark_verified, password_error, purpose,
     record_failure, send_email, show, step_path, store_code, store_decoy_code,
 };
 use crate::audit::Audit;
@@ -277,7 +277,15 @@ pub async fn submit(
     if weldid_core::codes::normalize_input(&form.code).is_empty() {
         return Ok(page(StatusCode::BAD_REQUEST, code_errors(None)));
     }
-    let counted = match limit_credential_check(&state, issuer, &ctx, step.email_normalized()).await
+    let counted = match limit_code_check(
+        &state,
+        issuer,
+        &ctx,
+        step.email_normalized(),
+        &step.flow,
+        purpose::RESET_PASSWORD,
+    )
+    .await
     {
         Ok(counted) => counted,
         Err(error) if is_rate_limited(&error) => {

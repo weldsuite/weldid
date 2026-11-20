@@ -79,7 +79,7 @@ use super::login::{CodeForm, FlowForm};
 use super::{
     FLOW_LIFETIME, FlowSpec, Step, after_bind, check_code, clean_name, code_errors, code_minutes,
     consume, create_flow, email_locale, full_name, ip_key, is_active, is_rate_limited,
-    limit_code_send, limit_credential_check, load_auth_request, load_step, record_failure,
+    limit_code_check, limit_code_send, load_auth_request, load_step, record_failure,
     reload_auth_request, send_email, show, step_path, store_code, store_decoy_code,
 };
 use crate::account::device::Device;
@@ -1616,7 +1616,15 @@ pub async fn verify(
     if weldid_core::codes::normalize_input(&form.code).is_empty() {
         return Ok(page(StatusCode::BAD_REQUEST, code_errors(None)));
     }
-    let counted = match limit_credential_check(&state, issuer, &ctx, step.email_normalized()).await
+    let counted = match limit_code_check(
+        &state,
+        issuer,
+        &ctx,
+        step.email_normalized(),
+        &step.flow,
+        CODE_PURPOSE,
+    )
+    .await
     {
         Ok(counted) => counted,
         Err(error) if is_rate_limited(&error) => {
@@ -1714,7 +1722,12 @@ pub async fn verify(
         if !waiting {
             return Err(super::expired(issuer));
         }
-        super::mark_verified(&state, &ctx, &owner, step.email_normalized(), now).await?;
+        // As on the sign-in page: the code is all this browser proved, so a
+        // never-verified account loses a password someone else may have
+        // chosen before the identity waits to be linked to it.
+        let owner =
+            super::verify_by_code(&state, &ctx, &session, &owner, step.email_normalized(), now)
+                .await?;
         let bound = bind_user(&state, &session, &owner, FactorKind::EmailCode).await?;
         return after_bind(&state, &ctx, &bound, &owner, FactorKind::EmailCode, ar_id).await;
     }

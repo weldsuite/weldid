@@ -301,7 +301,7 @@ async fn apple_finish_from_another_session_is_refused() {
     let started = start_sign_in(&mut client, "apple").await;
     let code = idp.approve(
         &started,
-        &Person::new("apple.002", "eve@example.com", true),
+        &Person::new("apple.002", "eve@icloud.com", true),
         app.now().unix_timestamp(),
     );
     let binding = client.cookie(FED_COOKIE).unwrap().to_owned();
@@ -321,11 +321,11 @@ async fn apple_finish_from_another_session_is_refused() {
     assert_eq!(other.get("/account").await.status, StatusCode::SEE_OTHER);
     let mut cookieless = browser(&app);
     assert!(is_refused(&cookieless.get(&finish).await));
-    assert_eq!(user_count(&app, "eve@example.com").await, 0);
+    assert_eq!(user_count(&app, "eve@icloud.com").await, 0);
     // The browser that started it still finishes.
     let done = client.get(&finish).await;
     assert_eq!(done.status, StatusCode::SEE_OTHER, "{}", done.text());
-    assert_eq!(user_count(&app, "eve@example.com").await, 1);
+    assert_eq!(user_count(&app, "eve@icloud.com").await, 1);
 }
 
 #[tokio::test]
