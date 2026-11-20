@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use time::OffsetDateTime;
+use tokio::sync::Semaphore;
 use weldid_core::Issuer;
 use weldid_core::assessment::UserState;
 use weldid_core::clock::Clock;
@@ -120,6 +121,10 @@ pub struct AppState {
     pub clock: Arc<dyn Clock>,
     /// Argon2id; clones share the dummy hash.
     pub passwords: PasswordHasher,
+    /// Permits for Argon2id runs ([`ARGON2_CONCURRENCY`]): every hash and
+    /// verify takes one, so their memory stays bounded however many
+    /// requests ask at once.
+    pub argon2_slots: Arc<Semaphore>,
     /// AES-256-GCM under the master key (signing keys; later TOTP secrets).
     pub sealer: Sealer,
     pub clients: Arc<ClientRegistry>,
@@ -149,6 +154,16 @@ impl std::fmt::Debug for AppState {
             .finish_non_exhaustive()
     }
 }
+
+/// How many Argon2id hashes and verifies run at once, per replica. Each
+/// holds the hasher's memory cost (19 MiB with OWASP's parameters) for its
+/// whole run, and anyone can start one: a sign-in with any address, or the
+/// token endpoint with any client id and secret. Without a cap, a burst of
+/// such requests multiplies that memory past the pod's limit and the
+/// replica is killed, sign-in with it; with the cap a burst waits its turn
+/// (and the request time limit ends what waits too long). Eight runs hold
+/// about 150 MiB.
+pub const ARGON2_CONCURRENCY: usize = 8;
 
 /// `#rgb` as `#rrggbb` (the config accepts both, the UI wants the long
 /// form).
@@ -266,6 +281,7 @@ impl AppState {
             limiter,
             clock,
             passwords,
+            argon2_slots: Arc::new(Semaphore::new(ARGON2_CONCURRENCY)),
             sealer,
             clients: Arc::new(clients),
             codes,
@@ -323,12 +339,18 @@ impl AppState {
     /// Verifies a password against a PHC hash on a blocking thread (Argon2id
     /// takes tens of milliseconds). With no hash (unknown user, no
     /// password) it runs the dummy verify and returns false, so both cost
-    /// the same.
+    /// the same. It waits for one of the [`ARGON2_CONCURRENCY`] permits
+    /// first.
     pub async fn verify_password(&self, password: &str, phc: Option<&str>) -> bool {
+        let Ok(permit) = self.argon2_slots.clone().acquire_owned().await else {
+            return false;
+        };
         let hasher = self.passwords.clone();
         let password = Zeroizing::new(password.to_owned());
         let phc = phc.map(str::to_owned);
         tokio::task::spawn_blocking(move || {
+            // Held until the run is done, even when the request is gone.
+            let _permit = permit;
             if let Some(phc) = phc {
                 hasher.verify(&password, &phc)
             } else {
@@ -340,14 +362,24 @@ impl AppState {
         .unwrap_or(false)
     }
 
-    /// Hashes a new password on a blocking thread.
+    /// Hashes a new password on a blocking thread, with one of the
+    /// [`ARGON2_CONCURRENCY`] permits.
     pub async fn hash_password(&self, password: &str) -> Result<String, AppError> {
+        let permit = self
+            .argon2_slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|error| AppError::internal(&error))?;
         let hasher = self.passwords.clone();
         let password = Zeroizing::new(password.to_owned());
-        tokio::task::spawn_blocking(move || hasher.hash(&password))
-            .await
-            .map_err(|error| AppError::internal(&error))?
-            .map_err(AppError::from)
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            hasher.hash(&password)
+        })
+        .await
+        .map_err(|error| AppError::internal(&error))?
+        .map_err(AppError::from)
     }
 
     /// Renders `email` in `locale` with the install's brand and hands it to

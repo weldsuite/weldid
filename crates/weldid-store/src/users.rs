@@ -285,6 +285,43 @@ impl Store {
         Ok(done.rows_affected() == 1)
     }
 
+    /// Verifies an address that was never verified and drops the account's
+    /// password, in one statement, while the address is still
+    /// `email_normalized`. Such an account was never proven by the
+    /// address's owner, so its password was chosen by whoever signed it up,
+    /// who may not be the owner (pre-account takeover). `Some(true)` when a
+    /// password was dropped, `Some(false)` when there was none, `None` when
+    /// nothing changed: the address was verified already, or the user or
+    /// the address doesn't match.
+    pub async fn claim_unverified_user<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        id: &UserId,
+        email_normalized: &str,
+        at: OffsetDateTime,
+    ) -> Result<Option<bool>> {
+        // `old` is read from the statement's snapshot: the values before
+        // this update. A parallel claim waits for the row lock, then finds
+        // the address verified and changes nothing.
+        let had_password = sqlx::query_scalar::<_, bool>(
+            "update users u set email_verified_at = $4, updated_at = $4, password_hash = null,
+                 password_changed_at = case when old.had then $4 else u.password_changed_at end
+             from (select id, password_hash is not null as had from users
+                   where id = $1 and issuer = $2) old
+             where u.id = old.id and u.issuer = $2 and u.email_normalized = $3
+                 and u.deleted_at is null and u.email_verified_at is null
+             returning old.had",
+        )
+        .bind(id.as_str())
+        .bind(issuer.as_str())
+        .bind(email_normalized)
+        .bind(at)
+        .fetch_optional(ex)
+        .await?;
+        Ok(had_password)
+    }
+
     /// Replaces the email. `verified_at` is when the new address was proven
     /// (`None` leaves it unverified). [`StoreError::EmailTaken`] when another
     /// live user has it; `None` when there is no live user.

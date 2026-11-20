@@ -16,6 +16,13 @@ use super::{
 const EXC_C14N: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
 const ENVELOPED: &str = "http://www.w3.org/2000/09/xmldsig#enveloped-signature";
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
+/// The namespace-qualified attributes a response may carry: the XML
+/// Schema type of an attribute value (`xsi:type`, `xsi:nil`, which IdPs
+/// put on `AttributeValue`) and a language (`xml:lang`). Any other is
+/// refused: see [`check_shape`].
+const QUALIFIED_ATTRIBUTES: [(&str, &str); 3] =
+    [(XSI_NS, "type"), (XSI_NS, "nil"), (XML_NS, "lang")];
 const XENC_NS: &str = "http://www.w3.org/2001/04/xmlenc#";
 const STATUS_SUCCESS: &str = "urn:oasis:names:tc:SAML:2.0:status:Success";
 const BEARER: &str = "urn:oasis:names:tc:SAML:2.0:cm:bearer";
@@ -186,6 +193,36 @@ fn leaf(element: &Element, rule: &'static str) -> Result<(), SamlError> {
     }
 }
 
+/// The attributes of every element. A signature can point only at the
+/// response or the assertion: `ID` on nothing else, and no `xml:id`
+/// (libxml2 treats it as an ID). And no namespace-qualified attribute but
+/// the few IdPs need ([`QUALIFIED_ATTRIBUTES`]): the profile reads
+/// attributes by namespace and name, but libxml2, xmlsec and samael look
+/// them up by local name alone (`xmlHasProp`), so beside `URI="#id"` a
+/// `ds:URI` naming something else, or an `x:ID` or `x:Algorithm`, would be
+/// one value to the profile and another to the code that verifies.
+fn check_attributes(all: &[&Element]) -> Result<(), SamlError> {
+    for element in all {
+        for attr in &element.attrs {
+            if attr.ns.as_deref() == Some(XML_NS) && attr.name == "id" {
+                return Err(profile("xml:id is not allowed"));
+            }
+            if let Some(ns) = attr.ns.as_deref()
+                && !QUALIFIED_ATTRIBUTES.contains(&(ns, attr.name.as_str()))
+            {
+                return Err(profile("a namespace-qualified attribute is not allowed"));
+            }
+            if attr.ns.is_none()
+                && attr.name == "ID"
+                && !(element.is(PROTOCOL_NS, "Response") || element.is(ASSERTION_NS, "Assertion"))
+            {
+                return Err(profile("ID only on the response and the assertion"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The document as received: one response, one assertion that is signed
 /// itself, signatures only where the profile puts them, the binding to this
 /// sign-in. Returns the assertion's `ID`.
@@ -222,21 +259,7 @@ fn check_shape(document: &str, expected: &Expected<'_>) -> Result<String, SamlEr
     if anywhere != 1 || root.children_named(ASSERTION_NS, "Assertion").count() != 1 {
         return Err(SamlError::AssertionCount);
     }
-    // A signature can point only at the response or the assertion: `ID` on
-    // nothing else, and no `xml:id` (libxml2 treats it as an ID).
-    for element in &all {
-        for attr in &element.attrs {
-            if attr.ns.as_deref() == Some(XML_NS) && attr.name == "id" {
-                return Err(profile("xml:id is not allowed"));
-            }
-            if attr.ns.is_none()
-                && attr.name == "ID"
-                && !(element.is(PROTOCOL_NS, "Response") || element.is(ASSERTION_NS, "Assertion"))
-            {
-                return Err(profile("ID only on the response and the assertion"));
-            }
-        }
-    }
+    check_attributes(&all)?;
     only_children(
         &root,
         &[

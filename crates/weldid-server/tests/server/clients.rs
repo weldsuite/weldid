@@ -42,7 +42,7 @@ async fn authenticate(
     app: &TestApp,
     credentials: &ClientCredentials,
 ) -> Result<AuthenticatedClient, AppError> {
-    authenticate_client(&app.state, P, credentials, TOKEN_URL).await
+    authenticate_client(&app.state, P, credentials, TOKEN_URL, "192.0.2.1").await
 }
 
 fn assert_invalid_client(result: Result<AuthenticatedClient, AppError>) {
@@ -274,6 +274,7 @@ async fn public_clients_name_themselves() {
             None,
         ),
         "http://localhost:8080/staff/oauth/token",
+        "192.0.2.1",
     )
     .await;
     assert_invalid_client(staff);
@@ -296,7 +297,8 @@ async fn private_key_jwt() {
             &app.state,
             P,
             &assertion_credentials(&app.client_assertion(revoke_url)),
-            revoke_url
+            revoke_url,
+            "192.0.2.1",
         )
         .await
         .is_ok()

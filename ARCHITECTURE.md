@@ -1050,7 +1050,12 @@ client ID metadata documents fetched per IP (30 per 5 minutes, counted on a
 cache miss), token endpoint per client (600 per minute,
 counted before the client authenticates), new anonymous sessions per IP (600
 per hour), authorization requests per IP (300 per 5 minutes). Fixed windows;
-keys are hashed (SHA-256) before they are kept.
+keys are hashed (SHA-256) before they are kept. A per-IP key is the IPv4
+address, or an IPv6 address's /64 (one subscriber's network), so rotating
+addresses inside a /64 gets no fresh budget. Sign-ups count against the
+address's code sends too (each emails it). Every Argon2id run (passwords,
+client secrets, the dummy verify) waits for one of `ARGON2_CONCURRENCY` (8)
+permits per replica, so a burst queues instead of exhausting memory.
 When Valkey can't answer within 500 ms, credential rules (sign-in, code sends,
 sign-ups) and registrations refuse and the others (token endpoint, anonymous
 sessions, authorization requests, metadata fetches) allow.

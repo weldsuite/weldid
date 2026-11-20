@@ -112,6 +112,7 @@
   "err.email_invalid": "Enter a valid email address, like name@company.com.",
   "err.email_required": "Enter your email address.",
   "err.email_same": "That's already your email address.",
+  "err.email_sso_enforced": "Your organization signs you in with its single sign-on, so your email address can only change to another address it manages.",
   "err.expired": "This page has expired. Please try again.",
   "err.flow_expired": "This sign-in has expired. Please start again.",
   "err.generic": "Something went wrong. Please try again.",

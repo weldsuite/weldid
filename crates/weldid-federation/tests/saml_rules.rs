@@ -317,6 +317,53 @@ fn rule_07_xml_id_is_refused() {
     );
 }
 
+/// libxml2 and xmlsec find attributes by local name only, the profile by
+/// namespace and name: a qualified twin of an attribute the verifier reads
+/// (`ds:URI` before `URI` on the reference, `ds:Algorithm`, an `x:ID` in
+/// another namespace) would pass the profile while xmlsec reads the twin,
+/// so qualified attributes are refused, all but `xsi:type`, `xsi:nil` and
+/// `xml:lang`.
+#[test]
+fn rule_07_namespace_qualified_attributes_are_refused() {
+    let xml = idp().response_xml(&valid());
+    for (from, to) in [
+        (
+            "<ds:Reference URI=",
+            r#"<ds:Reference ds:URI="http://127.0.0.1:9/x" URI="#,
+        ),
+        (
+            "<ds:Transform Algorithm=",
+            r#"<ds:Transform ds:Algorithm="http://www.w3.org/TR/1999/REC-xslt-19991116" Algorithm="#,
+        ),
+        (
+            "<samlp:Status>",
+            r#"<samlp:Status xmlns:x="urn:x" x:ID="_x">"#,
+        ),
+        (
+            "<samlp:Status>",
+            r#"<samlp:Status xml:base="http://127.0.0.1:9/">"#,
+        ),
+    ] {
+        assert!(xml.contains(from), "{from}");
+        let changed = xml.replacen(from, to, 1);
+        assert_eq!(
+            verify_xml(&changed),
+            Err(SamlError::Profile(
+                "a namespace-qualified attribute is not allowed"
+            )),
+            "{to}"
+        );
+    }
+    // What IdPs do put there still passes this rule.
+    let lang = xml.replacen("<samlp:Status>", r#"<samlp:Status xml:lang="en">"#, 1);
+    assert_ne!(
+        verify_xml(&lang),
+        Err(SamlError::Profile(
+            "a namespace-qualified attribute is not allowed"
+        ))
+    );
+}
+
 #[test]
 fn rule_07_garbage_is_refused_without_a_panic() {
     for input in [

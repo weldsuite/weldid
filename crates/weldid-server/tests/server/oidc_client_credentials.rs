@@ -248,3 +248,32 @@ async fn other_grant_types_are_refused() {
     .await;
     assert_oauth_error(&response, 400, "invalid_request");
 }
+
+/// Every Argon2id run (a client secret here, a password at sign-in) waits
+/// for one of `ARGON2_CONCURRENCY` permits, so a burst of requests with
+/// made-up client ids can't hold more than that many runs' memory at once
+/// and get the replica killed.
+#[tokio::test]
+async fn argon2_runs_wait_for_a_permit() {
+    use std::time::Duration;
+    use weldid_server::state::ARGON2_CONCURRENCY;
+
+    let app = TestApp::new().await;
+    let state = &app.state;
+    let all = u32::try_from(ARGON2_CONCURRENCY).unwrap();
+    let held = state
+        .argon2_slots
+        .clone()
+        .acquire_many_owned(all)
+        .await
+        .unwrap();
+    let waiting = tokio::time::timeout(
+        Duration::from_millis(200),
+        state.verify_password("anything", None),
+    )
+    .await;
+    assert!(waiting.is_err(), "no permit, no Argon2id run");
+    drop(held);
+    assert!(!state.verify_password("anything", None).await);
+    assert_eq!(state.argon2_slots.available_permits(), ARGON2_CONCURRENCY);
+}

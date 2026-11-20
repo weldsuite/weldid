@@ -206,6 +206,116 @@ async fn an_emailed_code_signs_in_and_verifies_the_address() {
     assert_eq!(client.get("/account").await.status, StatusCode::OK);
 }
 
+/// Pre-account takeover (rule 6): someone signs an address up with a
+/// password of their own, signs in with it and waits for the address's
+/// owner. When the owner proves the address with an emailed code, that
+/// password and that session die; the owner's sign-in stays.
+#[tokio::test]
+async fn a_password_chosen_before_the_address_was_proven_dies_with_the_owners_code() {
+    let app = TestApp::new().await;
+    let target = app
+        .create_unverified_user(P, "owner@example.com", TestApp::PASSWORD)
+        .await;
+    // Whoever signed it up signs in with their password: the session is the
+    // account's, waiting for the address to be verified.
+    let mut squatter = browser(&app);
+    let waiting = password_login(&mut squatter, "", "owner@example.com", TestApp::PASSWORD).await;
+    assert_eq!(waiting.status, StatusCode::SEE_OTHER, "{}", waiting.text());
+
+    // The address's owner signs in with an emailed code.
+    let mut owner = browser(&app);
+    let methods = start_login(&mut owner, "", "owner@example.com").await;
+    let flow = flow_of(&methods);
+    owner
+        .post_form("/login/code/send", &[("flow", &flow)])
+        .await;
+    let code = code_for(&app, "owner@example.com").await;
+    let done = owner
+        .post_form("/login/code", &[("flow", &flow), ("code", &code)])
+        .await;
+    assert_eq!(done.location(), Some("/account"), "{}", done.text());
+
+    let user = app
+        .store()
+        .find_user_by_id(P, &target.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        user.email_verified_at.is_some(),
+        "the code proved the address"
+    );
+    assert!(
+        user.password_hash.is_none(),
+        "a password chosen before the address was proven is gone"
+    );
+    assert_ne!(
+        squatter.get("/account").await.status,
+        StatusCode::OK,
+        "the session that waited is revoked"
+    );
+    let mut again = browser(&app);
+    let refused = password_login(&mut again, "", "owner@example.com", TestApp::PASSWORD).await;
+    assert_eq!(
+        refused.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        refused.text()
+    );
+    assert_eq!(
+        owner.get("/account").await.status,
+        StatusCode::OK,
+        "the owner stays signed in"
+    );
+    let events = app
+        .store()
+        .list_audit_events_for_user(P, &target.id, 20)
+        .await
+        .unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == "email_verified" && e.data["unprovenAccountReset"] == true)
+    );
+}
+
+/// A verified account keeps its password when its owner signs in with a
+/// code: only an address never proven is claimed.
+#[tokio::test]
+async fn a_code_sign_in_keeps_the_password_of_a_verified_account() {
+    let app = TestApp::new().await;
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let mut other = browser(&app);
+    let signed_in = password_login(&mut other, "", "ada@example.com", TestApp::PASSWORD).await;
+    assert_eq!(signed_in.location(), Some("/account"));
+
+    let mut client = browser(&app);
+    let methods = start_login(&mut client, "", "ada@example.com").await;
+    let flow = flow_of(&methods);
+    client
+        .post_form("/login/code/send", &[("flow", &flow)])
+        .await;
+    let code = code_for(&app, "ada@example.com").await;
+    let done = client
+        .post_form("/login/code", &[("flow", &flow), ("code", &code)])
+        .await;
+    assert_eq!(done.location(), Some("/account"), "{}", done.text());
+    let user = app
+        .store()
+        .find_user_by_id(P, &ada.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(user.password_hash.is_some());
+    assert_eq!(
+        other.get("/account").await.status,
+        StatusCode::OK,
+        "other sessions of a verified account stay"
+    );
+}
+
 #[tokio::test]
 async fn sign_up_then_verify_signs_the_new_account_in() {
     let app = TestApp::new().await;
@@ -616,4 +726,47 @@ async fn a_second_sign_in_in_the_same_browser_switches_users_cleanly() {
             .is_none(),
         "Ada's session was revoked, not reused"
     );
+}
+
+/// Each sign-up emails its address (the code, or "someone tried to sign up"
+/// when the address has an account), so sign-ups count against the
+/// address's code sends (5 an hour) like every code email, the same for a
+/// taken and a free address: sign-ups from many IPs can't mail-bomb anyone.
+#[tokio::test]
+async fn sign_ups_count_against_the_addresses_code_sends() {
+    let app = TestApp::new().await;
+    app.create_user(P, "taken@example.com", TestApp::PASSWORD)
+        .await;
+    for address in ["taken@example.com", "free@example.com"] {
+        for i in 0..6 {
+            let mut client = browser(&app);
+            // A new IP each time: the per-IP sign-up limit isn't what stops it.
+            client.set_client_ip(&format!("198.51.100.{}", 10 + i));
+            client.get("/signup").await;
+            let response = client
+                .post_form(
+                    "/signup",
+                    &[
+                        ("given_name", "Mallory"),
+                        ("email", address),
+                        ("password", NEW_PASSWORD),
+                    ],
+                )
+                .await;
+            let expected = if i < 5 {
+                StatusCode::OK
+            } else {
+                StatusCode::TOO_MANY_REQUESTS
+            };
+            assert_eq!(response.status, expected, "{address}, sign-up {i}");
+        }
+    }
+    let sent = settle(&app).await;
+    for address in ["taken@example.com", "free@example.com"] {
+        assert_eq!(
+            sent.iter().filter(|mail| mail.to == address).count(),
+            5,
+            "{address}"
+        );
+    }
 }

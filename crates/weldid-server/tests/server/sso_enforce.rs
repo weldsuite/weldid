@@ -14,7 +14,7 @@ use weldid_store::federation::NewLinkedIdentity;
 
 use crate::federation_support::{MockIdp, Person, app_with, sign_in_with, social_toml};
 use crate::oidc_support::{public_code, redeem_public, refresh_public};
-use crate::signin_support::{flow_of, mails_to, settle, start_login};
+use crate::signin_support::{code_for, flow_of, mails_to, settle, start_login};
 use crate::sso_support::{
     ACME, connect, email_step, is_sso_page, patch_connection, sso_app, sso_sign_in,
 };
@@ -300,4 +300,48 @@ async fn an_sso_sign_in_the_organization_requires_cannot_be_disconnected() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// An address whose connection enforces SSO can't be changed to an address
+/// outside that connection (rule 2): the person would keep signing in with a
+/// password or a code after the workspace's IdP offboards them. Checked when
+/// the change starts and again when its code is entered.
+#[tokio::test]
+async fn an_address_under_enforced_sso_cannot_move_off_its_connection() {
+    let (idp, app) = sso_app().await;
+    let acme = connect(&app, &idp, ACME, "acme", "acme.com", json!({})).await;
+    let id = acme["id"].as_str().unwrap();
+    let ada = app.create_user(P, "ada@acme.com", TestApp::PASSWORD).await;
+    let mut browser = app.client();
+    let done = sso_sign_in(&app, &idp, &mut browser, "ada@acme.com", "idp-ada").await;
+    assert_eq!(done.status, StatusCode::SEE_OTHER);
+
+    // Not enforced yet: a change starts (the code goes to the new address).
+    browser.get("/account").await;
+    let started = browser
+        .post_form("/account/email", &[("new_email", "ada@gmail.example")])
+        .await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.text());
+    let flow = flow_of(&started);
+    let code = code_for(&app, "ada@gmail.example").await;
+
+    // Enforcement starts before the code is entered: no change.
+    patch_connection(&app, ACME, id, &json!({ "enforceSso": true })).await;
+    let refused = browser
+        .post_form("/account/email/verify", &[("flow", &flow), ("code", &code)])
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.text());
+    // Nor does a new change start.
+    browser.get("/account").await;
+    let again = browser
+        .post_form("/account/email", &[("new_email", "ada@gmail.example")])
+        .await;
+    assert_eq!(again.status, StatusCode::FORBIDDEN, "{}", again.text());
+    let user = app
+        .store()
+        .find_user_by_id(P, &ada.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(user.email_normalized, "ada@acme.com");
 }

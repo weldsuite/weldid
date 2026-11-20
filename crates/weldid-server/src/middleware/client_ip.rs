@@ -14,10 +14,23 @@ use http::HeaderMap;
 pub struct ClientIp(pub Option<IpAddr>);
 
 impl ClientIp {
-    /// The IP as text, or `"unknown"` (a rate-limit key).
+    /// The rate-limit key of the client: an IPv4 address as text, an IPv6
+    /// address by its /64, or `"unknown"`. A /64 is one subscriber's
+    /// network (RFC 6177): whoever has one has 2^64 addresses, so a key per
+    /// address would let them pick a fresh one for every request and never
+    /// meet a per-IP limit. An IPv4-mapped IPv6 address is its IPv4.
     pub fn key(&self) -> String {
-        self.0
-            .map_or_else(|| "unknown".to_owned(), |ip| ip.to_string())
+        match self.0 {
+            None => "unknown".to_owned(),
+            Some(IpAddr::V4(v4)) => v4.to_string(),
+            Some(IpAddr::V6(v6)) => {
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    return v4.to_string();
+                }
+                let [a, b, c, d, ..] = v6.segments();
+                format!("{a:x}:{b:x}:{c:x}:{d:x}::/64")
+            }
+        }
     }
 }
 
@@ -121,5 +134,20 @@ mod tests {
             ip("203.0.113.7")
         );
         assert_eq!(ClientIp(None).key(), "unknown");
+    }
+
+    #[test]
+    fn rate_limit_keys_take_ipv6_by_its_64() {
+        let key = |text: &str| ClientIp(ip(text)).key();
+        assert_eq!(key("203.0.113.7"), "203.0.113.7");
+        // Every address of one /64 is one key; the next /64 is another.
+        assert_eq!(key("2001:db8:1:2::1"), "2001:db8:1:2::/64");
+        assert_eq!(
+            key("2001:db8:1:2:ffff:ffff:ffff:ffff"),
+            key("2001:db8:1:2::1")
+        );
+        assert_ne!(key("2001:db8:1:3::1"), key("2001:db8:1:2::1"));
+        // An IPv4-mapped address is the IPv4 it carries.
+        assert_eq!(key("::ffff:203.0.113.7"), "203.0.113.7");
     }
 }

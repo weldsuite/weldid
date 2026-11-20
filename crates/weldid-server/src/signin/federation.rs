@@ -1714,7 +1714,12 @@ pub async fn verify(
         if !waiting {
             return Err(super::expired(issuer));
         }
-        super::mark_verified(&state, &ctx, &owner, step.email_normalized(), now).await?;
+        // As on the sign-in page: the code is all this browser proved, so a
+        // never-verified account loses a password someone else may have
+        // chosen before the identity waits to be linked to it.
+        let owner =
+            super::verify_by_code(&state, &ctx, &session, &owner, step.email_normalized(), now)
+                .await?;
         let bound = bind_user(&state, &session, &owner, FactorKind::EmailCode).await?;
         return after_bind(&state, &ctx, &bound, &owner, FactorKind::EmailCode, ar_id).await;
     }

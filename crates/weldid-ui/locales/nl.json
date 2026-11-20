@@ -112,6 +112,7 @@
   "err.email_invalid": "Voer een geldig e-mailadres in, zoals naam@bedrijf.nl.",
   "err.email_required": "Voer je e-mailadres in.",
   "err.email_same": "Dit is al je e-mailadres.",
+  "err.email_sso_enforced": "Je organisatie laat je inloggen met haar single sign-on, dus je e-mailadres kan alleen veranderen in een ander adres dat zij beheert.",
   "err.expired": "Deze pagina is verlopen. Probeer het opnieuw.",
   "err.flow_expired": "Deze inlogpoging is verlopen. Begin opnieuw.",
   "err.generic": "Er ging iets mis. Probeer het opnieuw.",

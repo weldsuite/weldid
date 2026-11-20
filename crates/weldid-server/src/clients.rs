@@ -457,6 +457,10 @@ fn accepted_audiences(state: &AppState, issuer: Issuer, endpoint_url: &str) -> [
 /// rate limit ([`Rule::TokenPerClient`]) is counted first, before any
 /// secret is checked. `endpoint_url` is the absolute URL of the endpoint
 /// being called (from `public_url`), an accepted assertion audience.
+/// `ip` is the caller's rate-limit key: a client id that names a metadata
+/// document not cached yet is fetched, and the fetch counts against it
+/// ([`Rule::MetadataFetchPerIp`], as at authorize), so the per-client rule
+/// (one bucket per made-up URL) is not all that bounds those fetches.
 ///
 /// Errors are OAuth `invalid_client` (401; with a Basic challenge when Basic
 /// was tried), `invalid_request` for a request that uses two methods, or a
@@ -466,6 +470,7 @@ pub async fn authenticate_client(
     issuer: Issuer,
     credentials: &ClientCredentials,
     endpoint_url: &str,
+    ip: &str,
 ) -> Result<AuthenticatedClient, AppError> {
     let claimed = credentials.claimed_client_id().unwrap_or_default();
     state
@@ -511,7 +516,9 @@ pub async fn authenticate_client(
             // Config clients, and on an issuer that takes them, registered
             // and metadata-document clients (all public).
             let client = match credentials.client_id.as_deref() {
-                Some(id) => crate::registration::resolve_client(state, issuer, id, None).await?,
+                Some(id) => {
+                    crate::registration::resolve_client(state, issuer, id, Some(ip)).await?
+                }
                 None => None,
             }
             .ok_or_else(|| invalid_client("Unknown client."))?;

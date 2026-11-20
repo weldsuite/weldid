@@ -684,3 +684,87 @@ pub async fn mark_verified(
     }
     Ok(())
 }
+
+/// Verifies the user's address after a code to it signed this browser in
+/// to the account, where the code is all the browser proved: the emailed
+/// code on the sign-in page, and a provider's address proven by code
+/// (`federation`). Use [`mark_verified`] where the session proved the
+/// account's own sign-up or password first.
+///
+/// An account whose address was never verified was never proven by the
+/// address's owner: anyone could have signed it up, with a password of
+/// their own, and signed in with it, waiting for the owner to verify the
+/// address (pre-account takeover). So, as an SSO sign-in that claims such an
+/// account does (`sso::signin::link_existing`), its password goes and every
+/// other session and refresh token of it is revoked, in one transaction,
+/// before the owner signs in. Returns the user as it is now.
+pub async fn verify_by_code(
+    state: &AppState,
+    ctx: &RequestCtx,
+    session: &BrowserSession,
+    user: &User,
+    email_normalized: &str,
+    now: OffsetDateTime,
+) -> Result<User, AppError> {
+    if user.email_verified_at.is_some() {
+        return Ok(user.clone());
+    }
+    let issuer = user.issuer;
+    let store = &state.store;
+    let mut tx = store.begin().await?;
+    let Some(had_password) = store
+        .claim_unverified_user(&mut *tx, issuer, &user.id, email_normalized, now)
+        .await?
+    else {
+        // Verified meanwhile by another request, or the address changed:
+        // nothing to claim.
+        return Ok(user.clone());
+    };
+    let revoked = store
+        .revoke_user_sessions(&mut *tx, issuer, &user.id, Some(session.id()), now)
+        .await?;
+    let mut user = user.clone();
+    user.email_verified_at = Some(now);
+    user.updated_at = now;
+    if had_password {
+        user.password_hash = None;
+        user.password_changed_at = Some(now);
+    }
+    store
+        .append_audit_event(
+            &mut *tx,
+            issuer,
+            &Audit::new("email_verified", now, Some(ctx))
+                .user(&user.id)
+                .data(json!({
+                    "unprovenAccountReset": true,
+                    "passwordRemoved": had_password,
+                    "sessionsRevoked": revoked.len(),
+                }))
+                .into_event(),
+        )
+        .await?;
+    for session_id in &revoked {
+        store
+            .append_outbox_event(
+                &mut *tx,
+                issuer,
+                &crate::account::session_revoked_event(
+                    &user.id,
+                    session_id,
+                    "address_claimed",
+                    now,
+                ),
+            )
+            .await?;
+    }
+    store
+        .append_outbox_event(
+            &mut *tx,
+            issuer,
+            &crate::account::user_event("user.updated", &user, &state.config.public_url, now),
+        )
+        .await?;
+    tx.commit().await.map_err(weldid_store::StoreError::from)?;
+    Ok(user)
+}
