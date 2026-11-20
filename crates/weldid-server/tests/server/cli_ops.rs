@@ -10,6 +10,7 @@ use weldid_server::admin::cli::{
 use weldid_server::testing::TestApp;
 use weldid_store::users::UserStatus;
 
+use crate::cli_import::import;
 use crate::signin_support::{P, S, browser};
 
 const URL: &str = TestApp::PUBLIC_URL;
@@ -273,12 +274,11 @@ async fn admin_user_import_keeps_the_earlier_provider_s_id() {
     use cli::ImportOutcome;
     let app = TestApp::new().await;
     let store = app.store();
-    let now = app.now();
     let ada = imported("399437944839995706", "Ada@Example.com");
 
     // A dry run checks and writes nothing.
     assert!(matches!(
-        cli::import_user(store, P, URL, &ada, true, now).await,
+        import(&app, &ada, true).await,
         Ok(ImportOutcome::Imported)
     ));
     assert!(
@@ -291,7 +291,7 @@ async fn admin_user_import_keeps_the_earlier_provider_s_id() {
 
     // Imported under its own id, without a password, address unverified.
     assert!(matches!(
-        cli::import_user(store, P, URL, &ada, false, now).await,
+        import(&app, &ada, false).await,
         Ok(ImportOutcome::Imported)
     ));
     let user = store
@@ -313,31 +313,25 @@ async fn admin_user_import_keeps_the_earlier_provider_s_id() {
 
     // Again: nothing changes.
     assert!(matches!(
-        cli::import_user(store, P, URL, &ada, false, now).await,
+        import(&app, &ada, false).await,
         Ok(ImportOutcome::AlreadyThere)
     ));
     // The same id with another address, another id with the same address,
     // an id of neither kind: refused.
     assert!(matches!(
-        cli::import_user(
-            store,
-            P,
-            URL,
+        import(
+            &app,
             &imported("399437944839995706", "eve@example.com"),
-            false,
-            now
+            false
         )
         .await,
         Err(CliError::IdTaken)
     ));
     assert!(matches!(
-        cli::import_user(
-            store,
-            P,
-            URL,
+        import(
+            &app,
             &imported("399437944839995707", "ADA@example.com"),
-            false,
-            now
+            false
         )
         .await,
         Err(CliError::EmailTaken)
@@ -345,7 +339,7 @@ async fn admin_user_import_keeps_the_earlier_provider_s_id() {
     for bad in ["12345", "usr_x", "39943794483999570x", ""] {
         assert!(
             matches!(
-                cli::import_user(store, P, URL, &imported(bad, "x@example.com"), false, now).await,
+                import(&app, &imported(bad, "x@example.com"), false).await,
                 Err(CliError::Invalid(_))
             ),
             "{bad}"
@@ -354,9 +348,7 @@ async fn admin_user_import_keeps_the_earlier_provider_s_id() {
     // A picture that isn't an https URL is left out.
     let mut plain = imported("399437944839995708", "plain@example.com");
     plain.picture = Some("http://cdn.example.com/p.png".to_owned());
-    cli::import_user(store, P, URL, &plain, false, now)
-        .await
-        .unwrap();
+    import(&app, &plain, false).await.unwrap();
     let plain = store
         .find_user_by_email(P, "plain@example.com")
         .await
@@ -430,7 +422,7 @@ async fn admin_user_import_takes_clerk_ids() {
     let clerk_id = "user_2NNEqL2nrIRdJ194ndJqAHwEfxC";
     let grace = imported(clerk_id, "grace@example.com");
     assert!(matches!(
-        cli::import_user(store, P, URL, &grace, false, app.now()).await,
+        import(&app, &grace, false).await,
         Ok(cli::ImportOutcome::Imported)
     ));
     for bad in [
@@ -440,15 +432,7 @@ async fn admin_user_import_takes_clerk_ids() {
     ] {
         assert!(
             matches!(
-                cli::import_user(
-                    store,
-                    P,
-                    URL,
-                    &imported(bad, "x@example.com"),
-                    false,
-                    app.now()
-                )
-                .await,
+                import(&app, &imported(bad, "x@example.com"), false).await,
                 Err(CliError::Invalid(_))
             ),
             "{bad}"

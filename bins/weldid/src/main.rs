@@ -202,12 +202,15 @@ pub enum UserCommand {
     RevokeSessions(UserTarget),
     /// Import accounts from an earlier provider, one JSON object per line
     /// on stdin: {"id", "email", "name"?, "givenName"?, "familyName"?,
-    /// "locale"?, "picture"?}. Each keeps its id (Zitadel's digits or Clerk's user_…), so the subject the
-    /// applications know stays the same. No password, address unverified:
-    /// people sign in with an email code or set a password with "forgot
-    /// password". Prints one line per account (its id, never its email) and
-    /// a count; running it again skips what is there. Exit 5 if any account
-    /// was refused.
+    /// "locale"?, "picture"?, "emailVerified"?, "passwordHash"?,
+    /// "totpSecret"?, "links"?: [{"provider", "subject", "tenant"?,
+    /// "email"?}], "disabled"?}. Each keeps its id (Zitadel's digits or
+    /// Clerk's user_…), so the subject the applications know stays the
+    /// same. A bcrypt passwordHash, a totpSecret and links need
+    /// emailVerified. Without a password, people sign in with an email code
+    /// or set one with "forgot password". Prints one line per account (its
+    /// id, never its email or a secret) and a count; running it again skips
+    /// what is there. Exit 5 if any account was refused.
     Import {
         #[command(flatten)]
         config: ConfigArg,
@@ -282,7 +285,7 @@ fn cli_failure(error: &CliError) -> u8 {
     err(&format!("error: {error}"));
     match error {
         CliError::NotFound => exit::NOT_FOUND,
-        CliError::EmailTaken | CliError::IdTaken => exit::CONFLICT,
+        CliError::EmailTaken | CliError::IdTaken | CliError::LinkTaken => exit::CONFLICT,
         CliError::Invalid(_) => exit::USAGE,
         CliError::Store(_) => exit::FAILURE,
     }
@@ -402,7 +405,19 @@ async fn admin(command: AdminCommand, now: time::OffsetDateTime) -> Result<(), u
         } => {
             let config = load_config(&config.config)?;
             let store = connect(&config).await?;
-            import(&store, issuer.into(), &config.public_url, dry_run, now).await
+            let sealer = Sealer::new(&config.secrets.master_key).map_err(|error| {
+                err(&format!("error: {error}"));
+                exit::CONFIG
+            })?;
+            let origins = cli::WellKnownOrigins::default();
+            let target = cli::ImportTarget {
+                store: &store,
+                issuer: issuer.into(),
+                public_url: &config.public_url,
+                sealer: &sealer,
+                origins: &origins,
+            };
+            import(&target, dry_run, now).await
         }
         AdminCommand::User {
             command: UserCommand::Disable(target),
@@ -455,9 +470,7 @@ async fn admin(command: AdminCommand, now: time::OffsetDateTime) -> Result<(), u
 /// account doesn't stop the rest). A database failure stops the run; what
 /// it imported stays, and running it again goes on from there.
 async fn import(
-    store: &weldid_store::Store,
-    issuer: Issuer,
-    public_url: &str,
+    target: &cli::ImportTarget<'_>,
     dry_run: bool,
     now: time::OffsetDateTime,
 ) -> Result<(), u8> {
@@ -490,7 +503,7 @@ async fn import(
             }
         };
         let id = account.id.trim().to_owned();
-        match cli::import_user(store, issuer, public_url, &account, dry_run, now).await {
+        match cli::import_user(target, &account, dry_run, now).await {
             Ok(ImportOutcome::Imported) => {
                 out(&format!(
                     "{} {id}",

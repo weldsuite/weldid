@@ -15,8 +15,11 @@ use zeroize::Zeroizing;
 use crate::codes::normalize_input;
 use crate::crypto::random_bytes;
 
-/// Bytes of a TOTP secret: 160 bits.
+/// Bytes of a TOTP secret WeldID makes: 160 bits.
 pub const SECRET_BYTES: usize = 20;
+/// Bytes of a secret imported from an earlier provider, which may have made
+/// them longer or shorter: RFC 4226's minimum of 128 bits, up to 512.
+pub const IMPORTED_SECRET_BYTES: std::ops::RangeInclusive<usize> = 16..=64;
 /// Digits of a code.
 pub const DIGITS: usize = 6;
 /// Seconds per time step.
@@ -35,9 +38,22 @@ impl TotpSecret {
     }
 
     /// A secret from stored bytes (after unsealing). `None` unless it is
-    /// exactly [`SECRET_BYTES`] long.
+    /// [`SECRET_BYTES`] long, or of a length an import may have
+    /// ([`IMPORTED_SECRET_BYTES`]).
     pub fn from_bytes(bytes: &[u8]) -> Option<TotpSecret> {
-        (bytes.len() == SECRET_BYTES).then(|| TotpSecret(Zeroizing::new(bytes.to_vec())))
+        (bytes.len() == SECRET_BYTES || IMPORTED_SECRET_BYTES.contains(&bytes.len()))
+            .then(|| TotpSecret(Zeroizing::new(bytes.to_vec())))
+    }
+
+    /// A secret imported from an earlier provider, as its base32 key (RFC
+    /// 4648, the form authenticator apps are given): any case, spaces,
+    /// dashes and `=` padding ignored. `None` unless it decodes, with no
+    /// stray bits, to a length in [`IMPORTED_SECRET_BYTES`].
+    pub fn from_imported_base32(key: &str) -> Option<TotpSecret> {
+        let bytes = base32_decode(key)?;
+        IMPORTED_SECRET_BYTES
+            .contains(&bytes.len())
+            .then(|| TotpSecret(bytes))
     }
 
     /// The raw bytes, to be sealed for storage.
@@ -160,6 +176,32 @@ fn base32(bytes: &[u8]) -> String {
     out
 }
 
+/// RFC 4648 base32 back to bytes: case-insensitive, spaces and dashes
+/// ignored, `=` padding only at the end. `None` for any other character,
+/// or when the leftover bits aren't zero padding (so one key has one
+/// spelling).
+fn base32_decode(text: &str) -> Option<Zeroizing<Vec<u8>>> {
+    let body = text.trim_end_matches(['=', ' ']);
+    let mut out = Zeroizing::new(Vec::with_capacity(body.len() * 5 / 8));
+    let mut buffer: u32 = 0;
+    let mut bits = 0u32;
+    for c in body.chars() {
+        if matches!(c, ' ' | '-') {
+            continue;
+        }
+        let upper = c.to_ascii_uppercase();
+        let value = BASE32.iter().position(|&b| char::from(b) == upper)?;
+        buffer = (buffer << 5) | u32::try_from(value).ok()?;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(u8::try_from((buffer >> bits) & 0xff).ok()?);
+        }
+        buffer &= (1 << bits) - 1;
+    }
+    (bits < 5 && buffer == 0).then_some(out)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -241,8 +283,60 @@ mod tests {
         assert_eq!(a.as_bytes().len(), 20);
         assert_ne!(a.as_bytes(), b.as_bytes());
         assert_eq!(a.to_base32().len(), 32);
-        assert!(TotpSecret::from_bytes(&[0; 19]).is_none());
+        assert!(TotpSecret::from_bytes(&[0; 15]).is_none());
+        assert!(TotpSecret::from_bytes(&[0; 65]).is_none());
         assert!(format!("{a:?}").contains("redacted"));
+    }
+
+    #[test]
+    fn imported_keys_decode_from_base32() {
+        // The RFC 6238 secret, as an authenticator app would be given it.
+        let rfc = rfc_secret();
+        let key = rfc.to_base32();
+        assert_eq!(key.as_str(), "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+        for spelling in [
+            key.to_string(),
+            key.to_lowercase(),
+            rfc.to_display().to_string(),
+            "gezd-gnbv-gy3t-qojq-gezd-gnbv-gy3t-qojq".to_owned(),
+        ] {
+            let imported = TotpSecret::from_imported_base32(&spelling).unwrap();
+            assert_eq!(imported.as_bytes(), rfc.as_bytes(), "{spelling}");
+        }
+        // Codes from an imported key are the app's codes.
+        let imported = TotpSecret::from_imported_base32(&key).unwrap();
+        assert_eq!(imported.code_at(59), rfc.code_at(59));
+
+        // 128 and 256 bits are fine; padding at the end is ignored.
+        let k128 = TotpSecret::from_imported_base32("JBSWY3DPEHPK3PXPJBSWY3DPEE======").unwrap();
+        assert_eq!(k128.as_bytes().len(), 16);
+        let k16 = base32(&[9u8; 16]);
+        assert_eq!(
+            TotpSecret::from_imported_base32(&k16).unwrap().as_bytes(),
+            &[9u8; 16]
+        );
+        assert!(TotpSecret::from_imported_base32(&base32(&[1u8; 32])).is_some());
+        assert_eq!(
+            TotpSecret::from_bytes(&[1u8; 32]).map(|s| s.as_bytes().len()),
+            Some(32)
+        );
+        // Too short (80 bits, the old Google Authenticator default) or too
+        // long, foreign characters, padding in the middle, stray bits.
+        for refused in [
+            base32(&[1u8; 10]),
+            base32(&[1u8; 15]),
+            base32(&[1u8; 65]),
+            String::new(),
+            "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJ1".to_owned(),
+            "GEZDGNBV=GY3TQOJQGEZDGNBVGY3TQOJQ".to_owned(),
+            "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ!".to_owned(),
+            format!("{}B", base32(&[1u8; 20])),
+        ] {
+            assert!(
+                TotpSecret::from_imported_base32(&refused).is_none(),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

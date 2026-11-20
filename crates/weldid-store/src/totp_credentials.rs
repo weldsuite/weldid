@@ -107,6 +107,36 @@ impl Store {
         Ok(())
     }
 
+    /// Stores an authenticator imported from an earlier provider
+    /// (`weldid admin user import`): confirmed as it is, since the person
+    /// set it up there, with no step used yet. A user has at most one
+    /// confirmed authenticator ([`StoreError::Conflict`] on
+    /// `totp_credentials_one_per_user` otherwise).
+    ///
+    /// [`StoreError::Conflict`]: crate::StoreError::Conflict
+    pub async fn create_imported_totp_credential<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        id: &TotpCredentialId,
+        user_id: &UserId,
+        secret_sealed: &[u8],
+        now: OffsetDateTime,
+    ) -> Result<()> {
+        sqlx::query(
+            "insert into totp_credentials (id, issuer, user_id, secret_sealed, created_at, confirmed_at)
+             values ($1, $2, $3, $4, $5, $5)",
+        )
+        .bind(id.as_str())
+        .bind(issuer.as_str())
+        .bind(user_id.as_str())
+        .bind(secret_sealed)
+        .bind(now)
+        .execute(ex)
+        .await?;
+        Ok(())
+    }
+
     /// A setup of `user_id` started by `session_id`, not confirmed and not
     /// expired.
     pub async fn find_totp_setup(

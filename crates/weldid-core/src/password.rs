@@ -4,6 +4,12 @@
 //! measured (NIST SP 800-63B 5.1.1.2), so the same password typed on a
 //! keyboard that composes characters differently (macOS vs Windows, a
 //! full-width IME) still matches.
+//!
+//! The one other kind of hash WeldID reads is bcrypt, imported from an
+//! earlier provider (`weldid admin user import`, Clerk's digests). It is
+//! verified on the password exactly as typed, since that is what the earlier
+//! provider hashed, and replaced with Argon2id at the first sign-in that
+//! succeeds ([`PasswordHasher::needs_rehash`]). WeldID never makes one.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,6 +55,38 @@ impl Default for PasswordParams {
 const MAX_VERIFY_MEMORY_KIB: u32 = 1 << 20;
 const MAX_VERIFY_ITERATIONS: u32 = 16;
 const MAX_VERIFY_PARALLELISM: u32 = 16;
+
+/// The bcrypt costs an imported hash may have. 4 is bcrypt's own minimum;
+/// above 14 (about a second per check) a hash costs more than any provider
+/// uses, and would let whoever can write the users table make one sign-in
+/// attempt expensive.
+const MIN_BCRYPT_COST: u32 = 4;
+const MAX_BCRYPT_COST: u32 = 14;
+
+/// The cost of `hash` when it is a bcrypt hash WeldID verifies: `$2a$`,
+/// `$2b$` or `$2y$` (the same algorithm; `$2x$`, the buggy variant, is
+/// refused), a cost from [`MIN_BCRYPT_COST`] to [`MAX_BCRYPT_COST`], and a
+/// well-formed salt and digest.
+fn bcrypt_cost(hash: &str) -> Option<u32> {
+    if !["$2a$", "$2b$", "$2y$"]
+        .iter()
+        .any(|prefix| hash.starts_with(prefix))
+    {
+        return None;
+    }
+    let parts: bcrypt::HashParts = hash.parse().ok()?;
+    let cost = parts.get_cost();
+    (MIN_BCRYPT_COST..=MAX_BCRYPT_COST)
+        .contains(&cost)
+        .then_some(cost)
+}
+
+/// True when `hash` is a password hash an import may carry: a bcrypt hash
+/// WeldID verifies (see the module documentation). Argon2id hashes are
+/// WeldID's own and never imported.
+pub fn is_importable_hash(hash: &str) -> bool {
+    bcrypt_cost(hash).is_some()
+}
 
 /// Hashes and verifies passwords with Argon2id.
 ///
@@ -105,7 +143,17 @@ impl PasswordHasher {
     /// working (see [`PasswordHasher::needs_rehash`]). A malformed hash, an
     /// unsupported algorithm or absurd parameters give `false`, never a
     /// panic.
+    ///
+    /// An imported bcrypt hash ([`is_importable_hash`]) is checked against
+    /// the password as typed, not normalised: the earlier provider hashed
+    /// what it was sent. bcrypt reads at most 72 bytes of it, as it did
+    /// there.
     pub fn verify(&self, password: &str, phc: &str) -> bool {
+        if bcrypt_cost(phc).is_some() {
+            self.verifications.fetch_add(1, Ordering::Relaxed);
+            // Compares the digest in constant time.
+            return bcrypt::verify(password.as_bytes(), phc).unwrap_or(false);
+        }
         let Ok(parsed) = PasswordHash::new(phc) else {
             return false;
         };
@@ -128,8 +176,9 @@ impl PasswordHasher {
     }
 
     /// True when `phc` should be replaced by a fresh hash after a successful
-    /// sign-in: not Argon2id version 0x13, weaker parameters than the
-    /// current ones, a short output, or unreadable.
+    /// sign-in: not Argon2id version 0x13 (an imported bcrypt hash, say),
+    /// weaker parameters than the current ones, a short output, or
+    /// unreadable.
     pub fn needs_rehash(&self, phc: &str) -> bool {
         let Ok(parsed) = PasswordHash::new(phc) else {
             return true;
@@ -374,7 +423,10 @@ mod tests {
             "$argon2id$",
             "$argon2id$v=19$m=64,t=1,p=1$",
             "$pbkdf2-sha256$i=1000$c2FsdA$aGFzaA",
-            "$2b$12$abcdefghijklmnopqrstuuJ8wBpd1bQ6x2fiJ8nHvJ5dQkh6r0rS",
+            // bcrypt above the highest cost WeldID runs, and the `$2x$`
+            // variant: refused without running.
+            "$2b$15$abcdefghijklmnopqrstuuJ8wBpd1bQ6x2fiJ8nHvJ5dQkh6r0rS",
+            "$2x$04$abcdefghijklmnopqrstuuJ8wBpd1bQ6x2fiJ8nHvJ5dQkh6r0rS",
             truncated,
             unknown_algorithm.as_str(),
         ] {
@@ -410,6 +462,79 @@ mod tests {
         let phc = stronger.hash("pw").unwrap();
         assert!(!current.needs_rehash(&phc), "stronger than current is fine");
         assert!(stronger.needs_rehash(&current.hash("pw").unwrap()));
+    }
+
+    /// A bcrypt hash as another provider (Clerk) makes them.
+    fn bcrypt_hash(password: &str, cost: u32, version: bcrypt::Version) -> String {
+        bcrypt::hash_with_salt(password.as_bytes(), cost, [7u8; 16])
+            .unwrap()
+            .format_for_version(version)
+    }
+
+    #[test]
+    fn imported_bcrypt_hashes_verify_and_are_replaced() {
+        let hasher = hasher();
+        for version in [
+            bcrypt::Version::TwoA,
+            bcrypt::Version::TwoB,
+            bcrypt::Version::TwoY,
+        ] {
+            let hash = bcrypt_hash("Tr0ub4dor&3 horse", 4, version);
+            assert!(is_importable_hash(&hash), "{hash}");
+            assert!(hasher.verify("Tr0ub4dor&3 horse", &hash), "{hash}");
+            assert!(!hasher.verify("Tr0ub4dor&3 hors", &hash));
+            assert!(!hasher.verify("tr0ub4dor&3 horse", &hash));
+            assert!(!hasher.verify("", &hash));
+            // Never kept: the first sign-in replaces it with Argon2id.
+            assert!(hasher.needs_rehash(&hash));
+        }
+        let before = hasher.verifications();
+        hasher.verify("x", &bcrypt_hash("y", 4, bcrypt::Version::TwoB));
+        assert_eq!(hasher.verifications(), before + 1, "counted like Argon2id");
+    }
+
+    #[test]
+    fn bcrypt_checks_the_password_as_typed() {
+        // The earlier provider hashed the bytes it was sent; the
+        // decomposed spelling of the same password is another password to
+        // bcrypt, unlike to Argon2id (which normalises).
+        let hasher = hasher();
+        let hash = bcrypt_hash("caf\u{e9} au lait!", 4, bcrypt::Version::TwoB);
+        assert!(hasher.verify("caf\u{e9} au lait!", &hash));
+        assert!(!hasher.verify("cafe\u{301} au lait!", &hash));
+        // bcrypt reads 72 bytes, there and here.
+        let long = "x".repeat(72);
+        let hash = bcrypt_hash(&long, 4, bcrypt::Version::TwoB);
+        assert!(hasher.verify(&format!("{long}tail"), &hash));
+    }
+
+    #[test]
+    fn only_bcrypt_within_the_costs_is_importable() {
+        let hasher = hasher();
+        assert!(is_importable_hash(&bcrypt_hash(
+            "pw",
+            4,
+            bcrypt::Version::TwoB
+        )));
+        let cost_10 = bcrypt_hash("pw", 4, bcrypt::Version::TwoB).replacen("$04$", "$10$", 1);
+        assert!(is_importable_hash(&cost_10));
+        let cost_14 = cost_10.replacen("$10$", "$14$", 1);
+        assert!(is_importable_hash(&cost_14));
+        for refused in [
+            cost_10.replacen("$10$", "$15$", 1),
+            cost_10.replacen("$10$", "$03$", 1),
+            cost_10.replacen("$10$", "$31$", 1),
+            cost_10.replacen("$2b$", "$2x$", 1),
+            cost_10.replacen("$2b$", "$2c$", 1),
+            cost_10[..59].to_owned(),
+            format!("{cost_10}x"),
+            String::new(),
+        ] {
+            assert!(!is_importable_hash(&refused), "{refused}");
+            assert!(!hasher.verify("pw", &refused), "{refused}");
+        }
+        // WeldID's own hashes are never imported.
+        assert!(!is_importable_hash(&hasher.hash("pw").unwrap()));
     }
 
     #[test]
