@@ -521,6 +521,7 @@ async fn no_email_from_the_provider_creates_nothing() {
             sub: "g-anon".to_owned(),
             email: None,
             email_verified: false,
+            hosted_domain: None,
         },
         app.now().unix_timestamp(),
     );
@@ -559,4 +560,37 @@ async fn provider_buttons_show_only_enabled_providers() {
         .unwrap()
         .to_owned();
     assert!(csp.contains(&idp.base), "{csp}");
+}
+
+/// Rule 6: Google vouches only for addresses it hosts. A consumer Google
+/// account made with another domain's address (an ex-employee's, say) is
+/// proven by a code to that address, like a Microsoft one: no account and
+/// no link before.
+#[tokio::test]
+async fn a_consumer_google_account_with_another_domains_address_is_verified_by_code() {
+    let (idp, app) = social_app().await;
+    let mut client = browser(&app);
+    let started = start_sign_in(&mut client, "google").await;
+    let code = idp.approve(
+        &started,
+        &Person::new("g-former", "grace@example.com", true).consumer(),
+        app.now().unix_timestamp(),
+    );
+    let verify = callback(&mut client, "google", &started.state, &code).await;
+    assert_eq!(verify.status, StatusCode::OK, "{}", verify.text());
+    assert!(verify.text().contains("/federation/verify"));
+    assert!(
+        app.store()
+            .find_user_by_email(P, "grace@example.com")
+            .await
+            .unwrap()
+            .is_none(),
+        "no account before the code"
+    );
+    let flow = flow_of(&verify);
+    let emailed = code_for(&app, "grace@example.com").await;
+    let done = client
+        .post_form("/federation/verify", &[("flow", &flow), ("code", &emailed)])
+        .await;
+    assert_eq!(done.location(), Some("/account"), "{}", done.text());
 }

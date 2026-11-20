@@ -143,6 +143,9 @@ impl MockIdp {
         match started.provider.as_str() {
             "google" => {
                 claims["email_verified"] = json!(person.email_verified);
+                if let Some(hd) = &person.hosted_domain {
+                    claims["hd"] = json!(hd);
+                }
                 claims["given_name"] = json!("Ada");
                 claims["family_name"] = json!("Lovelace");
                 claims["name"] = json!("Ada Lovelace");
@@ -280,15 +283,32 @@ pub struct Person {
     pub sub: String,
     pub email: Option<String>,
     pub email_verified: bool,
+    /// Google's `hd`: the Workspace domain of the account. [`Person::new`]
+    /// makes an address outside Google's own domains a Workspace account of
+    /// its domain (Google is the authority for it); [`Person::consumer`]
+    /// makes it a consumer account instead.
+    pub hosted_domain: Option<String>,
 }
 
 impl Person {
     pub fn new(sub: &str, email: &str, email_verified: bool) -> Person {
+        let domain = email
+            .rsplit_once('@')
+            .map(|(_, domain)| domain.to_ascii_lowercase())
+            .filter(|domain| domain != "gmail.com" && domain != "googlemail.com");
         Person {
             sub: sub.to_owned(),
             email: Some(email.to_owned()),
             email_verified,
+            hosted_domain: domain,
         }
+    }
+
+    /// A consumer Google account (no `hd`), whatever its address.
+    #[must_use]
+    pub fn consumer(mut self) -> Person {
+        self.hosted_domain = None;
+        self
     }
 }
 

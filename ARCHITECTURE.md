@@ -173,8 +173,9 @@ Random, never reused, `prefix_` + 26 Crockford base32 characters (128 bits):
 SSO connection), `ssd_` (one email domain of a connection); and, never stored as rows, `at_` (an access token's `jti`) and `err_` (the
 reference an internal error shows and logs). One exception: a user imported
 from an earlier provider (`weldid admin user import`) keeps that provider's
-id, so the `sub` the applications already know stays the same; only
-Zitadel's are accepted, 6 to 32 decimal digits (`ids::is_imported_user_id`).
+id, so the `sub` the applications already know stays the same; Zitadel's
+(6 to 32 decimal digits) and Clerk's (`user_` and 20 to 40 base62
+characters) are accepted (`ids::is_imported_user_id`).
 Ids are not secrets. Anything
 that grants access (session cookie, authorization codes, refresh tokens) is a
 separate 256-bit random token, and only its SHA-256 is stored; one-time codes
@@ -421,7 +422,10 @@ name, nothing more.
   rest (second factor, verification, the code). A disabled user gets the
   "account disabled" page.
 - Not linked, the provider vouches for the email (`email_verified`; Google's
-  and Apple's flag, never Microsoft's) and no account has it: with
+  and Apple's flag, never Microsoft's, and only for an address on a domain
+  the provider is the authority for: Google's `gmail.com` and
+  `googlemail.com` or the Workspace domain it names in `hd`, Apple's own
+  domains and its private relay) and no account has it: with
   self-registration, a new account (address verified, names from the
   provider, no password) and the link, in one transaction (`account_created`,
   `identity_linked`, `user.created`), then bound and finished.
@@ -540,7 +544,10 @@ therefore never creates, links or signs in an address of another domain.
 
 **Outcome.** The account is found by the IdP's (`iss`, `sub`) under the
 connection's id first (`federated_identities`), so an address changed at the
-IdP keeps its link; a link to a disabled account is the "account disabled"
+IdP keeps its link, as long as the linked account's own address is on a
+verified domain of the connection: a link whose account has moved off them
+stands for nobody, and goes (audited `identity_unlinked`); the sign-in then
+continues by the address the IdP asserts; a link to a disabled account is the "account disabled"
 page. Else by the address: an active account is **linked** (the domain proof is
 what allows linking here, unlike social sign-in; `identity_linked`,
 `user.updated`; an account whose address was never verified was never proven
@@ -858,8 +865,8 @@ the allowed methods (`GET, POST`) and headers (`Authorization,
 Content-Type`) for an allowed origin, and no CORS headers otherwise.
 Discovery and JWKS answer preflights for any origin.
 
-Client authentication (token and revocation endpoints), after the client's
-rate limit: `client_secret_basic` (RFC 6749 2.3.1 form-decoding; an unknown
+Client authentication (token and revocation endpoints), after the caller's
+per-IP rate limit: `client_secret_basic` (RFC 6749 2.3.1 form-decoding; an unknown
 client costs the same Argon2id verify), `client_secret_post` (`client_id` and
 `client_secret` in the form body, OIDC Core 9; the same verify),
 `private_key_jwt` (RFC 7523: `iss` = `sub` = client id; `aud` the token
@@ -1039,16 +1046,22 @@ open with the master key stops the server from starting.
 ## Rate limits
 
 `Limiter` trait (Valkey implementation, in-memory fallback). Rules: sign-in
-attempts per account (10 per 15 min) and per IP (50 per 15 min), counted for
+attempts per account (10 per 15 min: one budget for every unfamiliar network,
+and one each for the networks of the account's last 20 sign-ins, so guesses
+from elsewhere can't lock the person out where they usually sign in) and per
+IP (50 per 15 min), counted for
 every factor (password, email code, authenticator code, recovery code,
 passkey, and the first code of an authenticator-app setup) before the check
 and given back when the check succeeds (`Limiter::release`), so they cap
-failed guesses, code sends
+failed guesses (a code check counts only when its flow holds a usable code:
+a guess at a flow without one can't succeed), code sends
 per email (5 per hour), code checks per flow (the code's own 5 attempts),
 sign-ups per IP (10 per hour), client registrations per IP (20 per hour),
 client ID metadata documents fetched per IP (30 per 5 minutes, counted on a
-cache miss), token endpoint per client (600 per minute,
-counted before the client authenticates), new anonymous sessions per IP (600
+cache miss), token and revocation requests per IP (600 per minute, counted
+before the client authenticates) and per confidential client (600 per
+minute, once it has authenticated; a public client has none, so nobody can
+spend the web app's budget for every user), new anonymous sessions per IP (600
 per hour), authorization requests per IP (300 per 5 minutes). Fixed windows;
 keys are hashed (SHA-256) before they are kept. A per-IP key is the IPv4
 address, or an IPv6 address's /64 (one subscriber's network), so rotating

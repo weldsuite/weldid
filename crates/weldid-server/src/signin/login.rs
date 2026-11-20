@@ -22,9 +22,9 @@ use weldid_ui::{Errors, LoginCode, LoginEmail, LoginMethods, Page};
 
 use super::{
     FlowSpec, Step, active_user_by_email, code_errors, code_minutes, create_flow, email_error,
-    email_locale, is_rate_limited, limit_code_send, limit_credential_check, load_auth_request,
-    load_step, purpose, record_failure, send_email, show, sign_in, store_code, store_decoy_code,
-    verify_by_code,
+    email_locale, is_rate_limited, limit_code_check, limit_code_send, limit_credential_check,
+    load_auth_request, load_step, purpose, record_failure, send_email, show, sign_in, store_code,
+    store_decoy_code, verify_by_code,
 };
 use crate::account::device::Device;
 use crate::error::AppError;
@@ -413,7 +413,15 @@ pub async fn check_code(
     if weldid_core::codes::normalize_input(&form.code).is_empty() {
         return Ok(page(StatusCode::BAD_REQUEST, code_errors(None)));
     }
-    let counted = match limit_credential_check(&state, issuer, &ctx, step.email_normalized()).await
+    let counted = match limit_code_check(
+        &state,
+        issuer,
+        &ctx,
+        step.email_normalized(),
+        &step.flow,
+        purpose::SIGN_IN,
+    )
+    .await
     {
         Ok(counted) => counted,
         Err(error) if is_rate_limited(&error) => {

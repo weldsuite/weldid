@@ -438,6 +438,12 @@ pub fn ip_key(ctx: &RequestCtx) -> String {
 /// ([`CountedCheck::passed`]), so the limits cap failed guesses and a
 /// person who signs in often (or many people behind one address) isn't
 /// stopped; a failed check stays counted.
+///
+/// The per-account limit is one budget for every unfamiliar source, and one
+/// of its own for each familiar one: a network (an IPv4 address, an IPv6
+/// /64) the account signed in from lately ([`is_familiar_source`]). So
+/// someone guessing from elsewhere uses up the budget of everyone else, as
+/// before, but can't lock the person out at home or at work.
 pub async fn limit_credential_check(
     state: &AppState,
     issuer: Issuer,
@@ -446,7 +452,11 @@ pub async fn limit_credential_check(
 ) -> Result<CountedCheck, AppError> {
     let ip = ip_key(ctx);
     state.rate_limit(Rule::SignInPerIp, issuer, &ip).await?;
-    let account = format!("acct:{account}");
+    let account = if is_familiar_source(state, issuer, account, ctx).await? {
+        format!("acct:{account}:{ip}")
+    } else {
+        format!("acct:{account}")
+    };
     state
         .rate_limit(Rule::SignInPerAccount, issuer, &account)
         .await?;
@@ -456,6 +466,74 @@ pub async fn limit_credential_check(
         account: Some(account),
     })
 }
+
+/// [`limit_credential_check`] for a code typed into `flow`: counted only
+/// when the flow has a usable code for `purpose`. A guess at a flow without
+/// one can't succeed, so it costs nothing: counted, it would let anyone
+/// lock an account out with no code ever sent, and the owner never told.
+/// (Known and unknown addresses alike: an unknown one's flow holds a decoy
+/// code once a code was asked for.)
+pub async fn limit_code_check(
+    state: &AppState,
+    issuer: Issuer,
+    ctx: &RequestCtx,
+    account: &str,
+    flow: &Flow,
+    purpose: &str,
+) -> Result<CountedCheck, AppError> {
+    if state
+        .store
+        .has_usable_code(issuer, &flow.id, purpose, state.now())
+        .await?
+    {
+        limit_credential_check(state, issuer, ctx, account).await
+    } else {
+        Ok(CountedCheck {
+            issuer,
+            ip: None,
+            account: None,
+        })
+    }
+}
+
+/// True when the request comes from a network (the rate-limit key of its
+/// IP) one of the account's last sign-ins came from. Unknown addresses have
+/// none, so this says nothing about which accounts exist.
+async fn is_familiar_source(
+    state: &AppState,
+    issuer: Issuer,
+    account: &str,
+    ctx: &RequestCtx,
+) -> Result<bool, AppError> {
+    if ctx.ip.is_none() {
+        return Ok(false);
+    }
+    let Some(user) = state.store.find_user_by_email(issuer, account).await? else {
+        return Ok(false);
+    };
+    let here = ClientIp(ctx.ip).key();
+    let events = state
+        .store
+        .list_audit_events_for_user_of_kinds(
+            issuer,
+            &user.id,
+            &["sign_in"],
+            OffsetDateTime::UNIX_EPOCH,
+            FAMILIAR_SIGN_INS,
+        )
+        .await?;
+    Ok(events.iter().any(|event| {
+        event
+            .ip
+            .as_deref()
+            .and_then(|ip| ip.parse().ok())
+            .is_some_and(|ip| ClientIp(Some(ip)).key() == here)
+    }))
+}
+
+/// How many of an account's last sign-ins make their networks familiar
+/// ([`is_familiar_source`]).
+const FAMILIAR_SIGN_INS: i64 = 20;
 
 /// The counts one credential check took from the sign-in limits. Only a
 /// check that was counted can give counts back, so nothing else (a social

@@ -7,7 +7,8 @@ use time::Duration;
 use weldid_server::testing::{TestApp, TestClient};
 
 use crate::signin_support::{
-    COOKIE, NEW_PASSWORD, P, browser, code_for, flow_of, mails_to, password_login, start_login,
+    COOKIE, NEW_PASSWORD, P, browser, code_for, flow_of, mails_to, password_login, settle,
+    start_login,
 };
 
 /// A browser at the sign-in code step for `email`; returns the flow.
@@ -269,13 +270,15 @@ async fn every_factor_check_is_rate_limited() {
     let limited = password_login(&mut client, "", "ada@example.com", TestApp::PASSWORD).await;
     assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(limited.text().contains("Too many attempts"));
-    // Codes count against the same account limit.
+    // Codes count against the same account limit (once a code was sent:
+    // a guess at a flow without one costs nothing).
     let methods = start_login(&mut client, "", "ada@example.com").await;
+    let flow = flow_of(&methods);
+    client
+        .post_form("/login/code/send", &[("flow", &flow)])
+        .await;
     let code_check = client
-        .post_form(
-            "/login/code",
-            &[("flow", &flow_of(&methods)), ("code", "123456")],
-        )
+        .post_form("/login/code", &[("flow", &flow), ("code", "123456")])
         .await;
     assert_eq!(code_check.status, StatusCode::TOO_MANY_REQUESTS);
     // So do reset codes.
@@ -334,4 +337,69 @@ async fn every_factor_check_is_rate_limited() {
         .post_form("/login/code/send", &[("flow", &flow)])
         .await;
     assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// Rule 4: a code guess at a flow that holds no code can't succeed, so it
+/// costs nothing. Counted, it would let anyone lock an account out without
+/// a code ever being sent, and without its owner hearing of it.
+#[tokio::test]
+async fn a_code_guess_without_a_code_sent_costs_nothing() {
+    let app = TestApp::new().await;
+    app.create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let mut attacker = browser(&app);
+    attacker.set_client_ip("203.0.113.66");
+    for _ in 0..20 {
+        let methods = start_login(&mut attacker, "", "ada@example.com").await;
+        let guess = attacker
+            .post_form(
+                "/login/code",
+                &[("flow", &flow_of(&methods)), ("code", "000000")],
+            )
+            .await;
+        assert_eq!(guess.status, StatusCode::BAD_REQUEST, "{}", guess.text());
+    }
+    // Nothing was sent, and Ada's password still works, from anywhere.
+    assert_eq!(settle(&app).await.len(), 0, "no email was sent");
+    let mut ada = browser(&app);
+    let done = password_login(&mut ada, "", "ada@example.com", TestApp::PASSWORD).await;
+    assert_eq!(done.status, StatusCode::SEE_OTHER, "{}", done.text());
+}
+
+/// Rule 4: a network the account signed in from lately has a per-account
+/// budget of its own. Someone guessing from elsewhere uses up the budget of
+/// every other network, as before, but can't lock the person out where
+/// they usually sign in.
+#[tokio::test]
+async fn guesses_from_elsewhere_dont_lock_out_a_familiar_network() {
+    let app = TestApp::new().await;
+    app.create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    // Ada signs in from home once.
+    let mut home = browser(&app);
+    home.set_client_ip("198.51.100.20");
+    let first = password_login(&mut home, "", "ada@example.com", TestApp::PASSWORD).await;
+    assert_eq!(first.status, StatusCode::SEE_OTHER);
+
+    // Someone elsewhere guesses ten times: the shared budget is spent.
+    let mut attacker = browser(&app);
+    attacker.set_client_ip("203.0.113.77");
+    for _ in 0..10 {
+        let wrong =
+            password_login(&mut attacker, "", "ada@example.com", "wrong password here").await;
+        assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    }
+    let limited = password_login(&mut attacker, "", "ada@example.com", TestApp::PASSWORD).await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+    // Another unfamiliar network shares that budget.
+    let mut cafe = browser(&app);
+    cafe.set_client_ip("192.0.2.99");
+    let limited = password_login(&mut cafe, "", "ada@example.com", TestApp::PASSWORD).await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+    // From home Ada still signs in (another address of the same IPv4 is
+    // not home).
+    let mut again = browser(&app);
+    again.set_client_ip("198.51.100.20");
+    let done = password_login(&mut again, "", "ada@example.com", TestApp::PASSWORD).await;
+    assert_eq!(done.status, StatusCode::SEE_OTHER, "{}", done.text());
 }

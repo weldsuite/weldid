@@ -69,12 +69,10 @@ async fn google_sign_in() {
 
     idp.expect_pkce_challenge(q["code_challenge"].clone());
     let now = now(&clock);
-    idp.set_id_token(key.sign(&claims(
-        &issuer,
-        &provider.client_id,
-        &start.pending.nonce,
-        now,
-    )));
+    // A Workspace account of example.com: Google is the authority for it.
+    let mut token_claims = claims(&issuer, &provider.client_id, &start.pending.nonce, now);
+    token_claims["hd"] = json!("example.com");
+    idp.set_id_token(key.sign(&token_claims));
     let identity = federation
         .complete(&provider, &start.pending, GOOD_CODE)
         .await

@@ -408,21 +408,6 @@ impl ClientCredentials {
             client_assertion: non_empty(client_assertion),
         }
     }
-
-    /// The client id the request names (Basic, form or assertion `iss`),
-    /// for rate limiting before authentication.
-    pub fn claimed_client_id(&self) -> Option<String> {
-        self.basic
-            .as_ref()
-            .map(|(id, _)| id.clone())
-            .or_else(|| self.client_id.clone())
-            .or_else(|| {
-                self.client_assertion
-                    .as_deref()
-                    .and_then(|assertion| unverified_claims(assertion).ok())
-                    .and_then(|claims| claims.get("iss").and_then(Value::as_str).map(str::to_owned))
-            })
-    }
 }
 
 fn invalid_client(description: &'static str) -> AppError {
@@ -453,14 +438,18 @@ fn accepted_audiences(state: &AppState, issuer: Issuer, endpoint_url: &str) -> [
     ]
 }
 
-/// Authenticates the client of a token or revocation request. The client's
-/// rate limit ([`Rule::TokenPerClient`]) is counted first, before any
-/// secret is checked. `endpoint_url` is the absolute URL of the endpoint
-/// being called (from `public_url`), an accepted assertion audience.
-/// `ip` is the caller's rate-limit key: a client id that names a metadata
-/// document not cached yet is fetched, and the fetch counts against it
-/// ([`Rule::MetadataFetchPerIp`], as at authorize), so the per-client rule
-/// (one bucket per made-up URL) is not all that bounds those fetches.
+/// Authenticates the client of a token or revocation request. `ip` is the
+/// caller's rate-limit key: the request counts against it
+/// ([`Rule::TokenPerIp`]) first, before any secret is checked, since a
+/// secret check costs an Argon2id verify even for a made-up client id. A
+/// confidential client then counts against its own limit
+/// ([`Rule::TokenPerClient`]) once it has authenticated; nothing is counted
+/// against a client id nobody has proven, or anyone could spend a shared
+/// client's budget (the web app's) for every user. A client id that names a
+/// metadata document not cached yet is fetched, and the fetch counts
+/// against `ip` too ([`Rule::MetadataFetchPerIp`], as at authorize).
+/// `endpoint_url` is the absolute URL of the endpoint being called (from
+/// `public_url`), an accepted assertion audience.
 ///
 /// Errors are OAuth `invalid_client` (401; with a Basic challenge when Basic
 /// was tried), `invalid_request` for a request that uses two methods, or a
@@ -472,11 +461,25 @@ pub async fn authenticate_client(
     endpoint_url: &str,
     ip: &str,
 ) -> Result<AuthenticatedClient, AppError> {
-    let claimed = credentials.claimed_client_id().unwrap_or_default();
-    state
-        .rate_limit(Rule::TokenPerClient, issuer, &claimed)
-        .await?;
+    state.rate_limit(Rule::TokenPerIp, issuer, ip).await?;
+    let authenticated =
+        authenticate_credentials(state, issuer, credentials, endpoint_url, ip).await?;
+    if !authenticated.client.config.is_public() {
+        state
+            .rate_limit(Rule::TokenPerClient, issuer, authenticated.client.id())
+            .await?;
+    }
+    Ok(authenticated)
+}
 
+/// [`authenticate_client`] without the rate limits.
+async fn authenticate_credentials(
+    state: &AppState,
+    issuer: Issuer,
+    credentials: &ClientCredentials,
+    endpoint_url: &str,
+    ip: &str,
+) -> Result<AuthenticatedClient, AppError> {
     if credentials.malformed_basic {
         return Err(
             invalid_client("The Authorization header is not valid Basic.").with_basic_challenge(),

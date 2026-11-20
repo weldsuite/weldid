@@ -21,8 +21,8 @@ use super::complete::{LOGIN_PATH, finish, redirect_to_step};
 use super::login::{CodeForm, FlowForm};
 use super::{
     FlowSpec, Step, check_code, code_errors, code_minutes, consume, create_flow, email_locale,
-    is_active, is_rate_limited, limit_code_send, limit_credential_check, load_auth_request,
-    load_step, mark_verified, purpose, record_failure, send_email, show, sign_in, store_code,
+    is_active, is_rate_limited, limit_code_check, limit_code_send, load_auth_request, load_step,
+    mark_verified, purpose, record_failure, send_email, show, sign_in, store_code,
     store_decoy_code,
 };
 use crate::error::AppError;
@@ -209,7 +209,15 @@ pub async fn submit(
     if weldid_core::codes::normalize_input(&form.code).is_empty() {
         return Ok(page(StatusCode::BAD_REQUEST, code_errors(None)));
     }
-    let counted = match limit_credential_check(&state, issuer, &ctx, step.email_normalized()).await
+    let counted = match limit_code_check(
+        &state,
+        issuer,
+        &ctx,
+        step.email_normalized(),
+        &step.flow,
+        purpose::VERIFY_EMAIL,
+    )
+    .await
     {
         Ok(counted) => counted,
         Err(error) if is_rate_limited(&error) => {

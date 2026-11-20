@@ -166,7 +166,8 @@ async fn insert_user(
 /// One account to import (`weldid admin user import`: one JSON object per
 /// line), from an earlier provider. `id` is its id there, which WeldID
 /// keeps as the user's id and so as the subject of its tokens: Zitadel's
-/// decimal ids ([`weldid_core::ids::is_imported_user_id`]), or a `usr_` id.
+/// decimal ids or Clerk's `user_…` ids ([`weldid_core::ids::is_imported_user_id`]),
+/// or a `usr_` id.
 /// `name` is the full name; without it, the given and family names make it.
 /// `picture` is kept when it is an https URL, so the applications' copy of
 /// it (which WeldID's `user.created` event refreshes) stays the same.
@@ -213,7 +214,7 @@ pub async fn import_user(
     now: OffsetDateTime,
 ) -> Result<ImportOutcome, CliError> {
     let id = UserId::parse(account.id.trim()).ok_or(CliError::Invalid(
-        "id is neither a user id (usr_…) nor an imported provider's (6 to 32 digits)",
+        "id is neither a user id (usr_…) nor an imported provider's (6 to 32 digits, or user_…)",
     ))?;
     let email = NormalizedEmail::parse(&account.email)
         .map_err(|_| CliError::Invalid("email is not a valid email address"))?;
@@ -279,7 +280,7 @@ pub async fn find_user(store: &Store, issuer: Issuer, user: &UserRef) -> Result<
         }
         UserRef::Id(id) => {
             let id = UserId::parse(id).ok_or(CliError::Invalid(
-                "--id is not a user id (usr_…, or an imported provider's digits)",
+                "--id is not a user id (usr_…, or an imported provider's digits or user_…)",
             ))?;
             store.find_user_by_id(issuer, &id).await?
         }

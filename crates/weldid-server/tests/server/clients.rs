@@ -491,6 +491,10 @@ async fn unsigned_hmac_and_foreign_assertions_are_refused() {
     }
 }
 
+/// The per-IP limit comes before any secret check (each one costs an
+/// Argon2id verify), and it is the caller's: whoever sends 600 requests
+/// naming a client, the right secret or not, spends their own budget, not
+/// the client's.
 #[tokio::test]
 async fn the_token_endpoint_limit_comes_before_the_secret_check() {
     let app = TestApp::new().await;
@@ -514,7 +518,56 @@ async fn the_token_endpoint_limit_comes_before_the_secret_check() {
     );
     let error = authenticate(&app, &right).await.unwrap_err();
     assert_eq!(error.status(), StatusCode::TOO_MANY_REQUESTS);
+    // From another address the client still authenticates.
+    assert!(
+        authenticate_client(&app.state, P, &right, TOKEN_URL, "198.51.100.7")
+            .await
+            .is_ok()
+    );
     // The next minute it works again.
     app.advance(Duration::minutes(1));
     assert!(authenticate(&app, &right).await.is_ok());
+}
+
+/// A confidential client counts against its own limit once it has
+/// authenticated (a runaway job); a public client has none, so nobody can
+/// spend the web app's budget for every user by naming it.
+#[tokio::test]
+async fn only_an_authenticated_confidential_client_has_a_limit_of_its_own() {
+    let app = TestApp::new().await;
+    let ip = |i: usize| format!("10.0.{}.{}", i / 250, i % 250 + 1);
+    let right = ClientCredentials::new(
+        &basic(TestApp::SECRET_CLIENT, TestApp::SECRET_CLIENT_SECRET),
+        None,
+        None,
+        None,
+        None,
+    );
+    for i in 0..600 {
+        assert!(
+            authenticate_client(&app.state, P, &right, TOKEN_URL, &ip(i))
+                .await
+                .is_ok()
+        );
+    }
+    let error = authenticate_client(&app.state, P, &right, TOKEN_URL, &ip(600))
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    let public = ClientCredentials::new(
+        &HeaderMap::new(),
+        Some(TestApp::PUBLIC_CLIENT),
+        None,
+        None,
+        None,
+    );
+    for i in 0..700 {
+        assert!(
+            authenticate_client(&app.state, P, &public, TOKEN_URL, &ip(i))
+                .await
+                .is_ok(),
+            "public request {i}"
+        );
+    }
 }

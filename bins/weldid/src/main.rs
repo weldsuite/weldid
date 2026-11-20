@@ -202,7 +202,7 @@ pub enum UserCommand {
     RevokeSessions(UserTarget),
     /// Import accounts from an earlier provider, one JSON object per line
     /// on stdin: {"id", "email", "name"?, "givenName"?, "familyName"?,
-    /// "locale"?, "picture"?}. Each keeps its id (Zitadel's digits), so the subject the
+    /// "locale"?, "picture"?}. Each keeps its id (Zitadel's digits or Clerk's user_…), so the subject the
     /// applications know stays the same. No password, address unverified:
     /// people sign in with an email code or set a password with "forgot
     /// password". Prints one line per account (its id, never its email) and

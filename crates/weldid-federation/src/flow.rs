@@ -486,8 +486,10 @@ fn identity(
         .get("email")
         .and_then(Value::as_str)
         .and_then(email_text);
-    let email_verified =
-        email.is_some() && email_verified(&provider.kind, claims.get("email_verified"));
+    let email_verified = email.as_deref().is_some_and(|email| {
+        email_verified(&provider.kind, claims.get("email_verified"))
+            && is_authority_for(&provider.kind, email, claims.get("hd"))
+    });
     let text = |name: &str| {
         claims
             .get(name)
@@ -516,6 +518,39 @@ fn identity(
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             })
             .map(str::to_owned),
+    }
+}
+
+/// Whether the provider is the authority for the domain of `email`, so that
+/// its `email_verified` says the person holds the mailbox now, not that
+/// someone once proved it (a former employee's consumer account made with
+/// the work address, an address that has since changed hands).
+///
+/// - Google: its own consumer domains, or the Workspace domain it names in
+///   `hd` when that is the address's domain.
+/// - Apple: its own domains and the private relay.
+/// - Others: as `email_verified` says (Microsoft never vouches; SSO
+///   connections have the domain rule).
+///
+/// An address the provider isn't the authority for is proven by a code to
+/// it, as an unverified one is.
+fn is_authority_for(kind: &ProviderKind, email: &str, hd: Option<&Value>) -> bool {
+    let domain = email
+        .rsplit_once('@')
+        .map(|(_, domain)| domain.to_ascii_lowercase())
+        .unwrap_or_default();
+    match kind {
+        ProviderKind::Google => {
+            matches!(domain.as_str(), "gmail.com" | "googlemail.com")
+                || hd
+                    .and_then(Value::as_str)
+                    .is_some_and(|hd| hd.eq_ignore_ascii_case(&domain))
+        }
+        ProviderKind::Apple { .. } => matches!(
+            domain.as_str(),
+            "privaterelay.appleid.com" | "icloud.com" | "me.com" | "mac.com"
+        ),
+        ProviderKind::Microsoft { .. } | ProviderKind::GenericOidc { .. } => true,
     }
 }
 
@@ -621,6 +656,47 @@ mod tests {
                 "{provider} {claim}"
             );
             assert!(!email_verified(&kind(provider), None), "{provider} missing");
+        }
+    }
+
+    /// Rule 6: Google and Apple speak for the domains they host. Any other
+    /// address may be one someone proved once (a former employee's consumer
+    /// account), so it is proven by a code instead.
+    #[test]
+    fn google_and_apple_vouch_only_for_domains_they_host() {
+        let hd = |domain: &str| json!(domain);
+        for (provider, email, hosted, expected) in [
+            ("google", "ada@gmail.com", None, true),
+            ("google", "Ada@GoogleMail.com", None, true),
+            ("google", "ada@corp.example", Some(hd("corp.example")), true),
+            ("google", "ada@corp.example", Some(hd("CORP.example")), true),
+            ("google", "ada@corp.example", None, false),
+            (
+                "google",
+                "ada@corp.example",
+                Some(hd("other.example")),
+                false,
+            ),
+            (
+                "google",
+                "ada@sub.corp.example",
+                Some(hd("corp.example")),
+                false,
+            ),
+            ("google", "ada@corp.example", Some(json!(true)), false),
+            ("apple", "x1@privaterelay.appleid.com", None, true),
+            ("apple", "ada@icloud.com", None, true),
+            ("apple", "ada@me.com", None, true),
+            ("apple", "ada@mac.com", None, true),
+            ("apple", "ada@corp.example", None, false),
+            ("apple", "ada@gmail.com", None, false),
+            ("generic", "ada@corp.example", None, true),
+        ] {
+            assert_eq!(
+                is_authority_for(&kind(provider), email, hosted.as_ref()),
+                expected,
+                "{provider} {email} {hosted:?}"
+            );
         }
     }
 
