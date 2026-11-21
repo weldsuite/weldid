@@ -8,7 +8,14 @@
 //! - public clients only: `token_endpoint_auth_method` absent (read as
 //!   `none`, which the answer states) or `none`;
 //! - `grant_types` `authorization_code` (required) and `refresh_token`
-//!   only, `response_types` `code` only;
+//!   only, `response_types` `code` only. An extension grant type (an
+//!   absolute URI, RFC 6749 section 4.5, such as the
+//!   `urn:ietf:params:oauth:grant-type:jwt-bearer` in Claude's metadata
+//!   document) is not granted and otherwise ignored: the server may grant
+//!   less than asked (RFC 7591 section 3.2.1), and the answer to a
+//!   registration lists only what was granted. The core grants WeldID never
+//!   gives such a client (`implicit`, `password`, `client_credentials`) are
+//!   still refused;
 //! - `redirect_uris`: 1 to [`MAX_REDIRECT_URIS`], each `https` or `http` to
 //!   a loopback host, exact strings with no wildcard or fragment, never a
 //!   custom scheme ([`check_dynamic_redirect_uri`]), never WeldID's own origin;
@@ -366,6 +373,12 @@ fn redirect_uris(
     Ok(checked)
 }
 
+/// An extension grant type: an absolute URI (RFC 6749 section 4.5), never
+/// one of RFC 6749's own names, which have no scheme.
+fn is_extension_grant_type(name: &str) -> bool {
+    name.contains(':') && Url::parse(name).is_ok()
+}
+
 fn grant_types(map: &Map<String, Value>) -> Result<Vec<GrantType>, MetadataError> {
     const ONLY: &str = "grant_types may hold authorization_code and refresh_token only, and must hold authorization_code.";
     let Some(names) = strings(map, "grant_types", ONLY)? else {
@@ -376,6 +389,7 @@ fn grant_types(map: &Map<String, Value>) -> Result<Vec<GrantType>, MetadataError
         let grant = match name {
             "authorization_code" => GrantType::AuthorizationCode,
             "refresh_token" => GrantType::RefreshToken,
+            _ if is_extension_grant_type(name) => continue,
             _ => return Err(invalid(ONLY)),
         };
         if !grants.contains(&grant) {
@@ -622,6 +636,77 @@ mod tests {
         assert_eq!(metadata.id_token_alg, IdTokenAlg::RS256);
     }
 
+    /// Claude's client ID metadata document, as claude.ai served it on
+    /// 2026-11-21: its extension grant is not granted, and the document is
+    /// not refused for it.
+    #[test]
+    fn claudes_metadata_document() {
+        let url = "https://claude.ai/oauth/mcp-oauth-client-metadata";
+        let doc = json!({
+            "client_id": url,
+            "client_name": "Claude",
+            "client_uri": "https://claude.ai",
+            "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+            "grant_types": [
+                "authorization_code",
+                "refresh_token",
+                "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            ],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        });
+        let metadata = parse(
+            doc.to_string().as_bytes(),
+            Source::Document { url },
+            &allowed(),
+            Some("https://auth.example.com"),
+        )
+        .unwrap();
+        assert_eq!(metadata.client_name, "Claude");
+        assert_eq!(
+            metadata.redirect_uris,
+            ["https://claude.ai/api/mcp/auth_callback"]
+        );
+        assert_eq!(
+            metadata.grant_types,
+            [GrantType::AuthorizationCode, GrantType::RefreshToken]
+        );
+        assert_eq!(metadata.scopes, allowed());
+    }
+
+    #[test]
+    fn extension_grant_types_are_never_granted() {
+        let metadata = registration(&with(
+            "grant_types",
+            json!([
+                "urn:ietf:params:oauth:grant-type:token-exchange",
+                "authorization_code",
+                "urn:ietf:params:oauth:grant-type:device_code",
+            ]),
+        ))
+        .unwrap();
+        assert_eq!(metadata.grant_types, [GrantType::AuthorizationCode]);
+        for name in [
+            "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            "urn:ietf:params:oauth:grant-type:saml2-bearer",
+            "https://example.com/grants/custom",
+        ] {
+            assert!(is_extension_grant_type(name), "{name}");
+        }
+        for name in [
+            "authorization_code",
+            "refresh_token",
+            "implicit",
+            "password",
+            "client_credentials",
+            "jwt-bearer",
+            ":",
+            "",
+        ] {
+            assert!(!is_extension_grant_type(name), "{name}");
+        }
+    }
+
     #[test]
     fn defaults_are_the_narrow_ones() {
         let metadata = registration(&minimal()).unwrap();
@@ -639,6 +724,18 @@ mod tests {
             ("grant_types", json!(["client_credentials"])),
             ("grant_types", json!(["refresh_token"])),
             ("grant_types", json!(["authorization_code", "password"])),
+            ("grant_types", json!(["authorization_code", "jwt-bearer"])),
+            (
+                "grant_types",
+                json!(["urn:ietf:params:oauth:grant-type:jwt-bearer"]),
+            ),
+            (
+                "grant_types",
+                json!([
+                    "refresh_token",
+                    "urn:ietf:params:oauth:grant-type:device_code"
+                ]),
+            ),
             ("response_types", json!(["token"])),
             ("response_types", json!(["code", "id_token"])),
             ("jwks_uri", json!("https://evil.example/jwks")),

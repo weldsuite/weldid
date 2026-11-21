@@ -685,7 +685,12 @@ the loopback port aside), with no custom schemes and never WeldID's own origin
 (`weldid_core::config::check_dynamic_redirect_uri`). One parser checks
 registration requests and metadata documents alike
 (`weldid_core::client_metadata`): a JSON object of at most 8 KiB; public
-clients and the code flow only; 1 to 10 redirect URIs; a `client_name` of 1 to
+clients and the code flow only (`grant_types` must hold `authorization_code`;
+`implicit`, `password` and `client_credentials` are refused; an extension
+grant type, an absolute URI such as the
+`urn:ietf:params:oauth:grant-type:jwt-bearer` in Claude's metadata document, is
+not granted and otherwise ignored, so a registration's answer lists only
+`authorization_code` and `refresh_token`); 1 to 10 redirect URIs; a `client_name` of 1 to
 100 visible characters (no control, zero-width or bidirectional characters);
 `client_uri`, `logo_uri`, `policy_uri`, `tos_uri` https URLs that are stored
 and echoed, never fetched or shown; `scope` within the allow-list; what WeldID

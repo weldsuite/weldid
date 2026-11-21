@@ -106,7 +106,9 @@ impl MockHost {
     }
 }
 
-/// A client id on the mock and its document.
+/// A client id on the mock and its document: Claude's, as claude.ai serves
+/// it (2026-11-21), with a loopback redirect added. Its extension grant
+/// (`jwt-bearer`) is not granted and must not get the document refused.
 fn document(path: &str) -> (String, Value) {
     let client_id = format!("{ORIGIN}{path}");
     let body = json!({
@@ -114,7 +116,11 @@ fn document(path: &str) -> (String, Value) {
         "client_name": "Claude",
         "client_uri": "https://claude.ai",
         "redirect_uris": [LOOPBACK, "https://claude.ai/api/mcp/auth_callback"],
-        "grant_types": ["authorization_code", "refresh_token"],
+        "grant_types": [
+            "authorization_code",
+            "refresh_token",
+            "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        ],
         "response_types": ["code"],
         "token_endpoint_auth_method": "none",
     });
