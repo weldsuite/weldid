@@ -62,5 +62,7 @@ x509-parser = { version = "0.18.1", default-features = false }
 weldid-server = { path = ".", features = ["testing"] }
 # Inflating the SAML requests the tests read back.
 flate2 = "1.1.11"
+# The bcrypt digests an earlier provider (Clerk) exports, for the import tests.
+bcrypt = { version = "0.19.3", default-features = false, features = ["std"] }
 sqlx.workspace = true
 tokio.workspace = true

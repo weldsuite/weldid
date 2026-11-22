@@ -44,7 +44,7 @@ flowchart LR
 
 | Asset | Where it lives | Protection |
 |---|---|---|
-| Passwords | Never stored. Argon2id hashes in `users` | Argon2id with OWASP parameters, rehashed when parameters go up. A minimum length and a breached-password list shipped in the image |
+| Passwords | Never stored. Argon2id hashes in `users`; until its first sign-in, an account imported from Clerk holds Clerk's bcrypt digest | Argon2id with OWASP parameters, rehashed when parameters go up. A minimum length and a breached-password list shipped in the image. An imported bcrypt digest (cost 4 to 14) is replaced with Argon2id at the first sign-in; it was made under the earlier provider's rules, so it may be shorter or more common than WeldID allows |
 | Sessions | Browser cookie (`__Host-` prefix, HttpOnly, Secure, SameSite=Lax) | 256-bit random token; only its SHA-256 is in `sessions`. Rotated when the first factor is proven. 7 days idle, 30 days absolute (ARCHITECTURE § Sessions and the assessment) |
 | One-time codes (email sign-in, verification, reset) | Email; HMAC-SHA-256 in `codes`, under a key derived from the master key and bound to the flow | 6 digits, 10 minutes, 5 attempts, single use, bound to a flow and its session (ARCHITECTURE § Flows) |
 | Authorization codes, refresh tokens | Client; SHA-256 in `authorization_codes`, `refresh_tokens` | 256-bit random. Codes live 60 seconds and are bound to client, redirect URI, PKCE verifier and session. Refresh tokens rotate; reuse revokes the family (ARCHITECTURE § OIDC) |

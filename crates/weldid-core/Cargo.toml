@@ -25,6 +25,9 @@ hex.workspace = true
 idna = "1.1.0"
 # Wipes key material and passwords from memory when they are dropped.
 zeroize = "1.9.1"
+# Verifies bcrypt digests imported from an earlier provider (Clerk), until the
+# first sign-in replaces each with Argon2id. WeldID never makes one.
+bcrypt = { version = "0.19.3", default-features = false, features = ["std", "zeroize"] }
 # TOTP (RFC 6238) for authenticator apps: HMAC-SHA-1, 6 digits, 30 seconds.
 totp-rs = { version = "6.0.0", default-features = false, features = ["alloc", "zeroize"] }
 # Enterprise SSO: refuses a domain that is only a public suffix (`co.uk`,

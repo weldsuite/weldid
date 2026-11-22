@@ -19,7 +19,7 @@ as the code that changes the contract.
 | `weldid-ui` | Page templates, the stylesheet, small TS modules, i18n catalogs (en, nl), `render(page, ctx)` | core |
 | `weldid-federation` | WeldID as an OpenID Connect client of outside identity providers (Google, Microsoft, Apple; a workspace's enterprise OIDC connection as `GenericOidc`): discovery, the authorization request (state, nonce, PKCE), the token request, ID token validation (rule 7), and the one outbound HTTP client (rule 11), which also fetches client ID metadata documents (`SafeHttpClient::get_document`) and SAML metadata. And WeldID as a SAML 2.0 service provider (`saml`): the `AuthnRequest` (HTTP-Redirect), IdP metadata in and SP metadata out, and the strict profile of a response (rule 7), its own namespace-aware reader (quick-xml) plus XML signatures through `samael` on xmlsec1 (not on Windows). Keeps no state but caches; its crate documentation is the contract for what the server stores and checks | core |
 | `weldid-server` | HTTP: OIDC endpoints, sign-in flows, enterprise SSO (routing, the DNS proof through hickory-resolver, the OpenID Connect callback, the SAML ACS and SP metadata), account pages, admin API, middleware, signing keys, token minting, rate limiting, `AppState` | all of the above |
-| `weldid` (bin) | CLI (clap): `serve`, `migrate`, `check-config` (every problem, exit 1), `keys rotate [--issuer]`, `admin user create\|disable\|enable\|revoke-sessions`, `admin user import [--dry-run]` (accounts from an earlier provider as JSON lines on stdin, each keeping its id), `admin staff add --email --name [--roles a,b]` (no password: the person sets one at `/staff/forgot`); `--config` or `WELDID_CONFIG`; JSON logs on stderr (`--log-format text`), `RUST_LOG`; exit codes 0 done, 1 configuration, 2 arguments, 3 runtime failure, 4 no such user, 5 email taken (on import: an id taken, or any account refused) | server |
+| `weldid` (bin) | CLI (clap): `serve`, `migrate`, `check-config` (every problem, exit 1), `keys rotate [--issuer]`, `admin user create\|disable\|enable\|revoke-sessions`, `admin user import [--dry-run]` (accounts from an earlier provider as JSON lines on stdin, each keeping its id; with a proven address, also its bcrypt password digest, its authenticator key and its Google, Microsoft and Apple links, see "Ids"), `admin staff add --email --name [--roles a,b]` (no password: the person sets one at `/staff/forgot`); `--config` or `WELDID_CONFIG`; JSON logs on stderr (`--log-format text`), `RUST_LOG`; exit codes 0 done, 1 configuration, 2 arguments, 3 runtime failure, 4 no such user, 5 email taken (on import: an id taken, or any account refused) | server |
 
 Rules for every crate: `#![forbid(unsafe_code)]` (workspace lint), no
 `unwrap`/`expect` outside tests, no SQL built with `format!` (bound parameters
@@ -175,7 +175,15 @@ reference an internal error shows and logs). One exception: a user imported
 from an earlier provider (`weldid admin user import`) keeps that provider's
 id, so the `sub` the applications already know stays the same; Zitadel's
 (6 to 32 decimal digits) and Clerk's (`user_` and 20 to 40 base62
-characters) are accepted (`ids::is_imported_user_id`).
+characters) are accepted (`ids::is_imported_user_id`). Such an import may also
+bring what the earlier provider knew about signing in (`admin::cli::ImportedAccount`):
+that it had proven the address; a bcrypt digest (`$2a$`, `$2b$`, `$2y$`,
+cost 4 to 14), verified on the password as typed and replaced with Argon2id at
+the first sign-in; an authenticator key (base32, 128 to 512 bits), stored
+sealed and confirmed; and links to Google, Microsoft (with the tenant) and
+Apple accounts by the provider's `sub`. A password, an authenticator or a
+link comes only with a proven address (rule 6), and a link held by another
+user refuses the account. Passkeys and recovery codes aren't imported.
 Ids are not secrets. Anything
 that grants access (session cookie, authorization codes, refresh tokens) is a
 separate 256-bit random token, and only its SHA-256 is stored; one-time codes
