@@ -321,6 +321,32 @@ async fn registration_refuses_what_a_public_mcp_client_does_not_need() {
     assert_eq!(registered_clients(&app).await, 0, "nothing was stored");
 }
 
+/// An extension grant type (an absolute URI, such as Claude's
+/// `jwt-bearer`) is not granted, and the answer says so by leaving it out
+/// (RFC 7591 section 3.2.1); alone, without the code flow, it is refused.
+#[tokio::test]
+async fn extension_grant_types_are_left_out_of_the_registration() {
+    let app = app().await;
+    let mut browser = app.client();
+    let mut body = claude_code();
+    body["grant_types"] = json!([
+        "authorization_code",
+        "refresh_token",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    ]);
+    let response = register(&mut browser, P, &body).await;
+    assert_eq!(response.status, StatusCode::CREATED, "{}", response.text());
+    assert_eq!(
+        response.json()["grant_types"],
+        json!(["authorization_code", "refresh_token"])
+    );
+
+    body["grant_types"] = json!(["urn:ietf:params:oauth:grant-type:jwt-bearer"]);
+    let response = register(&mut browser, P, &body).await;
+    assert_oauth_error(&response, 400, "invalid_client_metadata");
+    assert_eq!(registered_clients(&app).await, 1);
+}
+
 #[tokio::test]
 async fn registration_is_rate_limited_per_ip() {
     let app = app().await;
