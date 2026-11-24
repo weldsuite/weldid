@@ -176,7 +176,8 @@ impl<'a> PageCtx<'a> {
 
 /// Renders `page` for the request: the nonce on the script, the session's
 /// CSRF token in every form, the language, the issuer's asset paths, and
-/// the auth request's redirect target in `form-action`. Without an explicit
+/// the auth request's redirect target (and its tenant selection page, when
+/// it has that step) in `form-action`. Without an explicit
 /// client name, a page of an auth request names the request's client by its
 /// configured `name` (none when it has no name). A template failure becomes
 /// the generic error page.
@@ -213,6 +214,16 @@ pub fn render_page(state: &AppState, ctx: PageCtx<'_>, page: Page) -> Response {
                 .and_then(|ar| form_action_source(&ar.redirect_uri))
                 .into_iter()
                 .collect();
+            // A request with the tenant selection step leaves for the
+            // relying party's selection page before its redirect URI.
+            if let Some(source) = ctx
+                .auth_request
+                .and_then(|ar| crate::oidc::complete::tenant_selection_url(state, ar))
+                .and_then(form_action_source)
+                .filter(|source| !sources.contains(source))
+            {
+                sources.push(source);
+            }
             if starts_social {
                 sources.extend(state.social.form_action_sources(issuer));
             }

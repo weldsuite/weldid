@@ -38,6 +38,7 @@ async fn access_tokens_verify_and_carry_the_claims() {
             auth_time: Some(app.now()),
             amr: Some(&amr),
             acr: Some("1"),
+            tenant: None,
         },
     )
     .await
@@ -64,6 +65,10 @@ async fn access_tokens_verify_and_carry_the_claims() {
     let payload = jsonwebtoken::dangerous::insecure_decode::<Value>(&minted.token).unwrap();
     assert_eq!(payload.claims["aud"], "weldsuite-api");
     assert!(payload.claims.get("email").is_none(), "no identity claims");
+    assert!(
+        payload.claims.get("tenant").is_none(),
+        "no tenant without the tenant selection step"
+    );
 
     // Ten minutes later it is expired.
     app.advance(Duration::minutes(10));

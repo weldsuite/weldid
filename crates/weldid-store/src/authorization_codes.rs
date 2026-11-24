@@ -34,6 +34,9 @@ pub struct AuthorizationCode {
     pub created_at: OffsetDateTime,
     pub expires_at: OffsetDateTime,
     pub consumed_at: Option<OffsetDateTime>,
+    /// The tenant chosen in the tenant selection step, for the `tenant`
+    /// claim of the grant's access tokens.
+    pub tenant_ref: Option<String>,
 }
 
 impl std::fmt::Debug for AuthorizationCode {
@@ -48,6 +51,7 @@ impl std::fmt::Debug for AuthorizationCode {
             .field("acr", &self.acr)
             .field("expires_at", &self.expires_at)
             .field("consumed_at", &self.consumed_at)
+            .field("tenant_ref", &self.tenant_ref)
             .finish_non_exhaustive()
     }
 }
@@ -65,6 +69,8 @@ pub struct NewAuthorizationCode {
     pub amr: Vec<String>,
     pub acr: Option<String>,
     pub expires_at: OffsetDateTime,
+    /// The tenant chosen in the tenant selection step, if the request had one.
+    pub tenant_ref: Option<String>,
 }
 
 /// The outcome of [`Store::consume_authorization_code`].
@@ -93,8 +99,9 @@ impl Store {
     ) -> Result<()> {
         sqlx::query(
             "insert into authorization_codes (code_hash, issuer, client_id, redirect_uri, user_id,
-                 session_id, scope, nonce, code_challenge, auth_time, amr, acr, created_at, expires_at)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                 session_id, scope, nonce, code_challenge, auth_time, amr, acr, created_at, expires_at,
+                 tenant_ref)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(&new.code_hash)
         .bind(issuer.as_str())
@@ -110,6 +117,7 @@ impl Store {
         .bind(new.acr.as_deref())
         .bind(now)
         .bind(new.expires_at)
+        .bind(new.tenant_ref.as_deref())
         .execute(ex)
         .await?;
         Ok(())

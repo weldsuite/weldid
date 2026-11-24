@@ -19,11 +19,16 @@ WeldID is written in Rust and licensed under AGPL-3.0-only.
   SSO over OIDC and SAML on a DNS-proven domain.
 - An **admin API** and event feed that WeldSuite's backend uses to look up and
   manage users.
+- **MCP clients** (Claude, Cursor, …): client ID metadata documents, dynamic
+  registration, consent, RFC 8707 resource indicators, and a tenant selection
+  step in which WeldSuite asks which workspace the connection is for.
 
 ## What WeldID is not
 
 - **A workspace or membership store.** WeldID knows people, not workspaces.
-  Tokens carry no workspace claim; WeldSuite checks membership on every request.
+  Tokens carry no workspace claim, except the opaque `tenant` WeldSuite itself
+  chose for an MCP client's grant (the tenant selection step); WeldSuite
+  checks membership on every request.
 - **A general identity platform.** It has no multi-instance mode, no scripting
   hooks, no LDAP, no SMS codes, no token exchange, no device flow, no
   impersonation and no SCIM. Each of these is a source of security advisories

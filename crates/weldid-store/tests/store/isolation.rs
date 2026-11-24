@@ -59,6 +59,7 @@ async fn staff_rows_are_invisible_to_platform() {
             amr: vec![String::from("pwd")],
             acr: None,
             expires_at: t0() + minutes(1),
+            tenant_ref: None,
         },
         t0(),
     )

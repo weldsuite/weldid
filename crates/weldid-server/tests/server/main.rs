@@ -58,4 +58,5 @@ mod sso_signin;
 mod sso_support;
 mod staff_and_desktop;
 mod support;
+mod tenant_selection;
 mod tokens;

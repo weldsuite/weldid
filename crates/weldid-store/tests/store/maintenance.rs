@@ -48,6 +48,7 @@ async fn authorization_code(
             amr: vec![String::from("pwd")],
             acr: None,
             expires_at: t0() + Duration::seconds(60),
+            tenant_ref: None,
         },
         t0(),
     )

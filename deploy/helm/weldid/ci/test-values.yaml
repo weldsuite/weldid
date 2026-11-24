@@ -2,7 +2,7 @@
 # (.github/workflows/helm.yml): every optional resource on, and one client of
 # each kind (public, private_key_jwt, client_secret_basic) on both issuers,
 # the desktop app's loopback client, the three social sign-in providers, and
-# MCP client registration with a resource.
+# MCP client registration with a resource and the tenant selection step.
 image:
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 publicUrl: https://auth.example.org
@@ -63,7 +63,7 @@ clients:
           x: f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU
           "y": x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0
     grantTypes: [client_credentials]
-    scopes: [weldid:users.read, weldid:users.write, weldid:sessions, weldid:events.read, weldid:sso]
+    scopes: [weldid:users.read, weldid:users.write, weldid:sessions, weldid:events.read, weldid:sso, weldid:tenants]
     audience: [weldid-admin]
   - id: weldsuite-admin
     issuer: staff
@@ -116,6 +116,7 @@ registration:
   audience: [weldsuite-api]
   unusedDays: 30
   resources: [https://mcp.example.org/]
+  tenantSelectionUrl: https://app.example.org/auth/mcp-workspace
 extraConfig: |
   [future_table]
   enabled = true

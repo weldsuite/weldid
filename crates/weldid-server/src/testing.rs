@@ -202,7 +202,7 @@ kind = "confidential"
 auth_method = "private_key_jwt"
 jwks = '{jwks}'
 grant_types = ["client_credentials"]
-scopes = ["weldid:users.read", "weldid:users.write", "weldid:sessions", "weldid:events.read", "weldid:sso"]
+scopes = ["weldid:users.read", "weldid:users.write", "weldid:sessions", "weldid:events.read", "weldid:sso", "weldid:tenants"]
 audience = ["weldid-admin"]
 
 [[clients]]
@@ -607,6 +607,7 @@ first_party = true
             login_hint: None,
             ui_locales: None,
             acr_values: None,
+            resource: None,
             expires_at: self.now() + Duration::minutes(30),
         }
     }
@@ -675,6 +676,7 @@ first_party = true
                 auth_time: None,
                 amr: None,
                 acr: None,
+                tenant: None,
             },
         )
         .await

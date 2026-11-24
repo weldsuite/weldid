@@ -116,9 +116,11 @@ fn has_prompt(auth_request: &AuthRequest, value: &str) -> bool {
 }
 
 /// Whether issuing a code for `auth_request` to `client` needs the person's
-/// consent first: never for a first-party client; always with
-/// `prompt=consent`; otherwise when no grant of `user_id` covers the
-/// request's scopes.
+/// consent first: never for a first-party client; with `prompt=consent`,
+/// unless a tenant was already chosen for this request and user (the tenant
+/// selection step only follows a passed consent check of this same
+/// request, so the person was asked); otherwise when no grant of `user_id`
+/// covers the request's scopes.
 pub async fn needs_consent(
     state: &AppState,
     issuer: Issuer,
@@ -129,7 +131,7 @@ pub async fn needs_consent(
     if client.config.first_party {
         return Ok(false);
     }
-    if has_prompt(auth_request, "consent") {
+    if has_prompt(auth_request, "consent") && auth_request.tenant_chosen_by(user_id).is_none() {
         return Ok(true);
     }
     let grant = state
@@ -137,6 +139,17 @@ pub async fn needs_consent(
         .find_client_grant(issuer, user_id, client.id())
         .await?;
     Ok(!grant.is_some_and(|grant| grant.covers(&auth_request.scope)))
+}
+
+/// The name the consent page shows for `client`: a config client's
+/// configured name, a registered or metadata-document client's own
+/// `client_name`; its id when it has none.
+pub fn client_display_name(client: &Client) -> String {
+    client
+        .config
+        .name
+        .clone()
+        .unwrap_or_else(|| client.id().to_owned())
 }
 
 /// The host of a redirect URI, as the page shows it (`[::1]` for IPv6).
@@ -250,11 +263,7 @@ async fn page_of(
         })
         .collect();
     Ok(Consent {
-        client_name: client
-            .config
-            .name
-            .clone()
-            .unwrap_or_else(|| client.id().to_owned()),
+        client_name: client_display_name(client),
         on_this_device: on_this_device(&host),
         redirect_host: host,
         self_described: client.source.is_self_described(),
@@ -381,11 +390,7 @@ pub async fn decide(
                 id: GrantId::generate(),
                 user_id: user.id.clone(),
                 client_id: client.id().to_owned(),
-                client_name: client
-                    .config
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| client.id().to_owned()),
+                client_name: client_display_name(&client),
                 redirect_host: redirect_host(&auth_request.redirect_uri),
                 scope: auth_request.scope.clone(),
             },

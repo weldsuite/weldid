@@ -62,6 +62,7 @@ flowchart LR
 | Client credentials | `client_secret_basic` and `client_secret_post`: environment, hashed with Argon2id in memory at start; a client authenticates only with the method its config names. `private_key_jwt`: public keys in the config | Secrets never logged. Assertion `jti` replay cache in `client_assertions` |
 | Grants (phase 4) | `client_grants`: which non-first-party client a person allowed, for which scopes | Read and changed only for the signed-in user they belong to; revoking one revokes that client's refresh tokens of the user. Checked at code issuance, code redemption and every refresh |
 | Registered clients (phase 4) | `registered_clients` (RFC 7591, platform only); metadata documents cached in memory | No secrets: public clients only. Whatever a client says about itself (name, URLs) is untrusted text, shown as the client's own words |
+| Tenant challenges and choices | The browser (`challenge=` on the way to the relying party's page); SHA-256 of the challenge and the decision on `auth_requests`; the chosen tenant on `authorization_codes`, `refresh_tokens` and in access tokens (`tenant`) | A challenge is a short-lived (10 minutes, never past its auth request), single-use bearer value of 256 bits, bound to one auth request and the user it was made for, readable and decidable only with the admin scope `weldid:tenants`. The tenant is opaque to WeldID and never a membership |
 | Personal data | `users` (email, names, picture, locale), `audit_events` (IP, user agent) | Returned only to the user, to clients by scope, and to the WeldSuite backend through the admin API |
 | Audit trail | `audit_events`, shipped to Loki | Append-only: a trigger refuses UPDATE, and DELETE is reserved for the retention job |
 | Configuration | `weldid.toml` (ConfigMap rendered by Helm) | Clients, redirect URIs and policy. Whoever can change it can register a client; it is part of the operator's trust |
@@ -74,7 +75,7 @@ flowchart LR
 | Anonymous internet user | Send any HTTP request to the public listener; register an account on the platform issuer when self-registration is on; send links to victims | Take over accounts, learn which emails have accounts, abuse WeldID to reach internal services, send mail through it |
 | Signed-in user | Everything above, with a valid session and tokens for their own account | Reach other users' data, keep access after deletion, get staff access, raise their own `amr`/`acr` |
 | Malicious relying party | Act as a registered client: send any authorize request, redeem codes, call userinfo and revoke. From phase 4, where an install turns it on, anyone can register a client (RFC 7591) or name one by a metadata document URL, with any name | Get tokens for another client, redirect users to its own site, read more claims than its scopes allow, use a code or token issued to another client; phish consent by posing as the install's own app ("WeldSuite"); make WeldID fetch internal URLs; fill the database with registrations |
-| Compromised WeldSuite backend credential | Hold the `private_key_jwt` key of the backend's admin client | Read and change users, revoke sessions, read the event feed. It cannot read passwords, codes, sealed secrets or sign tokens |
+| Compromised WeldSuite backend credential | Hold the `private_key_jwt` key of the backend's admin client | Read and change users, revoke sessions, read the event feed, choose the tenant of a pending MCP sign-in whose challenge it holds. It cannot read passwords, codes, sealed secrets or sign tokens, nor list or guess challenges |
 | Operator | Run the cluster: read and write the database, read the master key, change the config and the image | Trusted. The threats here are mistakes (a wrong RP ID, a lost master key, an exposed ops port) and the audit trail as evidence |
 | Outside identity provider (phase 3 and 5) | Return any token or SAML response to the callback; a customer IdP is configured by a workspace admin and may be hostile, and controls the claims (`email`, `email_verified`, names) of everyone it signs in | Sign in as a user of another connection, provider or domain; take over accounts of another company by asserting their addresses; reach WeldID's internal network through discovery URLs |
 | Workspace admin (phase 5, through WeldSuite) | Create SSO connections for their workspace with any issuer, client and display name, add any domain, ask for verification, enable and enforce | Route another company's people to their IdP (claim a domain they don't own), lock people out by enforcing a broken IdP, phish with a display name |
@@ -143,7 +144,7 @@ ARCHITECTURE § OIDC. Includes userinfo, revoke, discovery and JWKS.
 | T | A token is truncated or edited and still accepted | Opaque tokens looked up by the SHA-256 of the whole value; JWTs verified with ES256 against keys inside their validity window; no encrypted-but-unsigned tokens (rule 8) |
 | T | `redirect_uri` is changed to an attacker's URL | Exact match on registered values; an unknown client or bad redirect gets an error page, never a redirect (rule 9) |
 | R | A user denies a sign-in, or a client denies receiving tokens | `audit_events` records every sign-in, token issuance and failure, append-only, shipped to Loki |
-| I | Tokens carry more than the client's scopes allow | Claims chosen per scope from a fixed list; no workspace claim; `sub` is a random id |
+| I | Tokens carry more than the client's scopes allow | Claims chosen per scope from a fixed list; no workspace claim but the opaque `tenant` the relying party chose for a grant (§ Tenant selection); `sub` is a random id |
 | I | An error response reveals internal details | Fixed error codes, generic `server_error` (rule 19) |
 | D | Token endpoint flooding; every `client_secret_basic` or `client_secret_post` request costs an Argon2id verify, a made-up client id too (and each made-up id is a fresh per-client bucket) | At most `ARGON2_CONCURRENCY` (8) Argon2id runs at once per replica, sign-in's included, so a burst queues instead of holding 19 MiB per run past the pod's memory limit; a per-IP limit (600 per minute), applied before any secret is checked; a confidential client's own limit (600 per minute) once it has authenticated, and none for a public client, so nobody can spend the shared web app's budget for every user by naming it; request size and time limits. Clients that call often should use `private_key_jwt`. Residual: bursts from many networks still compete with real sign-ins for those runs (CPU) |
 | E | A session that has not proven the required factors gets tokens, e.g. by abandoning the second-factor step, or with `prompt=none` | `assess()` runs at code issuance and again at the token endpoint and at refresh, never cached; `prompt=none` without a satisfied session returns `login_required` (rule 2) |
@@ -276,6 +277,24 @@ receive a loopback redirect meant for another app. WeldID can't tell local
 apps apart (RFC 8252 8.6); the warning on the consent page is what remains.
 Access tokens of a disconnected app stay valid until they expire (at most
 `access_token_minutes`).
+
+### Tenant selection
+
+ARCHITECTURE § Tenant selection. Platform issuer only, off until
+`registration.platform.tenant_selection_url` is set. A request for a
+resource goes, after its consent check, to the relying party's page with a
+one-time challenge; the relying party reads and decides it through the admin
+API (`weldid:tenants`), and the grant's access tokens carry the tenant as
+`tenant`.
+
+| | Threat | Counter |
+|---|---|---|
+| S | A stolen or leaked challenge (a log, a referrer, history) is used to choose the tenant of someone else's connection | A challenge is only an admin API key for one pending auth request: reading or deciding it needs a `weldid:tenants` client token, so only the relying party's backend can use it, and it checks that the person signed in to it is the request's `userId`. It is 256 random bits, stored as its SHA-256, single use (cleared as the decision is recorded), lives 10 minutes and never past its request, and dies with the session (revoked, or now another user's). The code still goes only to the browser session that owns the auth request, after the assessment, to the registered redirect URI |
+| E | The tenant chosen for one person ends up in another's tokens (the browser signs in as someone else midway) | A challenge is made for the session's user; a decision counts only for that user, the admin API answers 404 once the session belongs to another, and the code takes the tenant the auth request holds as it is completed |
+| E | A token's `tenant` is taken as proof of membership | It is the relying party's own opaque choice, recorded through its admin credential; WeldID never checks or knows memberships. The relying party must check the user's membership of `tenant` on every use (a person removed from a workspace keeps the claim until the grant ends) |
+| T | The continuation (`P/tenant?ar=`) is used to finish another session's request, or to skip consent | It acts only for the session that owns the auth request (else the expired page, never a redirect to the client) and goes through `finish` (the assessment again). A chosen tenant stands in only for `prompt=consent`, because the step follows a passed consent check of the same request; a grant that no longer covers the scopes is asked again |
+| T | The selection page is used to send people elsewhere | The URL comes from the config only (https, no fragment); WeldID adds only `challenge=`, and the continuation it hands back is built from `public_url` |
+| R | Who chose which tenant for which app | `tenant_selected` (with the tenant) and `tenant_selection_denied`, in the decision's transaction; `code_issued` names the tenant |
 
 ### Key management
 

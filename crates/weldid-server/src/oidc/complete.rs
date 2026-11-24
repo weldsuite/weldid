@@ -2,6 +2,16 @@
 //! made, for a session the assessment just found good enough. Called by
 //! `signin::complete::finish` (after a sign-in step) and by the authorize
 //! endpoint (a session that is already satisfied). Rules 2, 8 and 9.
+//!
+//! Two steps can stand between a satisfied session and its code: consent
+//! (a client that isn't first-party, `signin::consent`) and then the tenant
+//! selection step (ARCHITECTURE.md, "Tenant selection"): with
+//! `registration.platform.tenant_selection_url` set, an auth request for a
+//! resource waits until the relying party has recorded which tenant the
+//! grant is for. The browser goes to that page with a one-time challenge;
+//! the relying party records the decision through the admin API
+//! (`admin::tenant_selections`) and sends the browser to `P/tenant?ar=`
+//! (`signin::tenant`), which comes back here.
 
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -10,7 +20,7 @@ use weldid_core::Issuer;
 use weldid_core::config::GrantType;
 use weldid_core::ids::{RegisteredClientId, UserId};
 use weldid_store::StoreError;
-use weldid_store::auth_requests::AuthRequest;
+use weldid_store::auth_requests::{AuthRequest, NewTenantChallenge};
 use weldid_store::authorization_codes::NewAuthorizationCode;
 
 use crate::audit::Audit;
@@ -18,10 +28,12 @@ use crate::clients::ClientSource;
 use crate::error::{AppError, OAuthCode};
 use crate::middleware::session::BrowserSession;
 use crate::state::AppState;
-use crate::tokens::new_authorization_code;
+use crate::tokens::{new_authorization_code, new_tenant_challenge};
 
 /// How long an authorization code can be redeemed.
 pub const AUTHORIZATION_CODE_LIFETIME: Duration = Duration::seconds(60);
+/// How long a tenant challenge works (never past its auth request).
+pub const TENANT_CHALLENGE_LIFETIME: Duration = Duration::minutes(10);
 
 /// What the assessment found: `Assessment::Satisfied` of the session's
 /// user.
@@ -105,12 +117,16 @@ enum Consent {
 /// still has this redirect URI (rule 16), and `satisfied` is about the
 /// session's own user. A client that isn't first-party needs the person's
 /// consent for the request's scopes: without it the browser goes to
-/// `P/consent` (`prompt=none`: `consent_required` at the redirect URI). In
-/// one transaction the auth request is completed (once: a second call gets
-/// the expired page) and the code row is stored: 60 seconds, bound to
+/// `P/consent` (`prompt=none`: `consent_required` at the redirect URI).
+/// Then, for a request that needs it, the tenant selection step: a tenant
+/// chosen for this user goes into the code; without one the browser goes to
+/// the selection page with a new challenge (`prompt=none`:
+/// `interaction_required`); a denial ends the request with `access_denied`.
+/// In one transaction the auth request is completed (once: a second call
+/// gets the expired page) and the code row is stored: 60 seconds, bound to
 /// client, redirect URI, PKCE challenge, nonce, session, user, `auth_time`,
-/// `amr` and `acr`; the grant's and a registered client's last use are
-/// recorded. Errors are HTML pages, never a redirect.
+/// `amr`, `acr` and the tenant; the grant's and a registered client's last
+/// use are recorded. Errors are HTML pages, never a redirect.
 pub async fn issue_authorization_code(
     state: &AppState,
     session: &BrowserSession,
@@ -159,11 +175,7 @@ async fn ask_consent(
     {
         return Ok(None);
     }
-    let prompt_none = auth_request
-        .prompt
-        .as_deref()
-        .is_some_and(|prompt| prompt.split(' ').any(|item| item == "none"));
-    if prompt_none {
+    if has_prompt(auth_request, "none") {
         return Ok(Some(error_location(
             state,
             issuer,
@@ -178,6 +190,130 @@ async fn ask_consent(
         crate::signin::consent::CONSENT_PATH,
         Some(&auth_request.id),
     )))
+}
+
+/// The tenant selection page `auth_request` has to go through, when it has
+/// to: the platform issuer, `registration.platform.tenant_selection_url`
+/// set, and a resource on the request.
+pub fn tenant_selection_url<'s>(
+    state: &'s AppState,
+    auth_request: &AuthRequest,
+) -> Option<&'s str> {
+    if auth_request.issuer != Issuer::Platform || auth_request.resource.is_none() {
+        return None;
+    }
+    state.config.registration.tenant_selection_url.as_deref()
+}
+
+fn has_prompt(auth_request: &AuthRequest, value: &str) -> bool {
+    auth_request
+        .prompt
+        .as_deref()
+        .is_some_and(|prompt| prompt.split(' ').any(|item| item == value))
+}
+
+/// Where the tenant selection step stands for a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TenantStep {
+    /// No step for this request (off, no resource, the staff issuer).
+    NotNeeded,
+    /// The relying party recorded this tenant for the session's user.
+    Chosen(String),
+    /// The browser goes here first: the selection page with a new
+    /// challenge, or `interaction_required` at the redirect URI.
+    Elsewhere(String),
+}
+
+/// The tenant of `auth_request` for `satisfied`'s user, or where the
+/// browser goes to get one. Without a decision for this user, a new
+/// challenge (256 random bits, `wtc_…`; only its SHA-256 stored, for the
+/// user, until [`TENANT_CHALLENGE_LIFETIME`] from now or the request's own
+/// expiry) replaces any earlier one, and the browser goes to the selection
+/// page with `challenge=` added to its query. `prompt=none` can't show a
+/// page: `interaction_required` at the redirect URI instead.
+async fn ask_tenant(
+    state: &AppState,
+    session: &BrowserSession,
+    auth_request: &AuthRequest,
+    satisfied: &SatisfiedInfo,
+) -> Result<TenantStep, AppError> {
+    let Some(url) = tenant_selection_url(state, auth_request) else {
+        return Ok(TenantStep::NotNeeded);
+    };
+    if let Some(tenant_ref) = auth_request.tenant_chosen_by(&satisfied.user_id) {
+        return Ok(TenantStep::Chosen(tenant_ref.to_owned()));
+    }
+    let issuer = auth_request.issuer;
+    if has_prompt(auth_request, "none") {
+        return Ok(TenantStep::Elsewhere(error_location(
+            state,
+            issuer,
+            &auth_request.redirect_uri,
+            OAuthCode::InteractionRequired,
+            "The user must choose a workspace, which can't be done without interaction.",
+            auth_request.state.as_deref(),
+        )));
+    }
+    let now = state.now();
+    let challenge = new_tenant_challenge();
+    let set = state
+        .store
+        .set_tenant_challenge(
+            state.store.pool(),
+            issuer,
+            &auth_request.id,
+            session.id(),
+            NewTenantChallenge {
+                hash: &challenge.hash,
+                user_id: &satisfied.user_id,
+                expires_at: now + TENANT_CHALLENGE_LIFETIME,
+            },
+            now,
+        )
+        .await?;
+    if !set {
+        return Err(AppError::expired());
+    }
+    Ok(TenantStep::Elsewhere(redirect_with(
+        url,
+        &[("challenge", &challenge.value)],
+    )))
+}
+
+/// Ends `auth_request` of `session` because the relying party recorded
+/// that no tenant was chosen: the request is completed and the browser
+/// goes to the redirect URI with `access_denied`, `state` and `iss`. A
+/// request that is no longer pending gets the expired page.
+pub async fn end_without_tenant(
+    state: &AppState,
+    session: &BrowserSession,
+    auth_request: &AuthRequest,
+) -> Result<String, AppError> {
+    let issuer = auth_request.issuer;
+    if issuer != session.issuer || auth_request.session_id != *session.id() {
+        return Err(AppError::expired());
+    }
+    let completed = state
+        .store
+        .mark_auth_request_completed(
+            state.store.pool(),
+            issuer,
+            &auth_request.id,
+            session.id(),
+            state.now(),
+        )
+        .await?;
+    if !completed {
+        return Err(AppError::expired());
+    }
+    Ok(error_location(
+        state,
+        issuer,
+        &auth_request.redirect_uri,
+        OAuthCode::AccessDenied,
+        "The user didn't choose a workspace.",
+        auth_request.state.as_deref(),
+    ))
 }
 
 async fn issue(
@@ -201,20 +337,39 @@ async fn issue(
         .filter(|client| client.config.allows_grant(GrantType::AuthorizationCode))
         .filter(|client| client.redirect_uri_matches(&auth_request.redirect_uri))
         .ok_or_else(AppError::invalid_client_page)?;
+    // The relying party said no tenant: nothing to ask, the request ends.
+    if auth_request.tenant_denied() {
+        return end_without_tenant(state, session, auth_request).await;
+    }
+    // A tenant chosen for this request is proof that its consent check
+    // passed (the step comes after it), so `needs_consent` doesn't repeat
+    // `prompt=consent` for it; the grant must still cover the scopes.
     if consent == Consent::Check
         && let Some(location) = ask_consent(state, &client, &satisfied, auth_request).await?
     {
         return Ok(location);
     }
+    let tenant_ref = match ask_tenant(state, session, auth_request, &satisfied).await? {
+        TenantStep::NotNeeded => None,
+        TenantStep::Chosen(tenant_ref) => Some(tenant_ref),
+        TenantStep::Elsewhere(location) => return Ok(location),
+    };
 
     let now = state.now();
     let code = new_authorization_code();
     let store = &state.store;
     let mut tx = store.begin().await?;
-    let completed = store
-        .mark_auth_request_completed(&mut *tx, issuer, &auth_request.id, session.id(), now)
-        .await?;
-    if !completed {
+    let Some(completed) = store
+        .complete_auth_request(&mut *tx, issuer, &auth_request.id, session.id(), now)
+        .await?
+    else {
+        return Err(AppError::expired());
+    };
+    // The tenant the code gets is the one the request holds as it is
+    // completed (another tab may have started the step again meanwhile).
+    if tenant_ref.is_some()
+        && completed.tenant_chosen_by(&satisfied.user_id) != tenant_ref.as_deref()
+    {
         return Err(AppError::expired());
     }
     store
@@ -234,15 +389,20 @@ async fn issue(
                 amr: satisfied.amr.clone(),
                 acr: Some(satisfied.acr.clone()),
                 expires_at: now + AUTHORIZATION_CODE_LIFETIME,
+                tenant_ref: tenant_ref.clone(),
             },
             now,
         )
         .await?;
+    let mut data = json!({ "auth_request": auth_request.id.as_str(), "acr": satisfied.acr });
+    if let (Some(tenant_ref), Some(data)) = (&tenant_ref, data.as_object_mut()) {
+        data.insert("tenant_ref".to_owned(), json!(tenant_ref));
+    }
     let audit = Audit::new("code_issued", now, None)
         .user(&satisfied.user_id)
         .session(session.id())
         .client(client.id())
-        .data(json!({ "auth_request": auth_request.id.as_str(), "acr": satisfied.acr }))
+        .data(data)
         .into_event();
     store.append_audit_event(&mut *tx, issuer, &audit).await?;
     if !client.config.first_party {

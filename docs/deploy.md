@@ -471,7 +471,8 @@ clients:
     firstParty: true
 
   # The weldsuite server: the admin API (users, sessions, the event feed the
-  # identity sync reads, the workspaces' SSO connections) with
+  # identity sync reads, the workspaces' SSO connections, the workspace an
+  # MCP client is for) with
   # client_credentials and private_key_jwt. Its private key is in
   # weldsuite-env; only the public key is here.
   - id: weldsuite-backend
@@ -488,7 +489,7 @@ clients:
           x: "<base64url x>"
           "y": "<base64url y>"   # quoted: YAML reads a bare y as true
     grantTypes: [client_credentials]
-    scopes: [weldid:users.read, weldid:users.write, weldid:sessions, weldid:events.read, weldid:sso]
+    scopes: [weldid:users.read, weldid:users.write, weldid:sessions, weldid:events.read, weldid:sso, weldid:tenants]
     audience: [weldid-admin]
 
   # The staff admin console (admin.${DOMAIN}, ADR FE-018): confidential, client
@@ -595,6 +596,12 @@ registration:
   # under it; any other resource is answered invalid_target.
   resources:
     - https://mcp.${DOMAIN}/
+  # Which workspace a connection is for: after consent, an authorization
+  # request with a resource goes to this WeldSuite page (with ?challenge=...
+  # added), which asks the person and records the workspace through the admin
+  # API (scope weldid:tenants, which weldsuite-backend needs). The access
+  # tokens of the grant then carry it as `tenant`. Empty: no such step.
+  tenantSelectionUrl: https://app.${DOMAIN}/auth/mcp-workspace
 ```
 
 Such a client is always public (PKCE, no secret), gets the code and refresh
@@ -604,8 +611,11 @@ consent page shows the app's initials, the host it sends the person back to,
 and that the app named itself.
 
 The rendered table is `[registration.platform]` in weldid.toml (`dynamic`,
-`metadata_documents`, `scopes`, `audience`, `unused_days`, `resources`);
-`[registration.staff]` is refused.
+`metadata_documents`, `scopes`, `audience`, `unused_days`, `resources`,
+`tenant_selection_url`); `[registration.staff]` is refused. The selection page
+is the relying party's (WeldID only sends the browser there and back), so
+WeldID never learns a workspace's name; see ARCHITECTURE.md ("Tenant
+selection").
 
 ## Social sign-in
 

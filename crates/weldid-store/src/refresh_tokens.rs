@@ -41,6 +41,9 @@ pub struct RefreshToken {
     pub idle_expires_at: OffsetDateTime,
     pub rotated_at: Option<OffsetDateTime>,
     pub revoked_at: Option<OffsetDateTime>,
+    /// The tenant of the grant (the tenant selection step), the same for
+    /// the whole family: the `tenant` claim of every access token it gives.
+    pub tenant_ref: Option<String>,
 }
 
 impl std::fmt::Debug for RefreshToken {
@@ -57,6 +60,7 @@ impl std::fmt::Debug for RefreshToken {
             .field("idle_expires_at", &self.idle_expires_at)
             .field("rotated_at", &self.rotated_at)
             .field("revoked_at", &self.revoked_at)
+            .field("tenant_ref", &self.tenant_ref)
             .finish_non_exhaustive()
     }
 }
@@ -76,6 +80,8 @@ pub struct NewRefreshToken {
     pub acr: Option<String>,
     pub expires_at: OffsetDateTime,
     pub idle_expires_at: OffsetDateTime,
+    /// The tenant of the code that starts the family.
+    pub tenant_ref: Option<String>,
 }
 
 /// The token that replaces a rotated one. Everything else is copied from
@@ -109,7 +115,7 @@ pub enum RotateResult {
 }
 
 /// Inserts `next` as the successor of token `old_id`: same family, client,
-/// user, session, scope and authentication, same absolute expiry.
+/// user, session, scope, authentication and tenant, same absolute expiry.
 async fn insert_successor(
     tx: &mut PgConnection,
     issuer: Issuer,
@@ -119,9 +125,11 @@ async fn insert_successor(
 ) -> Result<RefreshToken> {
     let token = sqlx::query_as::<_, RefreshToken>(
         "insert into refresh_tokens (id, token_hash, family_id, issuer, client_id, user_id, session_id,
-             authorization_code_hash, scope, auth_time, amr, acr, created_at, expires_at, idle_expires_at)
+             authorization_code_hash, scope, auth_time, amr, acr, created_at, expires_at, idle_expires_at,
+             tenant_ref)
          select $1, $2, family_id, issuer, client_id, user_id, session_id,
-             authorization_code_hash, scope, auth_time, amr, acr, $5, expires_at, least($6, expires_at)
+             authorization_code_hash, scope, auth_time, amr, acr, $5, expires_at, least($6, expires_at),
+             tenant_ref
          from refresh_tokens where id = $3 and issuer = $4
          returning *",
     )
@@ -165,8 +173,9 @@ impl Store {
     ) -> Result<RefreshToken> {
         let token = sqlx::query_as::<_, RefreshToken>(
             "insert into refresh_tokens (id, token_hash, family_id, issuer, client_id, user_id, session_id,
-                 authorization_code_hash, scope, auth_time, amr, acr, created_at, expires_at, idle_expires_at)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, least($15, $14))
+                 authorization_code_hash, scope, auth_time, amr, acr, created_at, expires_at, idle_expires_at,
+                 tenant_ref)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, least($15, $14), $16)
              returning *",
         )
         .bind(new.id.as_str())
@@ -184,6 +193,7 @@ impl Store {
         .bind(now)
         .bind(new.expires_at)
         .bind(new.idle_expires_at)
+        .bind(new.tenant_ref.as_deref())
         .fetch_one(ex)
         .await?;
         Ok(token)
