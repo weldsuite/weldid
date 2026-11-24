@@ -34,7 +34,10 @@
 //! (exact, or under a prefix ending in `/`), for a client whose audience
 //! covers the MCP audience; anything else is `invalid_target`, and the staff
 //! issuer takes none. The token endpoint checks it again and narrows the
-//! access token's `aud` to the MCP audience.
+//! access token's `aud` to the MCP audience. The accepted resource is
+//! stored with the request: with `registration.platform.tenant_selection_url`
+//! set, it makes the code wait for the tenant selection step
+//! (`oidc::complete`).
 
 use axum::extract::{FromRequestParts as _, Request, State};
 use axum::response::{IntoResponse, Response};
@@ -255,6 +258,8 @@ struct Validated {
     acr_values: Option<String>,
     /// `sub` of a valid `id_token_hint`.
     hint_sub: Option<String>,
+    /// RFC 8707, checked.
+    resource: Option<String>,
 }
 
 /// The PKCE challenge: S256 only, well-formed; required of public clients
@@ -334,7 +339,8 @@ async fn validate(
         return refuse(InvalidScope, "None of the requested scopes is allowed.");
     }
     let code_challenge = pkce_challenge(params, client)?;
-    if let Some(resource) = params.get("resource") {
+    let resource = params.get("resource");
+    if let Some(resource) = resource {
         crate::oidc::resource::check(state, issuer, client, resource)
             .map_err(|description| Refusal::Redirect(OAuthCode::InvalidTarget, description))?;
     }
@@ -379,6 +385,7 @@ async fn validate(
         ui_locales,
         acr_values,
         hint_sub,
+        resource: resource.map(str::to_owned),
     })
 }
 
@@ -429,6 +436,7 @@ async fn handle(
                 login_hint: request.login_hint,
                 ui_locales: request.ui_locales,
                 acr_values: request.acr_values,
+                resource: request.resource,
                 expires_at: now + AUTH_REQUEST_LIFETIME,
             },
             now,

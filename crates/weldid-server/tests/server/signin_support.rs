@@ -154,5 +154,4 @@ pub async fn admin_token(app: &TestApp, scope: &str) -> String {
 }
 
 /// Every admin scope.
-pub const ALL_SCOPES: &str =
-    "weldid:users.read weldid:users.write weldid:sessions weldid:events.read weldid:sso";
+pub const ALL_SCOPES: &str = "weldid:users.read weldid:users.write weldid:sessions weldid:events.read weldid:sso weldid:tenants";

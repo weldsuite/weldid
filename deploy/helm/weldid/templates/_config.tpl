@@ -252,6 +252,9 @@ unused_days = {{ include "weldid.int" (list "registration.unusedDays" .unusedDay
 {{- with .resources }}
 resources = {{ include "weldid.strings" (list "registration.resources" .) }}
 {{- end }}
+{{- with .tenantSelectionUrl }}
+tenant_selection_url = {{ include "weldid.tomlString" . }}
+{{- end }}
 {{- end }}
 {{- with $v.securityTxt }}
 {{- if or .contacts .policy }}

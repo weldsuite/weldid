@@ -188,6 +188,13 @@ registration:
   # under it (https://mcp.example.com/ covers .../workspaces/ws_1/mcp). A token
   # asked for one gets `audience`; any other resource is invalid_target.
   resources: []
+  # The relying party's tenant selection page (WeldSuite: the page that asks
+  # which workspace an MCP client is for). With it set, an authorization
+  # request with a resource goes there after consent, with ?challenge=...
+  # added; the tenant chosen there goes into the grant's access tokens as
+  # `tenant`. The relying party reads and decides through the admin API
+  # (scope weldid:tenants). Empty: no such step.
+  tenantSelectionUrl: ""
 
 # /.well-known/security.txt (RFC 9116): where people report a weakness in
 # this install. Empty: WeldID's own private vulnerability reporting and its

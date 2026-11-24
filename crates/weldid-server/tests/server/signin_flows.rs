@@ -509,6 +509,7 @@ async fn password_reset_revokes_other_sessions() {
                 acr: Some("1".to_owned()),
                 expires_at: app.now() + Duration::days(30),
                 idle_expires_at: app.now() + Duration::days(30),
+                tenant_ref: None,
             },
             app.now(),
         )

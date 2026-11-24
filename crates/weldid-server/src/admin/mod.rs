@@ -24,6 +24,7 @@
 //! | POST | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}/domains` | `weldid:sso` | [`sso`] |
 //! | DELETE | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}/domains/{domainId}` | `weldid:sso` | [`sso`] |
 //! | POST | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}/domains/{domainId}/verify` | `weldid:sso` | [`sso`] |
+//! | GET, POST | `/admin/v1/tenant-selections/{challenge}` | `weldid:tenants` | [`tenant_selections`] |
 //!
 //! [`cli`] holds what the `weldid admin …` commands do, on the store
 //! directly.
@@ -32,6 +33,7 @@ pub mod cli;
 pub mod events;
 pub mod sessions;
 pub mod sso;
+pub mod tenant_selections;
 pub mod users;
 
 use axum::Router;
@@ -73,6 +75,9 @@ pub mod scope {
     pub const EVENTS_READ: &str = "weldid:events.read";
     /// A workspace's enterprise SSO connections and domains.
     pub const SSO: &str = "weldid:sso";
+    /// The tenant selection step: read a waiting authorization request by
+    /// its challenge, record the tenant chosen.
+    pub const TENANTS: &str = "weldid:tenants";
 }
 
 /// The admin routes, with their full paths.
@@ -116,6 +121,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/admin/v1/tenants/{tenant}/sso/connections/{id}/domains/{domain}/verify",
             post(sso::verify_domain),
+        )
+        .route(
+            "/admin/v1/tenant-selections/{challenge}",
+            get(tenant_selections::get).post(tenant_selections::decide),
         )
         .route(ADMIN_PREFIX, any(unknown))
         .route("/admin/v1/{*rest}", any(unknown))
@@ -342,6 +351,13 @@ pub fn session_json(session: &Session, now: OffsetDateTime) -> Value {
 /// `{ "data": … }`.
 pub fn data(value: &Value) -> Response {
     no_store(axum::Json(json!({ "data": value })).into_response())
+}
+
+/// `value` itself as the body (the tenant selection routes, whose answer
+/// is the object the relying party was built against, not a `data`
+/// envelope).
+pub fn plain(value: &Value) -> Response {
+    no_store(axum::Json(value).into_response())
 }
 
 /// `{ "data": [...], "pagination": { "hasMore", "cursor" } }`.

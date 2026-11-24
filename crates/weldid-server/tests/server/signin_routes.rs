@@ -104,6 +104,7 @@ const ISSUER_ROUTES: &[(&str, &str, Needs)] = &[
     ("POST", "/logout", Session),
     ("GET", "/consent", Session),
     ("POST", "/consent", Session),
+    ("GET", "/tenant", Session),
     ("POST", "/federation/{provider}/start", Session),
     ("GET", "/federation/{provider}/callback", FederationReturn),
     ("POST", "/federation/{provider}/callback", FederationReturn),
@@ -217,6 +218,16 @@ const OTHER_ROUTES: &[(&str, &str, Needs)] = &[
         "/admin/v1/tenants/{tenant}/sso/connections/{id}/domains/{domain}/verify",
         BearerAdmin,
     ),
+    (
+        "GET",
+        "/admin/v1/tenant-selections/{challenge}",
+        BearerAdmin,
+    ),
+    (
+        "POST",
+        "/admin/v1/tenant-selections/{challenge}",
+        BearerAdmin,
+    ),
     // Anything else under the prefix: a token, then 404.
     ("ANY", "/admin/v1", BearerAdmin),
     ("ANY", "/admin/v1/{*rest}", BearerAdmin),
@@ -319,6 +330,7 @@ pub(crate) fn concrete(path: &str) -> String {
         .replace("{connection}", "ssc_00000000000000000000000000")
         .replace("{tenant}", "ws_test")
         .replace("{domain}", "ssd_00000000000000000000000000")
+        .replace("{challenge}", "wtc_unknown")
         .replace("{*rest}", "anything")
 }
 

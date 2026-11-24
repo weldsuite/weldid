@@ -36,6 +36,10 @@
 //! first-party needs the person's grant (consent) for the scopes when it
 //! redeems a code and at every refresh (else the family is revoked); its
 //! grant's and a registered client's last use are recorded.
+//!
+//! A code issued after the tenant selection step carries its tenant: the
+//! access token gets a `tenant` claim, and so does every access token of
+//! the refresh family it starts (the tenant is copied at every rotation).
 
 use axum::Json;
 use axum::extract::{FromRequestParts as _, Request, State};
@@ -242,6 +246,7 @@ async fn mint_user_tokens(
             auth_time: Some(grant.auth_time),
             amr: Some(grant.amr),
             acr: Some(grant.acr),
+            tenant: grant.tenant,
         },
         staff_roles(issuer, user, scope),
     )
@@ -342,6 +347,8 @@ struct GrantFacts<'a> {
     amr: &'a [String],
     acr: &'a str,
     nonce: Option<&'a str>,
+    /// The tenant chosen in the tenant selection step (the `tenant` claim).
+    tenant: Option<&'a str>,
 }
 
 async fn redeem_code(
@@ -408,6 +415,7 @@ async fn redeem_code(
             amr: &row.amr,
             acr: &acr,
             nonce: row.nonce.as_deref(),
+            tenant: row.tenant_ref.as_deref(),
         },
     )
     .await?;
@@ -552,6 +560,7 @@ async fn store_code_grant(
                     acr: Some(acr.to_owned()),
                     expires_at: now + state.config.tokens.refresh_absolute(),
                     idle_expires_at: now + state.config.tokens.refresh_idle(),
+                    tenant_ref: row.tenant_ref.clone(),
                 },
                 now,
             )
@@ -772,6 +781,7 @@ async fn refresh(
             amr: &token.amr,
             acr: &acr,
             nonce: None,
+            tenant: token.tenant_ref.as_deref(),
         },
     )
     .await?;
@@ -824,6 +834,7 @@ async fn client_credentials(
             auth_time: None,
             amr: None,
             acr: None,
+            tenant: None,
         },
         None,
     )

@@ -120,6 +120,7 @@ pub fn new_auth_request(session_id: &SessionId) -> NewAuthRequest {
         login_hint: None,
         ui_locales: Some(String::from("nl en")),
         acr_values: None,
+        resource: None,
         expires_at: t0() + minutes(30),
     }
 }
@@ -171,6 +172,7 @@ pub fn new_refresh_token(
         acr: Some(String::from("1")),
         expires_at: t0() + Duration::days(90),
         idle_expires_at: t0() + Duration::days(30),
+        tenant_ref: None,
     }
 }
 

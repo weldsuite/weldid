@@ -3,7 +3,10 @@
 //!
 //! - Access token: a JWT, `typ: at+jwt` (RFC 9068), ES256, claims `iss sub
 //!   aud exp iat jti client_id sid auth_time amr acr scope`. `aud` is the
-//!   client's configured audience, or the issuer URL when it has none.
+//!   client's configured audience, or the issuer URL when it has none. A
+//!   grant that went through the tenant selection step adds `tenant` (the
+//!   opaque tenant the relying party recorded) to every access token, the
+//!   refreshed ones included; never to the ID token or userinfo.
 //! - ID token: a JWT, `typ: JWT`, RS256 unless the client chose ES256,
 //!   claims `iss sub aud exp iat auth_time nonce sid amr acr azp at_hash`,
 //!   plus `email email_verified` (scope `email`) and `name given_name
@@ -13,9 +16,9 @@
 //!   user's `metadata.roles` ([`staff_roles`]).
 //! - `id_token_hint`: [`verify_id_token_hint`] (signature and issuer, not
 //!   expiry).
-//! - Refresh tokens (`wrt_…`) and authorization codes: opaque 256-bit random
-//!   handles; only the SHA-256 of the whole presented value is stored and
-//!   looked up.
+//! - Refresh tokens (`wrt_…`), authorization codes and tenant challenges
+//!   (`wtc_…`): opaque 256-bit random handles; only the SHA-256 of the
+//!   whole presented value is stored and looked up.
 
 use serde::de::{self, Deserializer};
 use serde::ser::Serializer;
@@ -38,6 +41,8 @@ pub const ACCESS_TOKEN_TYP: &str = "at+jwt";
 pub const ID_TOKEN_TYP: &str = "JWT";
 /// Prefix of refresh tokens.
 pub const REFRESH_TOKEN_PREFIX: &str = "wrt_";
+/// Prefix of tenant challenges (the tenant selection step).
+pub const TENANT_CHALLENGE_PREFIX: &str = "wtc_";
 /// Tolerance for `iat` in the future when verifying.
 const CLOCK_SKEW_SECS: i64 = 60;
 
@@ -102,6 +107,11 @@ pub struct AccessClaims {
     /// Staff issuer, scope `roles`: the user's roles ([`staff_roles`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roles: Option<Vec<String>>,
+    /// The tenant chosen in the tenant selection step: only on the tokens
+    /// of a grant that went through it. Opaque here; the resource server
+    /// checks the user's membership on every use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 impl AccessClaims {
@@ -128,6 +138,9 @@ pub struct AccessTokenRequest<'a> {
     pub auth_time: Option<OffsetDateTime>,
     pub amr: Option<&'a [String]>,
     pub acr: Option<&'a str>,
+    /// The `tenant` claim: the tenant of the grant, when it went through
+    /// the tenant selection step.
+    pub tenant: Option<&'a str>,
 }
 
 /// A minted access token.
@@ -237,6 +250,7 @@ pub async fn mint_access_token_with_roles(
         acr: request.acr.map(str::to_owned),
         scope: request.scope.to_owned(),
         roles,
+        tenant: request.tenant.map(str::to_owned),
     };
     let token = state
         .keys
@@ -423,6 +437,14 @@ pub fn new_refresh_token() -> OpaqueToken {
 /// A new authorization code: 256 random bits.
 pub fn new_authorization_code() -> OpaqueToken {
     let value = new_token();
+    let hash = hash_opaque(&value);
+    OpaqueToken { value, hash }
+}
+
+/// A new tenant challenge: `wtc_` + 256 random bits (base64url), the
+/// one-time value the browser carries to the tenant selection page.
+pub fn new_tenant_challenge() -> OpaqueToken {
+    let value = format!("{TENANT_CHALLENGE_PREFIX}{}", new_token());
     let hash = hash_opaque(&value);
     OpaqueToken { value, hash }
 }
@@ -631,5 +653,16 @@ mod tests {
         let code = new_authorization_code();
         assert_eq!(code.value.len(), 43);
         assert_ne!(code, new_authorization_code());
+        let challenge = new_tenant_challenge();
+        assert!(challenge.value.starts_with("wtc_"));
+        assert_eq!(challenge.value.len(), 4 + 43);
+        assert!(
+            challenge.value[4..]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "base64url, a plain path segment"
+        );
+        assert_eq!(challenge.hash, hash_opaque(&challenge.value));
+        assert_ne!(challenge, new_tenant_challenge());
     }
 }

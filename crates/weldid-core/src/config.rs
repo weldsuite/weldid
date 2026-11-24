@@ -272,6 +272,15 @@ pub struct RegistrationConfig {
     /// `resource` is `invalid_target`. Read whether or not registration is
     /// on (a config client may send one too).
     pub resources: Vec<String>,
+    /// The relying party's tenant selection page (ARCHITECTURE.md,
+    /// "Tenant selection"): an authorization request for a resource goes
+    /// there, with `challenge=` added to its query, after the consent check
+    /// and before its code; the tenant chosen there goes into the access
+    /// tokens of the grant (`tenant`). `None` (the default, or `""`): no
+    /// such step. An absolute https URL without credentials or fragment
+    /// (http only to a loopback host). Read whether or not registration is
+    /// on.
+    pub tenant_selection_url: Option<String>,
 }
 
 impl Default for RegistrationConfig {
@@ -286,6 +295,7 @@ impl Default for RegistrationConfig {
             audience: vec![RegistrationConfig::DEFAULT_AUDIENCE.to_owned()],
             unused_days: 30,
             resources: Vec::new(),
+            tenant_selection_url: None,
         }
     }
 }
@@ -743,6 +753,7 @@ struct RawRegistrationPolicy {
     audience: Vec<String>,
     unused_days: u32,
     resources: Vec<String>,
+    tenant_selection_url: String,
 }
 
 impl Default for RawRegistrationPolicy {
@@ -755,6 +766,7 @@ impl Default for RawRegistrationPolicy {
             audience: defaults.audience,
             unused_days: defaults.unused_days,
             resources: defaults.resources,
+            tenant_selection_url: String::new(),
         }
     }
 }
@@ -1315,6 +1327,16 @@ fn resolve_registration(raw: RawRegistration, problems: &mut Problems) -> Regist
             )),
         }
     }
+    let tenant_selection_url = match raw.tenant_selection_url.as_str() {
+        "" => None,
+        url if is_tenant_selection_url(url) => Some(url.to_owned()),
+        url => {
+            problems.push(format!(
+                "registration.platform.tenant_selection_url: {url:?} must be an absolute https URL (http only to localhost) without credentials or a fragment"
+            ));
+            None
+        }
+    };
     let mut scopes: Vec<String> = Vec::new();
     for scope in raw.scopes {
         if !scopes.contains(&scope) {
@@ -1328,7 +1350,40 @@ fn resolve_registration(raw: RawRegistration, problems: &mut Problems) -> Regist
         audience: raw.audience,
         unused_days: raw.unused_days,
         resources,
+        tenant_selection_url,
     }
+}
+
+/// A tenant selection page WeldID may send browsers to: an absolute
+/// `https` URL (`http` only to a loopback host, for development) with a
+/// host, without credentials, a fragment, whitespace or control characters,
+/// at most 2000 bytes. A query is kept (`challenge=` is added to it).
+fn is_tenant_selection_url(raw: &str) -> bool {
+    if raw.len() > 2_000
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return false;
+    }
+    let Ok(url) = Url::parse(raw) else {
+        return false;
+    };
+    let scheme_ok = match url.scheme() {
+        "https" => true,
+        "http" => url.host().is_some_and(|host| is_loopback(&host)),
+        _ => false,
+    };
+    // URL parsers repair `https:/host` and `https:host`; only the
+    // spelled-out form is taken.
+    scheme_ok
+        && raw
+            .get(url.scheme().len()..)
+            .is_some_and(|rest| rest.starts_with("://"))
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
 }
 
 /// The redirect URI rules of a client WeldID didn't get from its config (a
@@ -3027,6 +3082,60 @@ audience = ["weldid-admin"]
             ));
             assert!(message.contains("resources"), "{bad}: {message}");
         }
+    }
+
+    #[test]
+    fn tenant_selection_url_is_off_by_default_and_an_https_url() {
+        assert_eq!(
+            parse(MINIMAL).unwrap().registration.tenant_selection_url,
+            None
+        );
+        let table = |url: &str| {
+            format!("{MINIMAL}\n[registration.platform]\ntenant_selection_url = \"{url}\"\n")
+        };
+        assert_eq!(
+            parse(&table("")).unwrap().registration.tenant_selection_url,
+            None,
+            "empty is off"
+        );
+        for good in [
+            "https://app.example.com/mcp/workspace",
+            "https://app.example.com/select?from=weldid",
+            "https://app.example.com:8443/select",
+            "http://localhost:3000/select",
+            "http://127.0.0.1/select",
+        ] {
+            let config = parse(&table(good)).unwrap();
+            assert_eq!(
+                config.registration.tenant_selection_url.as_deref(),
+                Some(good),
+                "{good}"
+            );
+            assert!(
+                !config.registration.enabled(),
+                "the step alone doesn't register clients"
+            );
+        }
+        for bad in [
+            "http://app.example.com/select",
+            "https://app.example.com/select#x",
+            "https://user:pw@app.example.com/select",
+            "https:/app.example.com/select",
+            "https:app.example.com/select",
+            "/select",
+            "app.example.com/select",
+            "javascript:alert(1)",
+            "https://app.example.com/a b",
+            "https://app.example.com\\\\@evil.com/",
+        ] {
+            let message = error_of(&table(bad));
+            assert!(message.contains("tenant_selection_url"), "{bad}: {message}");
+        }
+        // There is no staff table to put it in.
+        let message = error_of(&format!(
+            "{MINIMAL}\n[registration.staff]\ntenant_selection_url = \"https://app.example.com/select\"\n"
+        ));
+        assert!(message.contains("registration.staff"), "{message}");
     }
 
     #[test]

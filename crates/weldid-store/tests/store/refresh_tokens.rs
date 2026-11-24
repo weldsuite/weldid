@@ -4,7 +4,9 @@ use weldid_store::Issuer;
 use weldid_store::refresh_tokens::{RotateResult, Rotation};
 use weldid_store::testing::TestDb;
 
-use crate::support::{hash, is_revoked, minutes, refresh_token, signed_in_session, t0, user};
+use crate::support::{
+    hash, is_revoked, minutes, new_refresh_token, refresh_token, signed_in_session, t0, user,
+};
 
 const P: Issuer = Issuer::Platform;
 const CLIENT: &str = "weldsuite-web";
@@ -495,4 +497,35 @@ async fn find_refresh_token_sees_every_state() {
         "another issuer's token is invisible"
     );
     assert!(s.find_refresh_token(P, &hash()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn the_tenant_of_a_family_is_kept_through_rotation() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let (session, _) = signed_in_session(s, P, &ada).await;
+    let mut first = new_refresh_token(&ada, Some(&session.id), None);
+    first.tenant_ref = Some(String::from("ws_01JD7Q4V9Z8K3M2N6P5R4S3T2W"));
+    let old = s
+        .create_refresh_token(s.pool(), P, &first, t0())
+        .await
+        .unwrap();
+    assert_eq!(old.tenant_ref, first.tenant_ref);
+    let mut presented = old.token_hash.clone();
+    for step in 1..=2 {
+        let at = t0() + minutes(step);
+        let next = rotation(at + Duration::days(30));
+        let RotateResult::Rotated(new) = s
+            .rotate_refresh_token(s.pool(), P, &presented, CLIENT, &next, at)
+            .await
+            .unwrap()
+        else {
+            panic!("rotation");
+        };
+        assert_eq!(new.tenant_ref, first.tenant_ref, "rotation {step}");
+        presented = new.token_hash.clone();
+    }
+    // Without the step, no tenant.
+    assert_eq!(refresh_token(s, P, &ada, None).await.tenant_ref, None);
 }

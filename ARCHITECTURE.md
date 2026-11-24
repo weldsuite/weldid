@@ -104,7 +104,7 @@ kind = "confidential"
 auth_method = "private_key_jwt"             # private_key_jwt | client_secret_basic | client_secret_post
 jwks = { keys = [] }                        # public keys for private_key_jwt (inline JSON)
 grant_types = ["client_credentials"]
-scopes = ["weldid:users.read", "weldid:users.write", "weldid:sessions", "weldid:events.read", "weldid:sso"]
+scopes = ["weldid:users.read", "weldid:users.write", "weldid:sessions", "weldid:events.read", "weldid:sso", "weldid:tenants"]
 audience = ["weldid-admin"]
 
 # Social sign-in (see "Federation"): one table per enabled provider and issuer.
@@ -138,6 +138,10 @@ audience = ["weldsuite-api"]                # `aud` of their access tokens; neve
 unused_days = 30                            # a registration unused this long is deleted
 resources = []                              # RFC 8707 resource indicators accepted (the MCP server's URL;
                                             # an entry ending in "/" covers everything under it)
+tenant_selection_url = ""                   # the relying party's tenant selection page, e.g.
+                                            # "https://app.example.com/auth/mcp-workspace" (https; http only
+                                            # to localhost; no fragment): a request with a resource goes
+                                            # there after consent (see "Tenant selection"); "" = no such step
 
 # /.well-known/security.txt (RFC 9116). Optional: without it, WeldID's own
 # private reporting page and SECURITY.md.
@@ -185,9 +189,9 @@ Apple accounts by the provider's `sub`. A password, an authenticator or a
 link comes only with a proven address (rule 6), and a link held by another
 user refuses the account. Passkeys and recovery codes aren't imported.
 Ids are not secrets. Anything
-that grants access (session cookie, authorization codes, refresh tokens) is a
-separate 256-bit random token, and only its SHA-256 is stored; one-time codes
-are stored as HMAC-SHA-256 (see "Flows").
+that grants access (session cookie, authorization codes, refresh tokens,
+tenant challenges `wtc_…`) is a separate 256-bit random token, and only its
+SHA-256 is stored; one-time codes are stored as HMAC-SHA-256 (see "Flows").
 
 ## Data model
 
@@ -228,7 +232,14 @@ partial unique index keeps a domain verified for one connection at a time
 across every workspace). A person who signs in through a connection has a
 `federated_identities` row whose `provider_id` is the connection id. SAML's
 replay cache is `saml_assertion_uses` (connection, assertion `ID`, until
-when; the primary key is the check), purged by the jobs loop.
+when; the primary key is the check), purged by the jobs loop. Tenant
+selection (migration `0009_tenant_selection.sql`, see "Tenant selection"):
+`auth_requests` keeps the `resource` it was accepted for and the step's
+state (the SHA-256 of the current challenge, unique, and its expiry; the
+user it was made for; `tenant_decision` `allow` or `deny`, `tenant_ref` with
+an `allow` only, when decided; `check`s keep a tenant to 1 to 64 of
+`[A-Za-z0-9_-]` and the step off the staff issuer), and
+`authorization_codes` and `refresh_tokens` carry the grant's `tenant_ref`.
 
 Retention (the background jobs): expired auth requests, flows, codes and
 assertion ids, and dead sessions and refresh tokens (`Store::purge_expired`,
@@ -728,7 +739,9 @@ statements) refused; anything else unknown ignored (RFC 7591 section 2).
   form) is accepted for a client whose audience covers `audience`, and the
   access token's `aud` becomes `audience`; anything else is `invalid_target`,
   and the staff issuer takes none. The token endpoint checks it before a code
-  is used or a refresh token rotated.
+  is used or a refresh token rotated. The accepted resource is stored with
+  the auth request; with `tenant_selection_url` set it brings the tenant
+  selection step (see "Tenant selection").
 - Registered and metadata-document clients get no CORS on the token,
   revocation and userinfo endpoints (MCP clients redeem codes from a server or
   a native process), and the sign-in pages never name them ("continue to
@@ -771,6 +784,63 @@ allowed, last used, "third-party" for self-described clients);
 client's refresh tokens of the user in one transaction (`app_disconnected`).
 It only takes access away, so it needs no recent factor. Neither consent nor
 revocation goes to the outbox: grants aren't part of the user WeldSuite mirrors.
+
+## Tenant selection
+
+WeldID knows people, not workspaces, yet WeldSuite's MCP server needs to know
+which workspace an MCP client's token is for. So the relying party asks: an
+authorization request for a resource (RFC 8707, see "Registered clients")
+goes, after its consent check, through a page of the relying party that asks
+which tenant (WeldSuite: workspace) the grant is for, and WeldID puts the
+answer in the grant's access tokens. Platform issuer only, and only with
+`registration.platform.tenant_selection_url` set (an https URL; read whether
+or not registration is on, for config clients too). WeldID never interprets
+the tenant: `tenantRef` is opaque, 1 to 64 of `[A-Za-z0-9_-]` (WeldSuite's
+`workspaces.id`), as on SSO connections, and WeldID never learns its name.
+
+1. **The step.** `oidc::complete::issue_authorization_code`, after the
+   consent check passed, for a request with a resource and no tenant chosen
+   for the session's user: no code. A challenge (`wtc_` + 256 random bits,
+   base64url; only its SHA-256 stored on the auth request, unique) is made
+   for the session's user, valid 10 minutes and never past the auth request,
+   replacing any earlier challenge and decision; the browser gets a 303 to
+   `tenant_selection_url` with `challenge=` added to its query. With
+   `prompt=none`: no challenge, `interaction_required` ("The user must
+   choose a workspace, which can't be done without interaction.") with
+   `state` and `iss` at the redirect URI. The sign-in pages of such a
+   request add the page's origin to `form-action` (a form posted there may
+   end in this redirect).
+2. **The relying party** (`/admin/v1/tenant-selections/{challenge}`, scope
+   `weldid:tenants`, see "Admin API") reads the request with the challenge
+   (who, which client, which resource), checks on its side that the person
+   signed in to it is that user, asks, and records `allow` with a
+   `tenantRef` or `deny`. One statement clears the challenge (single use)
+   and records the decision, the audit event in the same transaction
+   (`tenant_selected` with `{auth_request, tenant_ref}`, or
+   `tenant_selection_denied` with `{auth_request}`; user, session and the
+   request's client). The answer is the continuation
+   `{public_url}/tenant?ar=`, where the relying party sends the browser.
+   A challenge that is unknown, expired or decided, whose auth request is
+   completed or expired, or whose sign-in ended (the session revoked or now
+   another user's) is a 404 either way.
+3. **The continuation** (`GET P/tenant?ar=`, `signin::tenant`), for the
+   session that owns the auth request (else the expired page, never a
+   redirect to the client): `deny` completes the request and sends
+   `access_denied` ("The user didn't choose a workspace.") with `state` and
+   `iss` to the redirect URI; otherwise `finish` decides as after any step
+   (the assessment again), and `issue_authorization_code` issues the code
+   with the tenant chosen for the session's user, or, without one, makes a
+   new challenge and sends the browser to the page again. A tenant chosen
+   for the request stands for the consent it passed (the step only follows
+   a passed consent check), so `prompt=consent` isn't asked twice; a grant
+   that no longer covers the scopes still is. The code takes the tenant the
+   request holds as it is completed.
+4. **The tokens.** The code carries `tenant_ref`; its access token gets the
+   claim `tenant`, and so does every access token refreshed from the family
+   it starts (`refresh_tokens.tenant_ref`, copied at every rotation). Not in
+   the ID token, not at userinfo. A tenant chosen is not a membership: the
+   relying party checks the user's membership of `tenant` on every use.
+   `code_issued` records the tenant.
 
 ## HTTP surface
 
@@ -832,7 +902,7 @@ middle (`weldid_core::avatar`).
 | GET | `P/.well-known/openid-configuration` | Discovery |
 | GET | `P/.well-known/oauth-authorization-server` | RFC 8414, same document; the staff issuer's is also at `/.well-known/oauth-authorization-server/staff` (RFC 8414 section 3) |
 | GET | `P/oauth/jwks` | Keys whose `created_at <= now < expires_at` |
-| GET, POST | `P/oauth/authorize` | Rate-limited per IP (300 per 5 minutes). Client known for this issuer (`registration::resolve_client`: config, registered or metadata-document clients) with the code flow, and `redirect_uri` exact (loopback port aside) → else the error page, never a redirect. Then errors go back as a 303 with `error`, `error_description`, `state`, `iss`: `response_type=code` and `response_mode=query` only; `request`, `request_uri`, `registration` → `request_not_supported`, `request_uri_not_supported`, `registration_not_supported`; a parameter sent twice → `invalid_request`; PKCE S256 required of every public client and of confidential clients unless `require_pkce = false` (only the conformance suite's clients set that); scopes = asked ∩ the client's (unknown ones dropped, none left → `invalid_scope`; without `openid` plain OAuth, no ID token); `prompt` `none`, `login` (`select_account` read as `login`), `create`, `consent`; `max_age`, `login_hint`, `ui_locales`, `acr_values` (`mfa`), `id_token_hint` (must be ours; its `sub` must be the session's user). `resource` (RFC 8707) checked as in "Registered clients" (`invalid_target`). A client that isn't `first_party` gets its code after consent (see "Consent"; `consent_required` with `prompt=none`). Stores an `auth_requests` row bound to the session (`prompt=none` never creates a session), then judges it with `requirement_for`: satisfied → code; `prompt=none` and not satisfied → `login_required` (`interaction_required` when only verification or a second factor is missing); else → the next step (`P/login?ar=`, `P/verify?ar=`, `P/mfa?ar=`; `prompt=create` → `P/signup?ar=`) |
+| GET, POST | `P/oauth/authorize` | Rate-limited per IP (300 per 5 minutes). Client known for this issuer (`registration::resolve_client`: config, registered or metadata-document clients) with the code flow, and `redirect_uri` exact (loopback port aside) → else the error page, never a redirect. Then errors go back as a 303 with `error`, `error_description`, `state`, `iss`: `response_type=code` and `response_mode=query` only; `request`, `request_uri`, `registration` → `request_not_supported`, `request_uri_not_supported`, `registration_not_supported`; a parameter sent twice → `invalid_request`; PKCE S256 required of every public client and of confidential clients unless `require_pkce = false` (only the conformance suite's clients set that); scopes = asked ∩ the client's (unknown ones dropped, none left → `invalid_scope`; without `openid` plain OAuth, no ID token); `prompt` `none`, `login` (`select_account` read as `login`), `create`, `consent`; `max_age`, `login_hint`, `ui_locales`, `acr_values` (`mfa`), `id_token_hint` (must be ours; its `sub` must be the session's user). `resource` (RFC 8707) checked as in "Registered clients" (`invalid_target`) and stored with the request. A client that isn't `first_party` gets its code after consent (see "Consent"; `consent_required` with `prompt=none`); a request with a resource, where `tenant_selection_url` is set, after the tenant selection step (see "Tenant selection"; `interaction_required` with `prompt=none`). Stores an `auth_requests` row bound to the session (`prompt=none` never creates a session), then judges it with `requirement_for`: satisfied → code; `prompt=none` and not satisfied → `login_required` (`interaction_required` when only verification or a second factor is missing); else → the next step (`P/login?ar=`, `P/verify?ar=`, `P/mfa?ar=`; `prompt=create` → `P/signup?ar=`) |
 | POST | `P/oauth/token` | `resource` first (RFC 8707: `invalid_target`, nothing used; an allowed one makes `aud` the MCP audience). `authorization_code` (consumed atomically; bound to client, redirect URI, PKCE verifier; 60 s; reuse revokes every refresh token the code started, marks the code (userinfo then refuses the access tokens its client got in that session up to the reuse) and is audited `code_reused`; user, session and assessment re-checked; a client that isn't first-party needs its grant still; a verifier for a code issued without a challenge is refused), `refresh_token` (bound to its client; scope may narrow, never widen, and the new refresh token keeps the full grant; rotation; reuse of a rotated token revokes the family, except within `tokens.refresh_reuse_grace_seconds` of its first rotation, when the same client gets another rotation, audited `refresh.reuse_within_grace`; user active, session active, the assessment re-run and (not first-party) the grant still covering the token's scope, else the family is revoked; a refresh counts as activity of the session; the new ID token keeps `auth_time`, `amr`, `acr`, no `nonce`), `client_credentials` (confidential clients; scopes asked ∩ the client's, all of them when none asked; no refresh or ID token). Anything else → `unsupported_grant_type`. `Cache-Control: no-store`, `Pragma: no-cache` |
 | GET, POST | `P/oauth/userinfo` | Bearer access token (header, or `access_token` in a POST form); this issuer's, a user's (not `client_credentials`), scope `openid`, user still active. Not a token its client got in that session before one of the client's codes there was used twice (RFC 6749 4.1.2). Claims per scope from the user as stored now |
 | POST | `P/oauth/revoke` | RFC 7009, client authentication as at the token endpoint. A refresh token of the client → it and its family revoked. Unknown, foreign or access tokens → `200` as well (no oracle); access tokens can't be revoked and expire within `access_token_minutes` |
@@ -840,7 +910,10 @@ middle (`weldid_core::avatar`).
 | POST | `P/register` | RFC 7591 (see "Registered clients"): the platform issuer where `registration.platform.dynamic` is on, else a JSON `404`; 20 per IP per hour; JSON of at most 8 KiB; `201` with a `dcr_…` id, no secret; errors `invalid_redirect_uri`, `invalid_client_metadata`, `invalid_software_statement`; `Cache-Control: no-store`. No CORS |
 
 Access token: JWT, `typ: at+jwt`, ES256, claims `iss sub aud exp iat jti
-client_id sid auth_time amr acr scope`; no workspace claim. `aud` is the
+client_id sid auth_time amr acr scope`, and `tenant` only for a grant that
+went through the tenant selection step (the opaque tenant the relying party
+recorded, on every access token of the grant, refreshed ones included; never
+in the ID token or at userinfo; see "Tenant selection"). `aud` is the
 client's `audience`, or the issuer URL when it has none (a string when there is
 one value, an array otherwise); `sub` is the client id for
 `client_credentials`. ID token (`typ: JWT`, RS256 unless the client chose
@@ -921,6 +994,7 @@ only (RFC 8252 7.3).
 | POST | `P/logout` | | Revokes the session and its refresh tokens, clears the cookie, `session.revoked`, → `P/login` |
 | GET | `P/consent` | `?ar=` | The consent page of a client that isn't first-party (see "Consent"), for a session the assessment accepts for that request; else `finish` decides |
 | POST | `P/consent` | `ar`, `consent`, `decision` | The consent token must be the one of this auth request in this session. `allow`: grant recorded, code issued. `deny`: request completed, `access_denied` at the redirect URI |
+| GET | `P/tenant` | `?ar=` | Back from the tenant selection page (see "Tenant selection"), for the session that owns the auth request (else the expired page). `deny` recorded: request completed, `access_denied` at the redirect URI. Otherwise `finish`: the code with the tenant chosen for the session's user (consent not asked again, even with `prompt=consent`), or a new challenge and the selection page again |
 | POST | `P/federation/{provider}/start` | `ar`, or `purpose=link` | An enabled provider of this issuer (else 404); rate-limited like authorization requests. Stores the state row, sets the binding cookie, 303 to the provider (see "Federation") |
 | GET | `P/federation/{provider}/callback` | `state`, `code` or `error` | Google, Microsoft: the callback checks (state row, consumed first, provider, binding cookie and session), then the outcome |
 | POST | `P/federation/{provider}/callback` | `state`, `code`, `user` | Apple's `form_post`: **no CSRF token** (cross-site); state row and binding cookie instead. Stores the identity, 303 to the finish step |
@@ -968,8 +1042,9 @@ no-store` unless the route sets its own (hashed assets: a year, immutable;
 discovery and JWKS: five minutes). The `form-action` target is the origin of
 an https redirect URI or of a loopback one, or `scheme:` for a custom scheme;
 the sign-in, sign-up and linked-accounts pages add the authorization
-endpoints' origins of the issuer's social providers, and the SSO page those of
-its connection (its authorization endpoint and issuer).
+endpoints' origins of the issuer's social providers, the SSO page those of
+its connection (its authorization endpoint and issuer), and the pages of an
+auth request with the tenant selection step the selection page's origin.
 Every POST checks the CSRF token (constant time) and, when present, that
 `Origin` is `public_url`'s origin (`null` refused). The one exception is
 Apple's `form_post` callback (see "Federation").
@@ -1008,6 +1083,8 @@ need a token too, then answer 404.
 | POST | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}/domains` | `weldid:sso` (`domain`; 201 pending, with the record to publish; 400 `invalid_domain`, `public_mailbox_domain`, `public_suffix`; 409 `domain_exists`) |
 | DELETE | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}/domains/{domainId}` | `weldid:sso` (204) |
 | POST | `/admin/v1/tenants/{tenantRef}/sso/connections/{id}/domains/{domainId}/verify` | `weldid:sso` (looks the record up now: 200 with the domain; 409 `domain_in_use` when another connection holds it verified) |
+| GET | `/admin/v1/tenant-selections/{challenge}` | `weldid:tenants` (see "Tenant selection": 200 `{userId, clientId, clientName, redirectHost, resource, expiresAt}`, the object itself, no `data` envelope; `clientName` as the consent page names the client, else its id; `expiresAt` the challenge's; 404 for a challenge that can't be used, whatever the reason) |
+| POST | `/admin/v1/tenant-selections/{challenge}` | `weldid:tenants` (`{"decision": "allow", "tenantRef"}` or `{"decision": "deny"}`; 200 `{redirectTo}` = `{public_url}/tenant?ar=…`, no envelope; once: the challenge is cleared; 400 `invalid_tenant_ref` (not 1 to 64 of `[A-Za-z0-9_-]`), `invalid_request` (another decision, unknown fields, a `tenantRef` with `deny`); 404 as GET; `tenant_selected` / `tenant_selection_denied` audited) |
 
 Bodies are JSON in camelCase. A user: `{id, email, emailVerified, name,
 givenName, familyName, picture, locale, status, metadata, createdAt,
@@ -1028,7 +1105,10 @@ audit and outbox events in its transaction.
 
 Responses follow WeldSuite's shape: `{ "data": … }`, list `{ "data": [...],
 "pagination": { "hasMore", "cursor" } }`, error `{ "error": { "code",
-"message" } }`.
+"message" } }`. The tenant selection routes are the exception: their answer
+is the object itself (the contract the relying party's page was built
+against). Neither goes to the outbox (like consent, a tenant choice isn't
+part of the user WeldSuite mirrors).
 
 Outbox kinds: `user.created`, `user.updated`, `user.email_changed`,
 `user.deleted`, `session.revoked`, `sso.signed_in` (see "Enterprise SSO":
@@ -1107,17 +1187,19 @@ src/
   render.rs       RequestCtx extractor, PageCtx, render_page; the error-page middleware; P/assets/*; /dev/preview
   ratelimit.rs    Limiter trait, Rule (limit, window, fail mode), MemoryLimiter, ValkeyLimiter
   keys.rs         KeyManager: ensure_keys, rotate, sign, jwks, verify_jwt, ready
-  tokens.rs       mint_access_token, mint_id_token, opaque tokens (refresh, authorization code),
+  tokens.rs       mint_access_token, mint_id_token, opaque tokens (refresh, authorization code, tenant challenge),
                   verify_access_token (userinfo, admin API), verify_id_token_hint (authorize, logout),
                   staff_roles (the `roles` claim)
   clients.rs      ClientRegistry (from config), Client (redirect URI matching, ClientSource), ClientCredentials,
                   authenticate_client
   registration/   resolve_client (config, registered, metadata-document clients), register (RFC 7591),
                   metadata (client ID metadata documents: fetch, checks, cache)
-  oidc/           discovery, jwks, complete (issue_authorization_code, the consent check), authorize, token,
+  oidc/           discovery, jwks, complete (issue_authorization_code, the consent check, the tenant
+                  selection step), authorize, token,
                   userinfo, revoke, logout, cors (allowed origins, preflights), params (query or form,
                   duplicates refused), resource (RFC 8707)
-  signin/         complete (finish, next_step, requirement_for); consent (P/consent, ConsentKey, needs_consent); mod (flow steps, codes and decoy codes,
+  signin/         complete (finish, next_step, requirement_for); consent (P/consent, ConsentKey, needs_consent);
+                  tenant (P/tenant, back from the tenant selection page); mod (flow steps, codes and decoy codes,
                   rate limits, background emails, sign_in = consume flow + bind_user + finish); login,
                   signup, verify, mfa (the second step and forced enrolment), passkey (passkey
                   sign-in, the passkey second step and enrolment), reset, logout; federation (social
@@ -1130,7 +1212,8 @@ src/
   account/        profile, email, password, sessions, security, linked, two_step, apps (connected apps) (behind SignedIn;
                   require_recent for sensitive actions), device (user agent → "Firefox on Windows")
   admin/          AdminAuth (bearer, audience, client token, scope per route), users, sessions, events,
-                  sso (a workspace's SSO connections and domains, scoped by tenantRef);
+                  sso (a workspace's SSO connections and domains, scoped by tenantRef), tenant_selections
+                  (read and decide a tenant challenge);
                   cli (what the `weldid admin …` and `check-config` commands do)
   sso/            enterprise SSO: SsoRuntime (the outbound client, the DNS resolver), route_for, is_enforced,
                   provider_config; dns (TxtResolver, SystemResolver on hickory-resolver, FakeDns); domains
@@ -1155,7 +1238,7 @@ redirects to the next step (`P/verify`, `P/mfa`, `P/login`, with `?ar=`), to
 `oidc::complete::issue_authorization_code`, the one place a code is made. That
 function checks the auth request belongs to the session and issuer, the
 client still exists with that redirect URI and the code flow, and the
-satisfied user is the session's; asks for consent when the client isn't first-party (see "Consent"); then, in one transaction, completes the auth
+satisfied user is the session's; asks for consent when the client isn't first-party (see "Consent"); then, for a request with a resource, the tenant selection step (see "Tenant selection"); then, in one transaction, completes the auth
 request (once) and stores the code.
 
 ## Security rules

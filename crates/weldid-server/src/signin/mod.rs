@@ -11,6 +11,7 @@
 //! | `P/passkey/login/options`, `P/passkey/login`, `P/mfa/passkey/options`, `P/mfa/passkey`, `P/mfa/enroll/passkey/options`, `P/mfa/enroll/passkey` | [`passkey`] |
 //! | `P/logout` (GET, POST) | [`logout`] |
 //! | `P/consent` (GET, POST) | [`consent`] |
+//! | `P/tenant` (GET, back from the tenant selection page) | [`tenant`] |
 //! | `P/federation/…` (social sign-in) | [`federation`] |
 //!
 //! Every step after the first names its flow (`flow`), which must belong to
@@ -36,6 +37,7 @@ pub mod mfa;
 pub mod passkey;
 pub mod reset;
 pub mod signup;
+pub mod tenant;
 pub mod verify;
 
 use axum::Router;
@@ -114,6 +116,7 @@ pub fn routes() -> Router<AppState> {
             consent::CONSENT_PATH,
             get(consent::page).post(consent::decide),
         )
+        .route(tenant::TENANT_PATH, get(tenant::continue_sign_in))
 }
 
 /// A path under the issuer's prefix, keeping the auth request.
