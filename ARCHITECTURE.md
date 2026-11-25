@@ -17,7 +17,7 @@ as the code that changes the contract.
 | `weldid-store` | Postgres schema (`migrations/`), typed repositories, the test database harness | core |
 | `weldid-mail` | `Mailer` trait, SMTP and in-memory mailers, the auth email catalog and its rendering (en, nl) | core |
 | `weldid-ui` | Page templates, the stylesheet, small TS modules, i18n catalogs (en, nl), `render(page, ctx)` | core |
-| `weldid-federation` | WeldID as an OpenID Connect client of outside identity providers (Google, Microsoft, Apple; a workspace's enterprise OIDC connection as `GenericOidc`): discovery, the authorization request (state, nonce, PKCE), the token request, ID token validation (rule 7), and the one outbound HTTP client (rule 11), which also fetches client ID metadata documents (`SafeHttpClient::get_document`) and SAML metadata. And WeldID as a SAML 2.0 service provider (`saml`): the `AuthnRequest` (HTTP-Redirect), IdP metadata in and SP metadata out, and the strict profile of a response (rule 7), its own namespace-aware reader (quick-xml) plus XML signatures through `samael` on xmlsec1 (not on Windows). Keeps no state but caches; its crate documentation is the contract for what the server stores and checks | core |
+| `weldid-federation` | WeldID as an OpenID Connect client of outside identity providers (Google, Microsoft, Apple; a workspace's enterprise OIDC connection as `GenericOidc`): discovery, the authorization request (state, nonce, PKCE), the token request, ID token validation (rule 7), and the one outbound HTTP client (rule 11), which also fetches client ID metadata documents and the key sets they name (`SafeHttpClient::get_document`) and SAML metadata. And WeldID as a SAML 2.0 service provider (`saml`): the `AuthnRequest` (HTTP-Redirect), IdP metadata in and SP metadata out, and the strict profile of a response (rule 7), its own namespace-aware reader (quick-xml) plus XML signatures through `samael` on xmlsec1 (not on Windows). Keeps no state but caches; its crate documentation is the contract for what the server stores and checks | core |
 | `weldid-server` | HTTP: OIDC endpoints, sign-in flows, enterprise SSO (routing, the DNS proof through hickory-resolver, the OpenID Connect callback, the SAML ACS and SP metadata), account pages, admin API, middleware, signing keys, token minting, rate limiting, `AppState` | all of the above |
 | `weldid` (bin) | CLI (clap): `serve`, `migrate`, `check-config` (every problem, exit 1), `keys rotate [--issuer]`, `admin user create\|disable\|enable\|revoke-sessions`, `admin user import [--dry-run]` (accounts from an earlier provider as JSON lines on stdin, each keeping its id; with a proven address, also its bcrypt password digest, its authenticator key and its Google, Microsoft and Apple links, see "Ids"), `admin staff add --email --name [--roles a,b]` (no password: the person sets one at `/staff/forgot`); `--config` or `WELDID_CONFIG`; JSON logs on stderr (`--log-format text`), `RUST_LOG`; exit codes 0 done, 1 configuration, 2 arguments, 3 runtime failure, 4 no such user, 5 email taken (on import: an id taken, or any account refused) | server |
 
@@ -695,8 +695,10 @@ registration as a fallback; WeldID offers both, each off until
 code issuance, consent, the token and revocation endpoints, `id_token_hint`,
 logout): a config client; else, on an issuer that takes them, a `dcr_…` id from
 `registered_clients`, or an `https://` id as a metadata document. Whatever its
-source, such a client is public (`token_endpoint_auth_method` `none`, PKCE
-S256), has `authorization_code` and, if it asked, `refresh_token`, the scopes it
+source, such a client is public (PKCE S256, no secret, no per-client rate
+limit; `token_endpoint_auth_method` `none`, except that a metadata document may
+add `private_key_jwt`, below), has `authorization_code` and, if it asked,
+`refresh_token`, the scopes it
 asked for within `scopes` (read again at every use, so a smaller allow-list
 applies at once), `audience` as its `aud`, no post-logout redirects, and is
 never `first_party`. Redirect URIs follow rule 9 like config clients (exact,
@@ -704,7 +706,10 @@ the loopback port aside), with no custom schemes and never WeldID's own origin
 (`weldid_core::config::check_dynamic_redirect_uri`). One parser checks
 registration requests and metadata documents alike
 (`weldid_core::client_metadata`): a JSON object of at most 8 KiB; public
-clients and the code flow only (`grant_types` must hold `authorization_code`;
+clients (a registration: `token_endpoint_auth_method` `none` or absent, no
+`jwks`, no `jwks_uri`; a metadata document: that, or `private_key_jwt` with a
+`jwks_uri` on its own origin, see "Client ID metadata documents") and the code
+flow only (`grant_types` must hold `authorization_code`;
 `implicit`, `password` and `client_credentials` are refused; an extension
 grant type, an absolute URI such as the
 `urn:ietf:params:oauth:grant-type:jwt-bearer` in Claude's metadata document, is
@@ -713,7 +718,8 @@ not granted and otherwise ignored, so a registration's answer lists only
 100 visible characters (no control, zero-width or bidirectional characters);
 `client_uri`, `logo_uri`, `policy_uri`, `tos_uri` https URLs that are stored
 and echoed, never fetched or shown; `scope` within the allow-list; what WeldID
-would have to fetch, encrypt or trust (`jwks`, `jwks_uri`, `request_uris`,
+would have to fetch, encrypt or trust (`jwks`, `jwks_uri` but a metadata
+document's for `private_key_jwt`, `request_uris`,
 `sector_identifier_uri`, logout URIs, encryption, DPoP, mutual TLS, software
 statements) refused; anything else unknown ignored (RFC 7591 section 2).
 
@@ -733,6 +739,35 @@ statements) refused; anything else unknown ignored (RFC 7591 section 2).
   fetch for an authorization request counts against the browser's IP
   (`metadata_fetch_ip`). A document that can't be used makes the client
   unknown: the error page, never a redirect.
+  **`private_key_jwt` documents** (ChatGPT's: `https://chatgpt.com/oauth/client.json`):
+  a document may declare `token_endpoint_auth_method` `private_key_jwt` with a
+  `jwks_uri` that is an `https://` URL in the same canonical form as a client
+  id, on the document's own origin (scheme, host, port:
+  `client_metadata::is_same_origin_jwks_uri`), so whoever serves the document
+  serves its keys and naming a client id makes WeldID fetch from no other
+  origin. `token_endpoint_auth_signing_alg`, if present, is ES256, RS256 or
+  `EdDSA`, and the client's assertions must then use it;
+  `token_endpoint_auth_methods_supported`, if present, is an array of strings,
+  of which only `none` counts. Inline `jwks`, a `jwks_uri` on another origin or
+  over http, `private_key_jwt` without a `jwks_uri`, a `jwks_uri` without
+  `private_key_jwt`, and any other method make the client unknown, and a
+  registration (`P/register`, which has no origin to tie keys to) refuses all
+  of them as before. Such a client stays public in everything else (PKCE S256
+  on every code, consent, never first-party, "self-described"); at the token
+  and revocation endpoints it authenticates with an assertion verified against
+  its key set (see "Client authentication"), or, only when its document lists
+  `none` in `token_endpoint_auth_methods_supported` (ChatGPT's does), comes
+  without one as a PKCE-only public client. The key set (`registration::jwks`)
+  is fetched by the same outbound client, at most 64 KiB, `200` with a JSON
+  content type, an object with `keys`; only signing keys WeldID can verify
+  with are kept (`use` absent or `sig`, `key_ops` with `verify` if present,
+  P-256, RSA of 2048 to 8192 bits or Ed25519, a matching `alg` if named, no
+  private members), and a set with none is refused. It is cached per replica
+  by `jwks_uri` like a document (`max-age` within 1 and 10 minutes, 5 without,
+  a refusal for a minute, at most 1000 sets); an assertion whose `kid` the
+  cached set doesn't have fetches it again, at most once a minute per
+  `jwks_uri`, before it is refused. Every fetch counts against the caller's IP
+  (`metadata_fetch_ip`).
 - **Resource indicators** (RFC 8707): MCP clients send `resource` on the
   authorization and token requests. On the platform issuer a resource in
   `resources` (exact, or under an entry ending in `/`, compared in canonical
@@ -932,7 +967,8 @@ response is a `303` to the exact registered `redirect_uri` with `code`,
 Discovery and JWKS are public: `Access-Control-Allow-Origin: *` and
 `Cache-Control: public, max-age=300`. Discovery lists `client_secret_basic`,
 `client_secret_post`, `private_key_jwt` and `none` as client authentication
-(each client uses the one its config names), assertion algorithms ES256,
+(a config client uses the one its config names; a metadata-document client
+`none`, or `private_key_jwt` and, if its document lists it, `none`), assertion algorithms ES256,
 RS256 and EdDSA, `prompt` values
 `none login create consent`, the `roles` scope and claim on the staff issuer,
 `registration_endpoint` and `client_id_metadata_document_supported` where
@@ -962,7 +998,18 @@ ahead; `iat`/`nbf` not in the future; a `jti` never seen, recorded in
 never `none` or HMAC), or none for a public client. A client authenticates
 only with the method its config names (a `client_secret_basic` client's
 secret in a form body is refused, and the other way round), and a request
-that uses two methods is `invalid_request` (RFC 6749 2.3).
+that uses two methods is `invalid_request` (RFC 6749 2.3). A metadata-document
+client that declared `private_key_jwt` (see "Registered clients") is found by
+the assertion's `iss` through `registration::resolve_client` (its document
+fetched or cached, counted against the caller's IP), and its assertion is
+checked by the same code and rules as a config client's, with the keys of its
+document's `jwks_uri` (cached; an unknown `kid` fetches them again, at most
+once a minute per `jwks_uri`) and, when the document names one, only its
+`token_endpoint_auth_signing_alg`. Without an assertion such a client is
+accepted as a public client (PKCE only) when its document lists `none` in
+`token_endpoint_auth_methods_supported`, else `invalid_client`; an assertion
+that fails is `invalid_client`, never a fall-back to `none`. PKCE S256 is
+required of its codes either way.
 Redirect URIs match exactly; a public client's loopback redirect
 (`http://127.0.0.1`, `http://[::1]`, `http://localhost`) may differ in the port
 only (RFC 8252 7.3).
@@ -1150,8 +1197,9 @@ failed guesses (a code check counts only when its flow holds a usable code:
 a guess at a flow without one can't succeed), code sends
 per email (5 per hour), code checks per flow (the code's own 5 attempts),
 sign-ups per IP (10 per hour), client registrations per IP (20 per hour),
-client ID metadata documents fetched per IP (30 per 5 minutes, counted on a
-cache miss), token and revocation requests per IP (600 per minute, counted
+client ID metadata documents and the key sets of their `private_key_jwt`
+clients fetched per IP (30 per 5 minutes, counted on a cache miss or a
+refetch for an unknown `kid`), token and revocation requests per IP (600 per minute, counted
 before the client authenticates) and per confidential client (600 per
 minute, once it has authenticated; a public client has none, so nobody can
 spend the web app's budget for every user), new anonymous sessions per IP (600
@@ -1190,10 +1238,12 @@ src/
   tokens.rs       mint_access_token, mint_id_token, opaque tokens (refresh, authorization code, tenant challenge),
                   verify_access_token (userinfo, admin API), verify_id_token_hint (authorize, logout),
                   staff_roles (the `roles` claim)
-  clients.rs      ClientRegistry (from config), Client (redirect URI matching, ClientSource), ClientCredentials,
-                  authenticate_client
+  clients.rs      ClientRegistry (from config), Client (redirect URI matching, ClientSource, RemoteKeys of a
+                  private_key_jwt metadata document), ClientCredentials, authenticate_client (one assertion
+                  check for config keys and a document's jwks_uri)
   registration/   resolve_client (config, registered, metadata-document clients), register (RFC 7591),
-                  metadata (client ID metadata documents: fetch, checks, cache)
+                  metadata (client ID metadata documents: fetch, checks, cache; the key sets' fetch and cache),
+                  jwks (a private_key_jwt document's key set: what is kept, refetch on an unknown kid)
   oidc/           discovery, jwks, complete (issue_authorization_code, the consent check, the tenant
                   selection step), authorize, token,
                   userinfo, revoke, logout, cors (allowed origins, preflights), params (query or form,

@@ -3,8 +3,10 @@
 //! WeldID makes outbound requests only to identity providers (discovery,
 //! JWKS and token calls) and, when an install turns them on, for client ID
 //! metadata documents (an MCP client's `https://` client id, fetched with
-//! [`SafeHttpClient::get_document`] and a smaller size limit). Every one
-//! goes through [`SafeHttpClient`], which:
+//! [`SafeHttpClient::get_document`] and a smaller size limit) and the key
+//! set of a document that declares `private_key_jwt` (its `jwks_uri`, on
+//! the document's own origin; the same method). Every one goes through
+//! [`SafeHttpClient`], which:
 //!
 //! - allows `https` only, and refuses URLs with credentials;
 //! - refuses a host that is an internal IP literal, and resolves every name
@@ -172,7 +174,8 @@ impl SafeHttpClient {
 
     /// `GET url`, asking for JSON, reading at most `max_bytes` (and never
     /// more than [`MAX_RESPONSE_BYTES`]): a client ID metadata document,
-    /// whose URL the client chose. Every other rule of this client applies.
+    /// whose URL the client chose, or the key set its `jwks_uri` names.
+    /// Every other rule of this client applies.
     pub async fn get_document(&self, url: &Url, max_bytes: usize) -> Result<DocumentResponse> {
         self.check_url(url)?;
         let request = self

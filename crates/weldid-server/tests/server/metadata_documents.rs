@@ -22,15 +22,15 @@ use weldid_server::testing::{TestApp, TestClient, pkce_pair};
 use crate::consent_support::{P, S, consent_page, decide, tokens, toml};
 use crate::oidc_support::{AuthorizeRequest, authorize};
 
-const ORIGIN: &str = "https://client.example.com";
+pub const ORIGIN: &str = "https://client.example.com";
 const LOOPBACK: &str = "http://127.0.0.1/callback";
 
 #[derive(Clone)]
-struct Doc {
-    status: u16,
-    content_type: &'static str,
-    cache_control: Option<&'static str>,
-    body: String,
+pub struct Doc {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub cache_control: Option<&'static str>,
+    pub body: String,
 }
 
 #[derive(Default)]
@@ -40,8 +40,8 @@ struct MockState {
 }
 
 /// The mock client host.
-struct MockHost {
-    base: String,
+pub struct MockHost {
+    pub base: String,
     state: Arc<Mutex<MockState>>,
 }
 
@@ -68,7 +68,7 @@ async fn serve(State(state): State<Arc<Mutex<MockState>>>, uri: Uri) -> Response
 }
 
 impl MockHost {
-    async fn start() -> MockHost {
+    pub async fn start() -> MockHost {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(Mutex::new(MockState::default()));
@@ -79,11 +79,11 @@ impl MockHost {
         MockHost { base, state }
     }
 
-    fn put(&self, path: &str, doc: Doc) {
+    pub fn put(&self, path: &str, doc: Doc) {
         self.state.lock().unwrap().docs.insert(path.to_owned(), doc);
     }
 
-    fn put_json(&self, path: &str, body: &Value) {
+    pub fn put_json(&self, path: &str, body: &Value) {
         self.put(
             path,
             Doc {
@@ -95,7 +95,7 @@ impl MockHost {
         );
     }
 
-    fn hits(&self, path: &str) -> usize {
+    pub fn hits(&self, path: &str) -> usize {
         self.state
             .lock()
             .unwrap()

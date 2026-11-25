@@ -12,15 +12,27 @@
 //!   endpoint, the called endpoint or the issuer URL, `exp` at most
 //!   [`MAX_ASSERTION_LIFETIME`] ahead, a `jti` never seen before (recorded in
 //!   `client_assertions`), signed with a key of the client's JWKS with
-//!   ES256, RS256 or `EdDSA`. Never `none`, never HMAC.
-//! - none, for public clients: the `client_id` only.
+//!   ES256, RS256 or `EdDSA`. Never `none`, never HMAC. A config client's
+//!   keys are in the config; a metadata-document client that declared
+//!   `private_key_jwt` ([`RemoteKeys`]) has them at its document's
+//!   `jwks_uri`, on the document's own origin, fetched and cached by
+//!   `registration::jwks` (an unknown `kid` fetches the set once more, at
+//!   most once a minute) and checked exactly the same way, with the
+//!   document's `token_endpoint_auth_signing_alg` when it names one. A
+//!   failed assertion is `invalid_client`: never a fallback to `none`.
+//! - none, for public clients: the `client_id` only. A metadata-document
+//!   client with `private_key_jwt` comes without an assertion only when its
+//!   document lists `none` in `token_endpoint_auth_methods_supported`
+//!   (PKCE alone then protects its codes, as for every public client).
 //!
 //! Redirect URIs match exactly ([`Client::redirect_uri_matches`]).
 //!
 //! [`ClientRegistry`] holds the config's clients; clients WeldID learns at
 //! runtime (registered, metadata documents) are looked up through
 //! `registration::resolve_client`, which every route that takes a client id
-//! uses. They are always public ([`Client::dynamic`]).
+//! uses. They are public ([`Client::dynamic`]: PKCE, no secret, no
+//! per-client rate limit), a metadata-document client with `private_key_jwt`
+//! included.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -38,6 +50,7 @@ use weldid_core::password::PasswordHasher;
 
 use crate::error::{AppError, OAuthCode};
 use crate::ratelimit::Rule;
+use crate::registration::jwks::Fetch;
 use crate::state::AppState;
 
 /// `client_assertion_type` of `private_key_jwt`.
@@ -52,10 +65,34 @@ const MAX_ASSERTION_LEN: usize = 8 * 1024;
 const MAX_JTI_LEN: usize = 256;
 
 /// One verification key of a `private_key_jwt` client.
-struct ClientKey {
+pub struct ClientKey {
     kid: Option<String>,
     alg: Algorithm,
     key: DecodingKey,
+}
+
+impl ClientKey {
+    pub fn kid(&self) -> Option<&str> {
+        self.kid.as_deref()
+    }
+
+    pub fn alg(&self) -> Algorithm {
+        self.alg
+    }
+}
+
+/// Where a metadata-document client that declared `private_key_jwt` keeps
+/// its keys, from its document (`weldid_core::client_metadata::TokenEndpointAuth`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteKeys {
+    /// On the document's own origin, in canonical form.
+    pub jwks_uri: String,
+    /// `token_endpoint_auth_signing_alg`: when set, the only algorithm its
+    /// assertions may use.
+    pub alg: Option<Algorithm>,
+    /// `none` is in its `token_endpoint_auth_methods_supported`: it may also
+    /// come without an assertion (PKCE only).
+    pub none_supported: bool,
 }
 
 /// Where WeldID knows a client from.
@@ -85,6 +122,9 @@ pub struct Client {
     /// `client_secret_post` secret.
     secret_hash: Option<String>,
     keys: Vec<ClientKey>,
+    /// A metadata-document client with `private_key_jwt`: its keys are at
+    /// its `jwks_uri`, not in `keys`.
+    remote_keys: Option<RemoteKeys>,
 }
 
 impl std::fmt::Debug for Client {
@@ -152,7 +192,31 @@ impl Client {
             source,
             secret_hash: None,
             keys: Vec::new(),
+            remote_keys: None,
         }
+    }
+
+    /// A metadata-document client that declared `private_key_jwt`: its
+    /// assertions are verified with the keys at `remote.jwks_uri`.
+    #[must_use]
+    pub fn with_remote_keys(mut self, remote: RemoteKeys) -> Client {
+        self.remote_keys = Some(remote);
+        self
+    }
+
+    pub fn remote_keys(&self) -> Option<&RemoteKeys> {
+        self.remote_keys.as_ref()
+    }
+
+    /// A client that must authenticate at the token and revocation
+    /// endpoints: a confidential client, or a metadata-document client with
+    /// `private_key_jwt` whose document doesn't list `none`.
+    pub fn must_authenticate(&self) -> bool {
+        !self.config.is_public()
+            || self
+                .remote_keys
+                .as_ref()
+                .is_some_and(|remote| !remote.none_supported)
     }
 
     pub fn issuer(&self) -> Issuer {
@@ -190,7 +254,7 @@ impl Client {
 }
 
 /// The JWS algorithm and verification key of one JWK, or why not.
-fn client_key(jwk: &Map<String, Value>) -> Option<ClientKey> {
+pub(crate) fn client_key(jwk: &Map<String, Value>) -> Option<ClientKey> {
     let text = |name: &str| jwk.get(name).and_then(Value::as_str);
     let (alg, key) = match (text("kty")?, text("crv")) {
         ("EC", Some("P-256")) => (
@@ -283,6 +347,7 @@ impl ClientRegistry {
                     source: ClientSource::Config,
                     secret_hash,
                     keys,
+                    remote_keys: None,
                 }),
             );
         }
@@ -447,7 +512,8 @@ fn accepted_audiences(state: &AppState, issuer: Issuer, endpoint_url: &str) -> [
 /// against a client id nobody has proven, or anyone could spend a shared
 /// client's budget (the web app's) for every user. A client id that names a
 /// metadata document not cached yet is fetched, and the fetch counts
-/// against `ip` too ([`Rule::MetadataFetchPerIp`], as at authorize).
+/// against `ip` too ([`Rule::MetadataFetchPerIp`], as at authorize); so
+/// does fetching such a client's key set for its assertion.
 /// `endpoint_url` is the absolute URL of the endpoint being called (from
 /// `public_url`), an accepted assertion audience.
 ///
@@ -513,7 +579,7 @@ async fn authenticate_credentials(
             .await
         }
         (None, None) if has_assertion => {
-            authenticate_assertion(state, issuer, credentials, endpoint_url).await
+            authenticate_assertion(state, issuer, credentials, endpoint_url, ip).await
         }
         (None, None) => {
             // Config clients, and on an issuer that takes them, registered
@@ -525,7 +591,9 @@ async fn authenticate_credentials(
                 None => None,
             }
             .ok_or_else(|| invalid_client("Unknown client."))?;
-            if !client.config.is_public() {
+            // A metadata-document client with `private_key_jwt` comes
+            // without an assertion only when its document lists `none`.
+            if client.must_authenticate() {
                 return Err(invalid_client("This client must authenticate."));
             }
             Ok(AuthenticatedClient {
@@ -603,11 +671,16 @@ async fn verify_secret(
     client.filter(|_| verified)
 }
 
+/// `private_key_jwt`: a config client with keys in the config, or a
+/// metadata-document client with keys at its `jwks_uri`. Fetching a
+/// document or a key set not in the cache counts against `ip`
+/// ([`Rule::MetadataFetchPerIp`]).
 async fn authenticate_assertion(
     state: &AppState,
     issuer: Issuer,
     credentials: &ClientCredentials,
     endpoint_url: &str,
+    ip: &str,
 ) -> Result<AuthenticatedClient, AppError> {
     if credentials.client_assertion_type.as_deref() != Some(JWT_BEARER_ASSERTION) {
         return Err(invalid_client("Unsupported client_assertion_type."));
@@ -638,30 +711,24 @@ async fn authenticate_assertion(
     if credentials.client_id.as_deref().is_some_and(|id| id != iss) {
         return Err(invalid_client("client_id and the assertion disagree."));
     }
-    let client = state
-        .clients
-        .get(issuer, iss)
-        .filter(|client| client.config.auth_method == Some(ClientAuthMethod::PrivateKeyJwt))
+    // The config's clients first, then (on an issuer that takes them) a
+    // metadata document: the one lookup every client id goes through.
+    let client = crate::registration::resolve_client(state, issuer, iss, Some(ip))
+        .await?
         .ok_or_else(|| invalid_client("Client authentication failed."))?;
-
-    let mut validation = Validation::new(header.alg);
-    validation.validate_exp = false;
-    validation.validate_aud = false;
-    validation.required_spec_claims.clear();
-    validation.leeway = 0;
-    let claims = client
-        .keys
-        .iter()
-        .filter(|key| key.alg == header.alg)
-        .filter(|key| match (&header.kid, &key.kid) {
-            (Some(wanted), Some(kid)) => wanted == kid,
-            (Some(_), None) | (None, _) => true,
-        })
-        .find_map(|key| {
-            jsonwebtoken::decode::<Map<String, Value>>(assertion, &key.key, &validation).ok()
-        })
-        .map(|data| data.claims)
-        .ok_or_else(|| invalid_client("Client authentication failed."))?;
+    let claims = if client.config.auth_method == Some(ClientAuthMethod::PrivateKeyJwt) {
+        verify_signature(assertion, &header, &client.keys)
+    } else if let Some(remote) = client.remote_keys() {
+        if remote.alg.is_some_and(|alg| alg != header.alg) {
+            return Err(invalid_client(
+                "The client assertion's algorithm is not the one the client named.",
+            ));
+        }
+        remote_signature(state, remote, assertion, &header, ip).await?
+    } else {
+        None
+    }
+    .ok_or_else(|| invalid_client("Client authentication failed."))?;
 
     let accepted = accepted_audiences(state, issuer, endpoint_url);
     let (jti, expires_at) = check_assertion_claims(&claims, client.id(), &accepted, state.now())?;
@@ -676,6 +743,63 @@ async fn authenticate_assertion(
         client,
         method: AuthMethodUsed::PrivateKeyJwt,
     })
+}
+
+/// The assertion's claims when a key of `keys` with the header's algorithm
+/// (and its `kid`, when both name one) verifies its signature. The claims
+/// are checked afterwards ([`check_assertion_claims`]).
+fn verify_signature(
+    assertion: &str,
+    header: &jsonwebtoken::Header,
+    keys: &[ClientKey],
+) -> Option<Map<String, Value>> {
+    let mut validation = Validation::new(header.alg);
+    validation.validate_exp = false;
+    validation.validate_aud = false;
+    validation.required_spec_claims.clear();
+    validation.leeway = 0;
+    keys.iter()
+        .filter(|key| key.alg == header.alg)
+        .filter(|key| match (&header.kid, &key.kid) {
+            (Some(wanted), Some(kid)) => wanted == kid,
+            (Some(_), None) | (None, _) => true,
+        })
+        .find_map(|key| {
+            jsonwebtoken::decode::<Map<String, Value>>(assertion, &key.key, &validation).ok()
+        })
+        .map(|data| data.claims)
+}
+
+/// [`verify_signature`] with the keys a metadata-document client publishes
+/// at its `jwks_uri` (cached; see `registration::jwks`). When the header
+/// names a `kid` the cached set doesn't have (the client rotated its key),
+/// the set is fetched once more, at most once a minute per `jwks_uri`,
+/// before the assertion is refused.
+async fn remote_signature(
+    state: &AppState,
+    remote: &RemoteKeys,
+    assertion: &str,
+    header: &jsonwebtoken::Header,
+    ip: &str,
+) -> Result<Option<Map<String, Value>>, AppError> {
+    let documents = &state.metadata_documents;
+    let keys = documents
+        .client_keys(state, &remote.jwks_uri, ip, Fetch::Cached)
+        .await?;
+    if let Some(claims) = verify_signature(assertion, header, &keys) {
+        return Ok(Some(claims));
+    }
+    let unknown_kid = header
+        .kid
+        .as_deref()
+        .is_some_and(|wanted| !keys.iter().any(|key| key.kid() == Some(wanted)));
+    if !unknown_kid {
+        return Ok(None);
+    }
+    let keys = documents
+        .client_keys(state, &remote.jwks_uri, ip, Fetch::UnknownKid)
+        .await?;
+    Ok(verify_signature(assertion, header, &keys))
 }
 
 /// The claim checks of a client assertion whose signature held: `iss` and

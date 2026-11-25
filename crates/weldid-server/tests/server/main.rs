@@ -26,6 +26,7 @@ mod federation_signin;
 mod federation_support;
 mod host_and_headers;
 mod keys;
+mod metadata_document_keys;
 mod metadata_documents;
 mod mfa_enrolment;
 mod mfa_federation;

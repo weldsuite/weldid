@@ -1460,8 +1460,10 @@ fn validate_client_auth(client: &ClientConfig, label: &str, problems: &mut Probl
 /// RSA key of 2048 to 8192 bits (`RS256`) or an Ed25519 key (`EdDSA`), with an
 /// `alg`, if named, to match. Anything else would pass here and be skipped
 /// there, so the client could never authenticate and only the logs would say
-/// why.
-fn validate_public_jwk(
+/// why. Also the filter of the keys a metadata-document client publishes at
+/// its `jwks_uri` (weldid-server's `registration::jwks`), where a key that
+/// fails it is skipped.
+pub fn validate_public_jwk(
     key: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), &'static str> {
     const PRIVATE_MEMBERS: [&str; 8] = ["d", "p", "q", "dp", "dq", "qi", "oth", "k"];

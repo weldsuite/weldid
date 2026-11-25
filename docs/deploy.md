@@ -605,8 +605,11 @@ registration:
 ```
 
 Such a client is always public (PKCE, no secret), gets the code and refresh
-grants only, and redirects to https or to a loopback address (custom schemes
-are refused: anyone can claim one). WeldID never fetches a client's logo; the
+grants only (a metadata document may also prove its id with `private_key_jwt`,
+its keys at a `jwks_uri` on the document's own origin, as ChatGPT's does;
+WeldID fetches that key set the same way, at most 64 KiB), and redirects to
+https or to a loopback address (custom schemes are refused: anyone can claim
+one). WeldID never fetches a client's logo; the
 consent page shows the app's initials, the host it sends the person back to,
 and that the app named itself.
 

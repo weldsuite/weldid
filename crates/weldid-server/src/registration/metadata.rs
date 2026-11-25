@@ -18,6 +18,9 @@
 //!   refusal for [`FAILURE_TTL`], at most [`CACHE_CAPACITY`] entries; a fetch
 //!   for an authorization request counts against the browser's IP
 //!   (`Rule::MetadataFetchPerIp`).
+//! - A document that declares `private_key_jwt` names a `jwks_uri` on its
+//!   own origin; the key set there is fetched by the same client and cached
+//!   the same way ([`MetadataDocuments::client_keys`], see [`super::jwks`]).
 //!
 //! [`is_metadata_document_url`]: weldid_core::client_metadata::is_metadata_document_url
 
@@ -31,7 +34,8 @@ use weldid_core::client_metadata::{MAX_METADATA_BYTES, Source, parse};
 use weldid_core::config::Config;
 use weldid_federation::{FederationError, SafeHttpClient};
 
-use crate::clients::Client;
+use super::jwks::{Fetch, MAX_JWKS_BYTES, REFETCH_INTERVAL};
+use crate::clients::{Client, ClientKey};
 use crate::error::AppError;
 use crate::ratelimit::Rule;
 use crate::state::AppState;
@@ -45,7 +49,7 @@ pub const MIN_TTL: Duration = Duration::minutes(1);
 pub const MAX_TTL: Duration = Duration::minutes(10);
 /// How long a refused document stays refused before it is fetched again.
 pub const FAILURE_TTL: Duration = Duration::minutes(1);
-/// The most documents a replica keeps.
+/// The most documents a replica keeps, and apart from them the most key sets.
 pub const CACHE_CAPACITY: usize = 1000;
 
 /// What tests put in place of the production client: one that reaches a
@@ -67,22 +71,68 @@ impl std::fmt::Debug for MetadataOverride {
     }
 }
 
-/// A cache lookup: nothing fresh, or the client (`None`: refused).
-enum Lookup {
-    Miss,
-    Hit(Option<Arc<Client>>),
+/// What a replica keeps for a while, by URL: documents (their client, or
+/// `None` for a refusal) and key sets. At most [`CACHE_CAPACITY`] entries:
+/// when full, expired entries go first, then the one that expires first.
+struct TtlCache<T> {
+    entries: Mutex<HashMap<String, Entry<T>>>,
 }
 
-struct Cached {
+struct Entry<T> {
+    fetched_at: OffsetDateTime,
     until: OffsetDateTime,
-    client: Option<Arc<Client>>,
+    value: T,
 }
 
-/// The fetcher and its cache. Built once at start.
+impl<T: Clone> TtlCache<T> {
+    fn new() -> TtlCache<T> {
+        TtlCache {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The value for `url` while it is fresh, and when it was fetched.
+    fn get(&self, url: &str, now: OffsetDateTime) -> Option<(T, OffsetDateTime)> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries
+            .get(url)
+            .filter(|entry| entry.until > now)
+            .map(|entry| (entry.value.clone(), entry.fetched_at))
+    }
+
+    fn put(&self, url: &str, value: T, now: OffsetDateTime, until: OffsetDateTime) {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if entries.len() >= CACHE_CAPACITY {
+            entries.retain(|_, entry| entry.until > now);
+        }
+        if entries.len() >= CACHE_CAPACITY
+            && let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.until)
+                .map(|(key, _)| key.clone())
+        {
+            entries.remove(&oldest);
+        }
+        entries.insert(
+            url.to_owned(),
+            Entry {
+                fetched_at: now,
+                until,
+                value,
+            },
+        );
+    }
+}
+
+/// The fetcher and its caches. Built once at start.
 pub struct MetadataDocuments {
     http: Option<SafeHttpClient>,
     origins: Vec<(String, String)>,
-    cache: Mutex<HashMap<String, Cached>>,
+    /// Documents by client id: the client, or `None` (refused).
+    cache: TtlCache<Option<Arc<Client>>>,
+    /// Key sets of `private_key_jwt` documents by `jwks_uri` (empty:
+    /// refused).
+    jwks: TtlCache<Arc<[ClientKey]>>,
 }
 
 impl std::fmt::Debug for MetadataDocuments {
@@ -114,7 +164,8 @@ impl MetadataDocuments {
         Ok(MetadataDocuments {
             http,
             origins,
-            cache: Mutex::new(HashMap::new()),
+            cache: TtlCache::new(),
+            jwks: TtlCache::new(),
         })
     }
 
@@ -128,7 +179,7 @@ impl MetadataDocuments {
         fetch_ip: Option<&str>,
     ) -> Result<Option<Arc<Client>>, AppError> {
         let now = state.now();
-        if let Lookup::Hit(cached) = self.cached(url, now) {
+        if let Some((cached, _)) = self.cache.get(url, now) {
             return Ok(cached);
         }
         if let Some(ip) = fetch_ip {
@@ -143,38 +194,62 @@ impl MetadataDocuments {
                 (None, FAILURE_TTL)
             }
         };
-        self.remember(url, client.clone(), now + ttl, now);
+        self.cache.put(url, client.clone(), now, now + ttl);
         Ok(client)
     }
 
-    fn cached(&self, url: &str, now: OffsetDateTime) -> Lookup {
-        let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        match cache.get(url).filter(|entry| entry.until > now) {
-            Some(entry) => Lookup::Hit(entry.client.clone()),
-            None => Lookup::Miss,
+    /// The signing keys at `jwks_uri`, the key set of a metadata document
+    /// that declared `private_key_jwt` (see [`super::jwks`]): from the cache
+    /// or fetched now; none when the set can't be fetched or holds no usable
+    /// key (the reason is logged, and remembered for [`FAILURE_TTL`]).
+    /// [`Fetch::UnknownKid`] fetches a fresh set again when it was fetched
+    /// [`REFETCH_INTERVAL`] ago or longer. A fetch counts against
+    /// `fetch_ip`, as a document's does.
+    pub async fn client_keys(
+        &self,
+        state: &AppState,
+        jwks_uri: &str,
+        fetch_ip: &str,
+        fetch: Fetch,
+    ) -> Result<Arc<[ClientKey]>, AppError> {
+        let now = state.now();
+        if let Some((keys, fetched_at)) = self.jwks.get(jwks_uri, now)
+            && (fetch == Fetch::Cached || now - fetched_at < REFETCH_INTERVAL)
+        {
+            return Ok(keys);
         }
+        state
+            .rate_limit(Rule::MetadataFetchPerIp, Issuer::Platform, fetch_ip)
+            .await?;
+        let (keys, ttl) = match self.fetch_keys(jwks_uri).await {
+            Ok((keys, ttl)) => (keys, ttl),
+            Err(reason) => {
+                tracing::info!(jwks_uri, reason, "client key set refused");
+                (Arc::from(Vec::new()), FAILURE_TTL)
+            }
+        };
+        self.jwks.put(jwks_uri, Arc::clone(&keys), now, now + ttl);
+        Ok(keys)
     }
 
-    fn remember(
+    async fn fetch_keys(
         &self,
-        url: &str,
-        client: Option<Arc<Client>>,
-        until: OffsetDateTime,
-        now: OffsetDateTime,
-    ) {
-        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if cache.len() >= CACHE_CAPACITY {
-            cache.retain(|_, entry| entry.until > now);
+        jwks_uri: &str,
+    ) -> Result<(Arc<[ClientKey]>, Duration), &'static str> {
+        let http = self.http.as_ref().ok_or("no outbound client")?;
+        let target = Url::parse(&self.target(jwks_uri)).map_err(|_| "not a URL")?;
+        let response = http
+            .get_document(&target, MAX_JWKS_BYTES)
+            .await
+            .map_err(|error| fetch_failure(&error))?;
+        if response.status != 200 {
+            return Err("status is not 200");
         }
-        if cache.len() >= CACHE_CAPACITY
-            && let Some(oldest) = cache
-                .iter()
-                .min_by_key(|(_, entry)| entry.until)
-                .map(|(key, _)| key.clone())
-        {
-            cache.remove(&oldest);
+        if !response.content_type.as_deref().is_some_and(is_json) {
+            return Err("not JSON");
         }
-        cache.insert(url.to_owned(), Cached { until, client });
+        let keys = super::jwks::parse(&response.body)?;
+        Ok((keys.into(), ttl(response.cache_control.as_deref())))
     }
 
     /// Where `url` is fetched from: itself, or a test mock standing in for
@@ -201,14 +276,7 @@ impl MetadataDocuments {
         let response = http
             .get_document(&target, MAX_METADATA_BYTES)
             .await
-            .map_err(|error| match error {
-                FederationError::AddressRefused | FederationError::UrlRefused(_) => {
-                    "address refused"
-                }
-                FederationError::ResponseTooLarge => "document too large",
-                FederationError::Timeout => "timed out",
-                _ => "fetch failed",
-            })?;
+            .map_err(|error| fetch_failure(&error))?;
         if response.status != 200 {
             return Err("status is not 200");
         }
@@ -226,6 +294,16 @@ impl MetadataDocuments {
             super::document_client(url, &metadata, registration),
             ttl(response.cache_control.as_deref()),
         ))
+    }
+}
+
+/// Why a fetch failed, for the log (never the error's own text).
+fn fetch_failure(error: &FederationError) -> &'static str {
+    match error {
+        FederationError::AddressRefused | FederationError::UrlRefused(_) => "address refused",
+        FederationError::ResponseTooLarge => "too large",
+        FederationError::Timeout => "timed out",
+        _ => "fetch failed",
     }
 }
 

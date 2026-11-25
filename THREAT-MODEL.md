@@ -38,6 +38,7 @@ flowchart LR
   W --> MTA[SMTP: the install's MTA]
   W -- phase 3 and 5 --> IDP[Google, Microsoft, Apple,<br>customer IdPs]
   W -- phase 5 --> DNS[The cluster's DNS resolver:<br>SSO domain proofs]
+  W -- phase 4 --> MD[MCP clients' hosts:<br>metadata documents, their key sets]
 ```
 
 ## Assets
@@ -60,8 +61,9 @@ flowchart LR
 | Started outside sign-ins | `federation_states`: SHA-256 of the state and of the binding cookie; the nonce and PKCE verifier, and a verified identity waiting for its next step, sealed | Sealed with the master key, AAD bound to the row (`weldid:federation-state:{id}`, `weldid:federation-identity:{id}`). 10 minutes, consumed once; the browser holds only the `__Host-weldid_fed` binding cookie |
 | Linked identities | `federated_identities`: provider, the provider's `iss` and `sub`, the email it gave last | The key of a link is the provider's id of the person, never the email. Removed with the user |
 | Client credentials | `client_secret_basic` and `client_secret_post`: environment, hashed with Argon2id in memory at start; a client authenticates only with the method its config names. `private_key_jwt`: public keys in the config | Secrets never logged. Assertion `jti` replay cache in `client_assertions` |
+| Remote key sets (phase 4) | A metadata-document client that declares `private_key_jwt` (ChatGPT): the public keys at its document's `jwks_uri`, cached in memory per replica | Public keys only (a key with private members is skipped). The `jwks_uri` must be on the document's own origin, in canonical https form, so the keys speak for nobody but whoever serves the document. Fetched by the one outbound client (rule 11), 64 KiB; cached at most 10 minutes; assertions checked as a config client's (`iss`, `sub`, `aud`, `exp`, `jti` replay cache) |
 | Grants (phase 4) | `client_grants`: which non-first-party client a person allowed, for which scopes | Read and changed only for the signed-in user they belong to; revoking one revokes that client's refresh tokens of the user. Checked at code issuance, code redemption and every refresh |
-| Registered clients (phase 4) | `registered_clients` (RFC 7591, platform only); metadata documents cached in memory | No secrets: public clients only. Whatever a client says about itself (name, URLs) is untrusted text, shown as the client's own words |
+| Registered clients (phase 4) | `registered_clients` (RFC 7591, platform only); metadata documents cached in memory | No secrets: public clients only (a metadata document may add `private_key_jwt` with public keys on its own origin, see "Remote key sets"). Whatever a client says about itself (name, URLs) is untrusted text, shown as the client's own words |
 | Tenant challenges and choices | The browser (`challenge=` on the way to the relying party's page); SHA-256 of the challenge and the decision on `auth_requests`; the chosen tenant on `authorization_codes`, `refresh_tokens` and in access tokens (`tenant`) | A challenge is a short-lived (10 minutes, never past its auth request), single-use bearer value of 256 bits, bound to one auth request and the user it was made for, readable and decidable only with the admin scope `weldid:tenants`. The tenant is opaque to WeldID and never a membership |
 | Personal data | `users` (email, names, picture, locale), `audit_events` (IP, user agent) | Returned only to the user, to clients by scope, and to the WeldSuite backend through the admin API |
 | Audit trail | `audit_events`, shipped to Loki | Append-only: a trigger refuses UPDATE, and DELETE is reserved for the retention job |
@@ -119,7 +121,11 @@ flowchart LR
 10. **WeldID to client metadata hosts (phase 4).** A metadata document's URL is
    chosen by the client, so fetching it is the same outbound boundary as the
    IdPs' (6): one SSRF-safe client, public addresses only after DNS, no
-   redirects, 8 KiB, short timeouts, a short cache, a per-IP fetch limit.
+   redirects, 8 KiB, short timeouts, a short cache, a per-IP fetch limit. A
+   document that declares `private_key_jwt` names a key set on its own
+   origin, fetched the same way (64 KiB), so it adds no host the client id
+   didn't already name; what the set says is trusted for that one client
+   only.
 11. **WeldID to DNS (phase 5).** The TXT record that proves an SSO domain is
    read through the pod's resolver (the cluster DNS) with a fully qualified
    name, so a search domain never answers. WeldID trusts the answer it gets;
@@ -140,7 +146,7 @@ ARCHITECTURE § OIDC. Includes userinfo, revoke, discovery and JWKS.
 | S | Code injection: a stolen or leaked code is redeemed by another client or with another redirect URI | Code bound to client, redirect URI, PKCE verifier (S256, required for every client) and session; 60 seconds; reuse revokes what it issued (rule 8) |
 | S | A refresh token stolen from one client is used by another | Refresh tokens bound to their client and session, rotated, reuse revokes the family (rule 8) |
 | I | A foreign website reads token, userinfo or revocation responses from a victim's browser | CORS only for the exact origins of the issuer's public clients' redirect URIs, never `*`, never with credentials, never on HTML routes; the token endpoint needs a code with its PKCE verifier or a refresh token anyway |
-| S | A client authenticates with a replayed `private_key_jwt` assertion, or one signed with a removed key | `jti` replay cache, `exp` and audience checked, keys only from the current config (rule 8) |
+| S | A client authenticates with a replayed `private_key_jwt` assertion, or one signed with a removed key | `jti` replay cache, `exp` and audience checked, keys only from the current config, or for a metadata-document client from its document's `jwks_uri` as cached at most 10 minutes ago (rule 8) |
 | T | A token is truncated or edited and still accepted | Opaque tokens looked up by the SHA-256 of the whole value; JWTs verified with ES256 against keys inside their validity window; no encrypted-but-unsigned tokens (rule 8) |
 | T | `redirect_uri` is changed to an attacker's URL | Exact match on registered values; an unknown client or bad redirect gets an error page, never a redirect (rule 9) |
 | R | A user denies a sign-in, or a client denies receiving tokens | `audit_events` records every sign-in, token issuance and failure, append-only, shipped to Loki |
@@ -263,10 +269,16 @@ issuer only, each mechanism off until the install turns it on.
 | S | Consent phishing: a client registers as "WeldSuite" (or names itself so in a metadata document) and asks people to allow it | Every non-first-party client goes through the consent page, which shows the redirect URI's host prominently (the one thing an impostor can't fake: the code goes there), says that the app named itself and isn't made by the install's owner, and lists what it gets in plain words. Names are one line of visible characters (no zero-width or bidirectional tricks). No logo is fetched or shown (initials only; the CSP allows no outside images). The sign-in pages never show a self-described client's name |
 | S | Loopback impersonation: any program on the person's computer can listen on 127.0.0.1 and claim to be a CLI client | The consent page says "an app on this computer" for loopback redirects and asks to continue only for something the person just started. Codes need the PKCE verifier of the app that started the request. Residual: see below |
 | S | A consent page shown for one request approves another (consent fixation), or another site posts "Allow" | The form carries a consent token: an HMAC under a master-key-derived key over the session, its CSRF token, the auth request, client, redirect URI and scopes; the POST is refused unless it matches the auth request it names. Plus the CSRF token, `Origin` check and `frame-ancestors 'none'` |
-| E | A registered client gets more than an MCP client needs: a secret, `client_credentials`, the implicit grant, admin scopes, the admin audience, the staff issuer | Public clients only; the code and refresh grants only; scopes within `registration.platform.scopes` (which may never hold `weldid:*` or `roles`) and audience `registration.platform.audience` (never `weldid-admin`), both read again at every use; never first-party; the staff issuer has no registration at all (config, discovery, the route, the database `check`) |
+| E | A registered client gets more than an MCP client needs: a secret, `client_credentials`, the implicit grant, admin scopes, the admin audience, the staff issuer | Public clients only (a metadata document's `private_key_jwt` only adds a way to prove its id at the token endpoint: no secret, grant, scope or audience comes with it, and its codes still need PKCE); the code and refresh grants only; scopes within `registration.platform.scopes` (which may never hold `weldid:*` or `roles`) and audience `registration.platform.audience` (never `weldid-admin`), both read again at every use; never first-party; the staff issuer has no registration at all (config, discovery, the route, the database `check`) |
 | T | A registered redirect URI sends codes somewhere unexpected: a custom scheme any app can claim, plain http, a wildcard, a fragment, WeldID itself | https or http to a loopback host only, exact strings (the loopback port aside, RFC 8252), no fragments, wildcards, credentials or custom schemes, never WeldID's own origin (rule 9) |
 | I | SSRF through a metadata document URL (the client chooses it) | Only a canonical `https://` URL with the default port is fetched, through the one outbound client: public addresses only after DNS, no redirects, no proxy, 10 s, 8 KiB; a per-IP fetch limit; refusals cached a minute (rule 11) |
 | T | A metadata document claims another client's id, or carries a secret | Its `client_id` must equal its URL exactly; a document with `client_secret` is refused |
+| S | A metadata document names someone else's keys, or keys elsewhere vouch for a client (an attacker's `jwks_uri` behind ChatGPT's client id, or ChatGPT's keys behind an attacker's id) | The `jwks_uri` must be on the document's own origin (scheme, host, port; no subdomain, no http, no other port), in the canonical form of a client id: the keys come from whoever serves the document, and only the document at the client id's own URL can name them. An assertion counts only for the client its `iss` and `sub` name (and the `client_id` sent, if any), with its own audience, `exp` and `jti` checks; the `jti` replay cache is per client. Inline `jwks` in a document and any key material in a registration are refused |
+| S | Someone redeems or refreshes as ChatGPT without its key | Only ChatGPT's private key signs a valid assertion. ChatGPT's document lists `none` too, so a request without an assertion is accepted, but only as a public client's: the code still needs its PKCE verifier and exact redirect URI, and a refresh token is bound to the client (rule 8). A document that doesn't list `none` gets `invalid_client` without an assertion |
+| T | A failed assertion falls back to the public-client path, or an algorithm the client didn't choose is accepted | An assertion that is sent is the method: if it fails, the answer is `invalid_client`, never `none`. Assertions use ES256, RS256 or `EdDSA` only (never `none`, never HMAC), the key's own algorithm and `alg`, and the document's `token_endpoint_auth_signing_alg` when it names one. Two methods in one request are `invalid_request` |
+| T | A key set changed in transit, or served from a redirect | https only through the one outbound client (TLS verified, no redirects, no proxy); only public signing keys are kept (`use` `sig` or absent, `key_ops` with `verify`, no private members, known curves and RSA sizes) |
+| I | SSRF through a `jwks_uri` | It can only name the origin the client id already names, which the document fetch went to; the same outbound client (public addresses only after DNS), 64 KiB, the per-IP fetch limit (rule 11) |
+| D | Made-up `kid`s make WeldID fetch a key set on every request, or many documents fill memory | An unknown `kid` fetches the set again at most once a minute per `jwks_uri`; a failed fetch is remembered a minute; every fetch counts against the caller's IP (30 per 5 minutes, with the documents); a replica keeps at most 1000 key sets |
 | D | Registration as free storage or a database flood; metadata fetches as a traffic amplifier | 20 registrations per IP per hour (fails closed without Valkey; an IPv6 client by its /64), 8 KiB per registration, unused registrations deleted after `unused_days`; fetches limited per IP wherever a client id is taken (authorize, token, revocation, logout) and cached; a replica caches at most 1000 documents |
 | E | A grant outlives the person's wish: they disconnect an app but its refresh token keeps working | Revoking deletes the grant and revokes that client's refresh tokens of the user in one transaction; every refresh and code redemption checks the grant again |
 | E | A `resource` parameter gets a token for an API the client wasn't given | Resources must be on the platform's allow-list; the resulting audience must already be among the client's own; anything else is `invalid_target` (staff takes none) |
@@ -276,7 +288,12 @@ Residual: a malicious program already running on the person's computer can
 receive a loopback redirect meant for another app. WeldID can't tell local
 apps apart (RFC 8252 8.6); the warning on the consent page is what remains.
 Access tokens of a disconnected app stay valid until they expire (at most
-`access_token_minutes`).
+`access_token_minutes`). Whoever controls a metadata document's origin
+controls the client (its redirect URIs and its keys alike): the same-origin
+rule ties the keys to the document, not the document to an owner. A key a
+client removed from its set is accepted until the cached set expires (at
+most 10 minutes per replica); an assertion without a `kid` never triggers a
+refetch.
 
 ### Tenant selection
 
