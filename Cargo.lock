@@ -5040,7 +5040,7 @@ dependencies = [
 
 [[package]]
 name = "weldid"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "clap",
  "serde_json",
@@ -5055,7 +5055,7 @@ dependencies = [
 
 [[package]]
 name = "weldid-core"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -5078,7 +5078,7 @@ dependencies = [
 
 [[package]]
 name = "weldid-federation"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -5102,7 +5102,7 @@ dependencies = [
 
 [[package]]
 name = "weldid-mail"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "lettre",
  "minijinja",
@@ -5118,7 +5118,7 @@ dependencies = [
 
 [[package]]
 name = "weldid-server"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -5155,7 +5155,7 @@ dependencies = [
 
 [[package]]
 name = "weldid-store"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "postgresql_embedded",
  "serde",
@@ -5171,7 +5171,7 @@ dependencies = [
 
 [[package]]
 name = "weldid-ui"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aws-lc-rs",
  "minijinja",
