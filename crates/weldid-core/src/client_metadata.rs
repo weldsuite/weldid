@@ -5,8 +5,18 @@
 //! "Registered clients"; rules 9 and 17):
 //!
 //! - a JSON object of at most [`MAX_METADATA_BYTES`];
-//! - public clients only: `token_endpoint_auth_method` absent (read as
-//!   `none`, which the answer states) or `none`;
+//! - a registration is a public client only: `token_endpoint_auth_method`
+//!   absent (read as `none`, which the answer states) or `none`, and no
+//!   `jwks` or `jwks_uri`. A metadata document may also name
+//!   `private_key_jwt` ([`TokenEndpointAuth::PrivateKeyJwt`]) with a
+//!   `jwks_uri` on the document's own origin ([`is_same_origin_jwks_uri`]):
+//!   whoever serves the document serves its keys, so the keys can't say
+//!   more about the client than its document. `token_endpoint_auth_signing_alg`,
+//!   if named, is ES256, RS256 or `EdDSA`, and
+//!   `token_endpoint_auth_methods_supported`, if present, an array of
+//!   strings, of which only `none` matters (the client may also come
+//!   without an assertion, PKCE only). Inline `jwks` stays refused: a
+//!   document names its keys by URL;
 //! - `grant_types` `authorization_code` (required) and `refresh_token`
 //!   only, `response_types` `code` only. An extension grant type (an
 //!   absolute URI, RFC 6749 section 4.5, such as the
@@ -23,8 +33,9 @@
 //! - `client_uri`, `logo_uri`, `policy_uri`, `tos_uri`: https URLs, stored
 //!   and echoed, never fetched and never shown;
 //! - `scope`: only scopes of the allow-list; without one, all of it;
-//! - what WeldID would have to fetch, encrypt or trust (`jwks_uri`,
-//!   `request_uris`, `sector_identifier_uri`, logout URIs, encryption
+//! - what WeldID would have to fetch, encrypt or trust (`jwks` and
+//!   `jwks_uri` but as above, `request_uris`, `sector_identifier_uri`,
+//!   logout URIs, encryption
 //!   algorithms, software statements, `DPoP`, mutual TLS) is refused; anything else
 //!   unknown is ignored (RFC 7591 section 2), language-tagged names too;
 //! - a metadata document's `client_id` must equal its URL exactly, and it
@@ -115,6 +126,58 @@ impl ApplicationType {
     }
 }
 
+/// The algorithms of a client assertion (`private_key_jwt`): the ones
+/// WeldID verifies (discovery's
+/// `token_endpoint_auth_signing_alg_values_supported`), never `none` or HMAC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssertionAlg {
+    ES256,
+    RS256,
+    EdDSA,
+}
+
+impl AssertionAlg {
+    /// The JOSE `alg` value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AssertionAlg::ES256 => "ES256",
+            AssertionAlg::RS256 => "RS256",
+            AssertionAlg::EdDSA => "EdDSA",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<AssertionAlg> {
+        match value {
+            "ES256" => Some(AssertionAlg::ES256),
+            "RS256" => Some(AssertionAlg::RS256),
+            "EdDSA" => Some(AssertionAlg::EdDSA),
+            _ => None,
+        }
+    }
+}
+
+/// How the client authenticates at the token and revocation endpoints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenEndpointAuth {
+    /// `none`: a public client, whose codes PKCE protects. Every
+    /// registration, and a metadata document that names no other method.
+    None,
+    /// `private_key_jwt` (RFC 7523), a metadata document only: assertions
+    /// signed with a key of the JWK Set at `jwks_uri`.
+    PrivateKeyJwt {
+        /// An `https://` URL in canonical form on the document's own origin
+        /// ([`is_same_origin_jwks_uri`]).
+        jwks_uri: String,
+        /// `token_endpoint_auth_signing_alg`: when named, the only algorithm
+        /// its assertions may use.
+        signing_alg: Option<AssertionAlg>,
+        /// `none` is in `token_endpoint_auth_methods_supported`: a request
+        /// without an assertion is a public client's PKCE-only exchange.
+        /// Without it, every token and revocation request needs one.
+        none_supported: bool,
+    },
+}
+
 /// Checked metadata, ready to register or to build a client from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientMetadata {
@@ -134,19 +197,14 @@ pub struct ClientMetadata {
     pub tos_uri: Option<String>,
     pub software_id: Option<String>,
     pub software_version: Option<String>,
+    /// Always [`TokenEndpointAuth::None`] for a registration.
+    pub token_endpoint_auth: TokenEndpointAuth,
 }
 
 /// Members whose presence is refused: WeldID would have to fetch, encrypt
-/// or trust something it doesn't.
+/// or trust something it doesn't. (`jwks` and `jwks_uri`:
+/// [`token_endpoint_auth`].)
 const REFUSED: &[(&str, &str)] = &[
-    (
-        "jwks",
-        "jwks is not supported: only public clients can register.",
-    ),
-    (
-        "jwks_uri",
-        "jwks_uri is not supported: only public clients can register.",
-    ),
     (
         "sector_identifier_uri",
         "sector_identifier_uri is not supported.",
@@ -427,6 +485,77 @@ fn scopes(map: &Map<String, Value>, allowed: &[String]) -> Result<Vec<String>, M
     Ok(scopes)
 }
 
+/// How the client authenticates (see the module docs): a registration is
+/// public; a metadata document is public or names `private_key_jwt` with a
+/// `jwks_uri` on its own origin. Inline `jwks` is refused for both.
+fn token_endpoint_auth(
+    map: &Map<String, Value>,
+    source: Source<'_>,
+) -> Result<TokenEndpointAuth, MetadataError> {
+    const METHODS: &str = "token_endpoint_auth_method must be none or private_key_jwt.";
+    const JWKS_URI: &str =
+        "private_key_jwt needs a jwks_uri: an https URL on the document's own origin.";
+    const SIGNING_ALG: &str = "token_endpoint_auth_signing_alg must be ES256, RS256 or EdDSA.";
+    let Source::Document { url } = source else {
+        if member(map, "jwks").is_some() {
+            return Err(invalid(
+                "jwks is not supported: only public clients can register.",
+            ));
+        }
+        if member(map, "jwks_uri").is_some() {
+            return Err(invalid(
+                "jwks_uri is not supported: only public clients can register.",
+            ));
+        }
+        return match text(
+            map,
+            "token_endpoint_auth_method",
+            "token_endpoint_auth_method must be none.",
+        )? {
+            None | Some("none") => Ok(TokenEndpointAuth::None),
+            Some(_) => Err(invalid(
+                "Only public clients can register: token_endpoint_auth_method must be none.",
+            )),
+        };
+    };
+    if member(map, "jwks").is_some() {
+        return Err(invalid(
+            "jwks is not supported: a metadata document names its keys with jwks_uri.",
+        ));
+    }
+    match text(map, "token_endpoint_auth_method", METHODS)? {
+        None | Some("none") => {
+            if member(map, "jwks_uri").is_some() {
+                return Err(invalid(
+                    "jwks_uri is only for token_endpoint_auth_method private_key_jwt.",
+                ));
+            }
+            Ok(TokenEndpointAuth::None)
+        }
+        Some("private_key_jwt") => {
+            let jwks_uri = text(map, "jwks_uri", JWKS_URI)?
+                .filter(|jwks_uri| is_same_origin_jwks_uri(jwks_uri, url))
+                .ok_or(invalid(JWKS_URI))?;
+            let signing_alg = match text(map, "token_endpoint_auth_signing_alg", SIGNING_ALG)? {
+                None => None,
+                Some(alg) => Some(AssertionAlg::parse(alg).ok_or(invalid(SIGNING_ALG))?),
+            };
+            let none_supported = strings(
+                map,
+                "token_endpoint_auth_methods_supported",
+                "token_endpoint_auth_methods_supported must be an array of strings.",
+            )?
+            .is_some_and(|methods| methods.contains(&"none"));
+            Ok(TokenEndpointAuth::PrivateKeyJwt {
+                jwks_uri: jwks_uri.to_owned(),
+                signing_alg,
+                none_supported,
+            })
+        }
+        Some(_) => Err(invalid(METHODS)),
+    }
+}
+
 /// Parses and checks `bytes` (see the module docs). `allowed_scopes` is the
 /// registration's allow-list; `forbidden_origin` WeldID's own origin (`public_url`), which no
 /// redirect URI may name.
@@ -469,18 +598,7 @@ pub fn parse(
             ));
         }
     }
-    match text(
-        &map,
-        "token_endpoint_auth_method",
-        "token_endpoint_auth_method must be none.",
-    )? {
-        None | Some("none") => {}
-        Some(_) => {
-            return Err(invalid(
-                "Only public clients can register: token_endpoint_auth_method must be none.",
-            ));
-        }
-    }
+    let token_endpoint_auth = token_endpoint_auth(&map, source)?;
     if let Some(types) = strings(&map, "response_types", "response_types may hold code only.")?
         && types.iter().any(|value| *value != "code")
     {
@@ -534,6 +652,7 @@ pub fn parse(
             "software_version",
             "software_version must be 1 to 200 visible characters.",
         )?,
+        token_endpoint_auth,
     })
 }
 
@@ -570,6 +689,25 @@ pub fn is_metadata_document_url(client_id: &str) -> bool {
                 || segment.eq_ignore_ascii_case("%2e")
                 || segment.eq_ignore_ascii_case("%2e%2e")
         })
+}
+
+/// The `jwks_uri` of a metadata document whose client authenticates with
+/// `private_key_jwt`: a URL in the one form a client id may have
+/// ([`is_metadata_document_url`]: https, default port, a real path, no
+/// credentials, query, fragment or dot segments, canonical) on the same
+/// origin (scheme, host, port) as `client_id`, the document's URL. So the
+/// keys come from whoever serves the document, and naming a client id
+/// makes WeldID fetch from no other origin.
+pub fn is_same_origin_jwks_uri(jwks_uri: &str, client_id: &str) -> bool {
+    if !is_metadata_document_url(jwks_uri) {
+        return false;
+    }
+    match (Url::parse(jwks_uri), Url::parse(client_id)) {
+        (Ok(keys), Ok(document)) => {
+            document.scheme() == "https" && keys.origin() == document.origin()
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -672,6 +810,278 @@ mod tests {
             [GrantType::AuthorizationCode, GrantType::RefreshToken]
         );
         assert_eq!(metadata.scopes, allowed());
+        assert_eq!(metadata.token_endpoint_auth, TokenEndpointAuth::None);
+    }
+
+    const CHATGPT: &str = "https://chatgpt.com/oauth/client.json";
+
+    /// `ChatGPT`'s client ID metadata document, exactly as chatgpt.com
+    /// serves it (2026-11-25): `private_key_jwt` with its keys on its own
+    /// origin, `none` supported too.
+    fn chatgpt_document() -> Value {
+        json!({
+            "client_id": CHATGPT,
+            "client_uri": "https://chatgpt.com/",
+            "client_name": "ChatGPT",
+            "logo_uri": "https://persistent.oaistatic.com/sonic/misc/openai-logo.png",
+            "redirect_uris": ["https://chatgpt.com/connector_platform_oauth_redirect"],
+            "token_endpoint_auth_method": "private_key_jwt",
+            "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+            "token_endpoint_auth_signing_alg": "RS256",
+            "jwks_uri": "https://chatgpt.com/oauth/jwks.json",
+            "grant_types": [
+                "authorization_code",
+                "refresh_token",
+                "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            ],
+            "response_types": ["code"],
+        })
+    }
+
+    fn document(url: &str, doc: &Value) -> Result<ClientMetadata, MetadataError> {
+        parse(
+            doc.to_string().as_bytes(),
+            Source::Document { url },
+            &allowed(),
+            Some("https://auth.example.com"),
+        )
+    }
+
+    #[test]
+    fn chatgpts_metadata_document() {
+        let metadata = document(CHATGPT, &chatgpt_document()).unwrap();
+        assert_eq!(metadata.client_name, "ChatGPT");
+        assert_eq!(
+            metadata.redirect_uris,
+            ["https://chatgpt.com/connector_platform_oauth_redirect"]
+        );
+        assert_eq!(
+            metadata.grant_types,
+            [GrantType::AuthorizationCode, GrantType::RefreshToken]
+        );
+        assert_eq!(
+            metadata.token_endpoint_auth,
+            TokenEndpointAuth::PrivateKeyJwt {
+                jwks_uri: "https://chatgpt.com/oauth/jwks.json".to_owned(),
+                signing_alg: Some(AssertionAlg::RS256),
+                none_supported: true,
+            }
+        );
+        assert_eq!(
+            metadata.logo_uri.as_deref(),
+            Some("https://persistent.oaistatic.com/sonic/misc/openai-logo.png")
+        );
+
+        // The callback-specific variant: the same shape under the callback's
+        // own path.
+        let url = "https://chatgpt.com/oauth/cb_6f1d2a/client.json";
+        let mut variant = chatgpt_document();
+        variant["client_id"] = json!(url);
+        variant["redirect_uris"] = json!(["https://chatgpt.com/connector/oauth/cb_6f1d2a"]);
+        let metadata = document(url, &variant).unwrap();
+        assert_eq!(
+            metadata.redirect_uris,
+            ["https://chatgpt.com/connector/oauth/cb_6f1d2a"]
+        );
+        assert!(matches!(
+            metadata.token_endpoint_auth,
+            TokenEndpointAuth::PrivateKeyJwt {
+                none_supported: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn private_key_jwt_documents_name_their_keys_on_their_own_origin() {
+        let refused = |doc: &Value| {
+            let error = document(CHATGPT, doc).unwrap_err();
+            assert_eq!(error.code(), "invalid_client_metadata", "{doc}");
+        };
+        for jwks_uri in [
+            json!("https://evil.example/oauth/jwks.json"),
+            json!("https://keys.chatgpt.com/oauth/jwks.json"),
+            json!("https://chatgpt.com.evil.example/oauth/jwks.json"),
+            json!("http://chatgpt.com/oauth/jwks.json"),
+            json!("https://chatgpt.com:8443/oauth/jwks.json"),
+            json!("https://user@chatgpt.com/oauth/jwks.json"),
+            json!("https://chatgpt.com/oauth/jwks.json?v=2"),
+            json!("https://chatgpt.com/oauth/jwks.json#keys"),
+            json!("https://chatgpt.com/oauth/../jwks.json"),
+            json!("https://chatgpt.com/oauth/%2e%2e/jwks.json"),
+            json!("https://CHATGPT.com/oauth/jwks.json"),
+            json!("https://chatgpt.com/"),
+            json!("https://chatgpt.com"),
+            json!("/oauth/jwks.json"),
+            json!(["https://chatgpt.com/oauth/jwks.json"]),
+            json!(7),
+        ] {
+            let mut doc = chatgpt_document();
+            doc["jwks_uri"] = jwks_uri;
+            refused(&doc);
+        }
+        // private_key_jwt without a jwks_uri, and inline keys (with or
+        // without a jwks_uri).
+        let mut without = chatgpt_document();
+        without.as_object_mut().unwrap().remove("jwks_uri");
+        refused(&without);
+        let mut inline = without.clone();
+        inline["jwks"] = json!({"keys": []});
+        refused(&inline);
+        let mut both = chatgpt_document();
+        both["jwks"] = json!({"keys": []});
+        refused(&both);
+        // Only the assertion algorithms WeldID verifies.
+        for alg in [
+            json!("HS256"),
+            json!("none"),
+            json!("PS256"),
+            json!("rs256"),
+            json!(["RS256"]),
+        ] {
+            let mut doc = chatgpt_document();
+            doc["token_endpoint_auth_signing_alg"] = alg;
+            refused(&doc);
+        }
+        for methods in [
+            json!("none private_key_jwt"),
+            json!(["none", 1]),
+            json!({"none": true}),
+        ] {
+            let mut doc = chatgpt_document();
+            doc["token_endpoint_auth_methods_supported"] = methods;
+            refused(&doc);
+        }
+        // Keys belong to private_key_jwt only; secrets and other methods are
+        // refused.
+        for method in [
+            json!("none"),
+            json!("client_secret_basic"),
+            json!("client_secret_post"),
+            json!("tls_client_auth"),
+        ] {
+            let mut doc = chatgpt_document();
+            doc["token_endpoint_auth_method"] = method;
+            refused(&doc);
+        }
+        let mut public = chatgpt_document();
+        public
+            .as_object_mut()
+            .unwrap()
+            .remove("token_endpoint_auth_method");
+        refused(&public);
+    }
+
+    #[test]
+    fn private_key_jwt_documents_may_leave_out_the_optional_members() {
+        let mut doc = chatgpt_document();
+        let map = doc.as_object_mut().unwrap();
+        map.remove("token_endpoint_auth_signing_alg");
+        map.remove("token_endpoint_auth_methods_supported");
+        assert_eq!(
+            document(CHATGPT, &doc).unwrap().token_endpoint_auth,
+            TokenEndpointAuth::PrivateKeyJwt {
+                jwks_uri: "https://chatgpt.com/oauth/jwks.json".to_owned(),
+                signing_alg: None,
+                none_supported: false,
+            }
+        );
+        // Without `none` among the methods, every request needs an
+        // assertion; other methods listed don't matter.
+        doc["token_endpoint_auth_methods_supported"] =
+            json!(["private_key_jwt", "client_secret_basic"]);
+        doc["token_endpoint_auth_signing_alg"] = json!("EdDSA");
+        assert_eq!(
+            document(CHATGPT, &doc).unwrap().token_endpoint_auth,
+            TokenEndpointAuth::PrivateKeyJwt {
+                jwks_uri: "https://chatgpt.com/oauth/jwks.json".to_owned(),
+                signing_alg: Some(AssertionAlg::EdDSA),
+                none_supported: false,
+            }
+        );
+    }
+
+    /// A registration has no origin to tie keys to: everything a
+    /// `private_key_jwt` document may say is refused there, as before.
+    #[test]
+    fn registrations_never_name_keys() {
+        let mut chatgpt = chatgpt_document();
+        chatgpt.as_object_mut().unwrap().remove("client_id");
+        assert_eq!(
+            registration(&chatgpt).unwrap_err(),
+            MetadataError::InvalidClientMetadata(
+                "jwks_uri is not supported: only public clients can register."
+            )
+        );
+        chatgpt.as_object_mut().unwrap().remove("jwks_uri");
+        assert_eq!(
+            registration(&chatgpt).unwrap_err(),
+            MetadataError::InvalidClientMetadata(
+                "Only public clients can register: token_endpoint_auth_method must be none."
+            )
+        );
+        for (name, value) in [
+            ("jwks_uri", json!("https://claude.ai/oauth/jwks.json")),
+            ("jwks", json!({"keys": []})),
+            ("token_endpoint_auth_method", json!("private_key_jwt")),
+        ] {
+            assert_eq!(
+                registration(&with(name, value)).unwrap_err().code(),
+                "invalid_client_metadata",
+                "{name}"
+            );
+        }
+        // What only a document's private_key_jwt reads is ignored here, as
+        // any unknown member.
+        let metadata =
+            registration(&with("token_endpoint_auth_signing_alg", json!("HS256"))).unwrap();
+        assert_eq!(metadata.token_endpoint_auth, TokenEndpointAuth::None);
+        registration(&with(
+            "token_endpoint_auth_methods_supported",
+            json!(["none", "private_key_jwt"]),
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn same_origin_jwks_uris() {
+        for (jwks_uri, client_id) in [
+            (
+                "https://chatgpt.com/oauth/jwks.json",
+                "https://chatgpt.com/oauth/client.json",
+            ),
+            (
+                "https://chatgpt.com/jwks",
+                "https://chatgpt.com/oauth/cb_1/client.json",
+            ),
+            (
+                "https://203.0.113.9/keys",
+                "https://203.0.113.9/client.json",
+            ),
+        ] {
+            assert!(is_same_origin_jwks_uri(jwks_uri, client_id), "{jwks_uri}");
+        }
+        for (jwks_uri, client_id) in [
+            (
+                "https://openai.com/oauth/jwks.json",
+                "https://chatgpt.com/oauth/client.json",
+            ),
+            (
+                "https://auth.chatgpt.com/jwks.json",
+                "https://chatgpt.com/oauth/client.json",
+            ),
+            (
+                "https://chatgpt.com/jwks.json",
+                "https://auth.chatgpt.com/client.json",
+            ),
+            (
+                "https://chatgpt.com/jwks.json",
+                "http://chatgpt.com/client.json",
+            ),
+            ("https://chatgpt.com/jwks.json", "not a url"),
+        ] {
+            assert!(!is_same_origin_jwks_uri(jwks_uri, client_id), "{jwks_uri}");
+        }
     }
 
     #[test]

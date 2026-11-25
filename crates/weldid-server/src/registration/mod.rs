@@ -7,7 +7,11 @@
 //! staff issuer never takes them ([`Config::registration_of`]). A client
 //! learned this way is always public (PKCE S256, no secret), has only the
 //! code and refresh grants, at most the configured scopes and audience,
-//! and is never first-party: everyone it signs in is asked for consent.
+//! and is never first-party: everyone it signs in is asked for consent. A
+//! metadata document may also declare `private_key_jwt` with its keys at a
+//! `jwks_uri` on its own origin ([`jwks`]): its assertions are then checked
+//! like a config client's, and it comes without one only when its document
+//! lists `none` too.
 //!
 //! [`resolve_client`] is the one lookup of a client by id, for every route
 //! that takes one: the config's clients first, then (on an issuer that
@@ -16,18 +20,22 @@
 //!
 //! [`Config::registration_of`]: weldid_core::config::Config::registration_of
 
+pub mod jwks;
 pub mod metadata;
 pub mod register;
 
 use std::sync::Arc;
 
+use jsonwebtoken::Algorithm;
 use weldid_core::Issuer;
-use weldid_core::client_metadata::{ClientMetadata, is_metadata_document_url};
+use weldid_core::client_metadata::{
+    AssertionAlg, ClientMetadata, TokenEndpointAuth, is_metadata_document_url,
+};
 use weldid_core::config::{ClientConfig, ClientKind, GrantType, IdTokenAlg, RegistrationConfig};
 use weldid_core::ids::RegisteredClientId;
 use weldid_store::registered_clients::RegisteredClient;
 
-use crate::clients::{Client, ClientSource};
+use crate::clients::{Client, ClientSource, RemoteKeys};
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -141,12 +149,14 @@ pub fn registered_client(row: &RegisteredClient, registration: &RegistrationConf
 }
 
 /// A metadata document's client as the server uses it; `url` is its id.
+/// Public like every runtime client; with `private_key_jwt`, it also
+/// carries where its keys are.
 pub fn document_client(
     url: &str,
     metadata: &ClientMetadata,
     registration: &RegistrationConfig,
 ) -> Client {
-    Client::dynamic(
+    let client = Client::dynamic(
         runtime_config(
             url.to_owned(),
             metadata.client_name.clone(),
@@ -157,7 +167,28 @@ pub fn document_client(
             registration,
         ),
         ClientSource::MetadataDocument,
-    )
+    );
+    match &metadata.token_endpoint_auth {
+        TokenEndpointAuth::None => client,
+        TokenEndpointAuth::PrivateKeyJwt {
+            jwks_uri,
+            signing_alg,
+            none_supported,
+        } => client.with_remote_keys(RemoteKeys {
+            jwks_uri: jwks_uri.clone(),
+            alg: signing_alg.map(assertion_algorithm),
+            none_supported: *none_supported,
+        }),
+    }
+}
+
+/// The JWS algorithm of an assertion algorithm a document names.
+fn assertion_algorithm(alg: AssertionAlg) -> Algorithm {
+    match alg {
+        AssertionAlg::ES256 => Algorithm::ES256,
+        AssertionAlg::RS256 => Algorithm::RS256,
+        AssertionAlg::EdDSA => Algorithm::EdDSA,
+    }
 }
 
 /// WeldID's own origin (`public_url`), which no runtime client may

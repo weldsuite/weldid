@@ -19,9 +19,11 @@ WeldID is written in Rust and licensed under AGPL-3.0-only.
   SSO over OIDC and SAML on a DNS-proven domain.
 - An **admin API** and event feed that WeldSuite's backend uses to look up and
   manage users.
-- **MCP clients** (Claude, Cursor, …): client ID metadata documents, dynamic
-  registration, consent, RFC 8707 resource indicators, and a tenant selection
-  step in which WeldSuite asks which workspace the connection is for.
+- **MCP clients** (Claude, ChatGPT, Cursor, …): client ID metadata documents
+  (with `private_key_jwt` keys on the document's own origin, as ChatGPT
+  uses), dynamic registration, consent, RFC 8707 resource indicators, and a
+  tenant selection step in which WeldSuite asks which workspace the
+  connection is for.
 
 ## What WeldID is not
 
