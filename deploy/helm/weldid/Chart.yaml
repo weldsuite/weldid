@@ -5,8 +5,8 @@ type: application
 # The release workflow (.github/workflows/release.yml) packages the chart with
 # the tag's version as both `version` and `appVersion`, so a chart installs
 # the image of the same version (image.tag defaults to appVersion).
-version: 0.1.0-alpha.3
-appVersion: "0.1.0-alpha.3"
+version: 0.1.0-alpha.4
+appVersion: "0.1.0-alpha.4"
 kubeVersion: ">=1.29.0-0"
 home: https://github.com/weldsuite/weldid
 sources:
