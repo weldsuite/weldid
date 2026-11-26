@@ -323,9 +323,13 @@ value instead (with a warning).
   signs in again at `P/login` (which replaces the session's factors), then
   `P/mfa`. A passkey used to sign in again is both at once. Without MFA, any
   factor meets them, as before. "Recent" (WeldID's own sensitive account
-  actions) still takes any factor: signing in again there replaces the
-  session's factors, so the second factor is asked for again anyway.
-  `auth_time` stays the latest proof.
+  actions) works the same way: where MFA is needed, only a second factor
+  inside the 10 minutes renews it, so the account page's current password
+  doesn't (a stolen session plus the password would otherwise add a passkey
+  or change the address). Account actions and linking send a session whose
+  second factor is too old to sign in again (`signin::complete::reauth_step`):
+  `P/mfa` without an auth request finds the old second factor enough and
+  would send the browser back. `auth_time` stays the latest proof.
 - amr: password → `pwd`, email code → `email`, TOTP → `otp`, passkey →
   `hwk` + `user`, recovery code → `rcv`, federated and SSO → `fed`; `mfa` is added when
   a second-factor kind (TOTP, recovery code) is proven together with a first
@@ -577,8 +581,14 @@ the pending authorization opens and `Federation::complete` redeems the code at
 that connection's IdP and validates the ID token against its issuer (exact),
 client id and the nonce (rule 7); (6) **the domain rule**: the ID token has an
 `email`, the IdP vouches for it (`email_verified` literally `true`, or the
-connection has `trust_emails`, for IdPs such as Entra ID that send none), and
-its domain is a verified domain of **this** connection. A workspace's IdP
+connection has `trust_emails`, for IdPs such as Entra ID that send none: never
+against an explicit `false`, `FederatedIdentity::email_disputed`), the IdP is
+the authority for its domain (an issuer anyone can sign up to vouches as its
+owner does: Google's only for the Workspace domain `hd` names, Microsoft's
+personal accounts for none), and its domain is a verified domain of **this**
+connection. Pointing a connection at another IdP (issuer, client id, SAML
+entity id, a signing certificate it didn't list) puts its domains back to
+pending with new records (`admin::sso::changes_the_idp`). A workspace's IdP
 therefore never creates, links or signs in an address of another domain.
 
 **Outcome.** The account is found by the IdP's (`iss`, `sub`) under the
@@ -818,7 +828,15 @@ redirect host than the request's, or `prompt=consent` → a 303 to
 `P/consent?ar=` (with `prompt=none`: `consent_required` at the redirect URI).
 The host is part of what was allowed: a registered or metadata-document client
 lists redirect URIs on any hosts, so consent shown for one host never sends a
-code to another without asking.
+code to another without asking. Such a client's errors at `P/oauth/authorize`
+(validation, `login_required`, `consent_required`, …) go to its redirect URI
+only once the signed-in person has a grant for it on that host; before, the
+error page (RFC 9700 section 4.11.2: an open redirect otherwise). A custom
+scheme (a mobile app's `weldhr://sso-callback`) gets a code only after the
+person did something in that very request: a factor proven since the auth
+request was made, or the consent page, first-party clients included (RFC 8252
+section 8.6: any app on the device can claim the scheme). The page names the
+scheme as the redirect's place and says it's an app on this device.
 
 `GET P/consent` shows, for a session that passes the assessment for that auth
 request (else `finish` decides): the client's name with its initials (no logo is
