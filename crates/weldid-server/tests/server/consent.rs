@@ -5,16 +5,87 @@
 //! and 12.
 
 use http::StatusCode;
+use serde_json::json;
 use weldid_core::ids::GrantId;
 use weldid_server::testing::{TestApp, pkce_pair};
 
 use crate::consent_support::{
     P, PARTNER, PARTNER_NAME, PARTNER_REDIRECT, app, code_with_consent, consent_page, decide,
-    tokens,
+    register, tokens,
 };
 use crate::oidc_support::{
     AuthorizeRequest, assert_oauth_error, authorize, code_for, refresh_public,
 };
+
+/// A registered client names its own redirect URIs, on any hosts. Consent
+/// given on a page that showed one host doesn't let the client take a code
+/// to another without asking: consent phishing with a well-known app's
+/// name and redirect, then `prompt=none` to the client's own host.
+#[tokio::test]
+async fn consent_covers_the_redirect_host_it_showed() {
+    const SHOWN: &str = "https://assistant.example/api/mcp/auth_callback";
+    const OTHER: &str = "https://elsewhere.example/callback";
+    let app = app().await;
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let mut browser = app.client();
+    app.sign_in_as(&mut browser, P, &ada).await;
+    let registered = register(
+        &mut browser,
+        P,
+        &json!({
+            "client_name": "Assistant",
+            "redirect_uris": [SHOWN, OTHER],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "none",
+            "scope": "openid email offline_access",
+        }),
+    )
+    .await;
+    assert_eq!(
+        registered.status,
+        StatusCode::CREATED,
+        "{}",
+        registered.text()
+    );
+    let client_id = registered.json()["client_id"].as_str().unwrap().to_owned();
+    code_with_consent(&mut browser, &client_id, SHOWN, "openid email").await;
+
+    // The same scopes, to the other host, without a page: refused.
+    let (_, challenge) = pkce_pair();
+    let silent = AuthorizeRequest::new(P, &client_id, OTHER)
+        .scope("openid email")
+        .challenge(&challenge)
+        .with("prompt", "none");
+    let response = authorize(&mut browser, &silent).await;
+    assert!(
+        response.location_param("code").is_none(),
+        "{:?}",
+        response.location()
+    );
+    assert_eq!(
+        response.location_param("error").as_deref(),
+        Some("consent_required")
+    );
+    // Without prompt=none, the person is asked, and sees the other host.
+    let (_, challenge) = pkce_pair();
+    let asked = AuthorizeRequest::new(P, &client_id, OTHER)
+        .scope("openid email")
+        .challenge(&challenge);
+    let page = {
+        let response = authorize(&mut browser, &asked).await;
+        consent_page(&mut browser, &response).await
+    };
+    assert!(page.text().contains("elsewhere.example"), "{}", page.text());
+
+    // The host the person did see still needs no page.
+    let (_, challenge) = pkce_pair();
+    let again = AuthorizeRequest::new(P, &client_id, SHOWN)
+        .scope("openid email")
+        .challenge(&challenge);
+    code_for(&mut browser, &again, &P.url(TestApp::PUBLIC_URL)).await;
+}
 
 #[tokio::test]
 async fn consent_is_asked_once_then_remembered() {

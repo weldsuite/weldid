@@ -120,7 +120,12 @@ fn has_prompt(auth_request: &AuthRequest, value: &str) -> bool {
 /// unless a tenant was already chosen for this request and user (the tenant
 /// selection step only follows a passed consent check of this same
 /// request, so the person was asked); otherwise when no grant of `user_id`
-/// covers the request's scopes.
+/// covers the request's scopes for the redirect host the person was shown.
+///
+/// The host is part of what was consented to: a registered or
+/// metadata-document client chooses its own redirect URIs, on any origins,
+/// so consent shown for `claude.ai` must not let the same client take a
+/// code to another host without asking.
 pub async fn needs_consent(
     state: &AppState,
     issuer: Issuer,
@@ -138,7 +143,11 @@ pub async fn needs_consent(
         .store
         .find_client_grant(issuer, user_id, client.id())
         .await?;
-    Ok(!grant.is_some_and(|grant| grant.covers(&auth_request.scope)))
+    let host = redirect_host(&auth_request.redirect_uri);
+    Ok(
+        !grant
+            .is_some_and(|grant| grant.covers(&auth_request.scope) && grant.redirect_host == host),
+    )
 }
 
 /// The name the consent page shows for `client`: a config client's
