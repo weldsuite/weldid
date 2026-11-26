@@ -389,6 +389,17 @@ pub async fn bind_user(
     };
     let store = &state.store;
     let mut tx = store.begin().await?;
+    // A password check read the account before this transaction: bind only
+    // while the password is still the one it verified, the row locked, so a
+    // reset, change or claim made meanwhile isn't passed by a check that
+    // started before it (rule 4).
+    if factor == FactorKind::Password
+        && !store
+            .lock_user_if_password_is(&mut *tx, issuer, &user.id, user.password_hash.as_deref())
+            .await?
+    {
+        return Err(AppError::expired());
+    }
     let target = match &session.row.user_id {
         Some(other) if *other != user.id => {
             store

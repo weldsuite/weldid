@@ -281,20 +281,27 @@ pub async fn password(
     };
     counted.passed(&state).await;
 
+    // An upgraded hash replaces only the one just verified: a reset or
+    // change since then keeps its password, and the binding below refuses.
+    let mut user = user;
     if let Some(phc) = phc.as_deref()
         && state.passwords.needs_rehash(phc)
     {
         let rehashed = state.hash_password(&form.password).await?;
-        state
+        if state
             .store
-            .set_user_password(
+            .rehash_user_password(
                 state.store.pool(),
                 issuer,
                 &user.id,
-                Some(&rehashed),
-                user.password_changed_at.unwrap_or_else(|| state.now()),
+                phc,
+                &rehashed,
+                state.now(),
             )
-            .await?;
+            .await?
+        {
+            user.password_hash = Some(rehashed);
+        }
     }
     let known_device = is_known_device(&state, &user, &ctx).await?;
     let (_, response) = sign_in(&state, &ctx, &session, &step, &user, FactorKind::Password).await?;
