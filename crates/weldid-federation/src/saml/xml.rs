@@ -320,9 +320,8 @@ fn strict_declaration(content: &[u8]) -> bool {
         };
         allowed = &allowed[position + 1..];
         let after = after.trim_start_matches(WHITESPACE);
-        let quote = match after.chars().next() {
-            Some(quote @ ('"' | '\'')) => quote,
-            _ => return false,
+        let Some(quote @ ('"' | '\'')) = after.chars().next() else {
+            return false;
         };
         let Some((value, tail)) = after[1..].split_once(quote) else {
             return false;
@@ -411,7 +410,7 @@ mod tests {
         for good in [
             r#"<?xml version="1.0"?><r/>"#,
             r#"<?xml version="1.0" encoding="UTF-8"?><r/>"#,
-            r#"<?xml version='1.0' encoding='utf-8' standalone='yes'?><r/>"#,
+            "<?xml version='1.0' encoding='utf-8' standalone='yes'?><r/>",
             "<?xml version = \"1.0\"\n standalone=\"no\" ?><r/>",
         ] {
             assert!(parse(good).is_ok(), "{good}");
@@ -429,7 +428,7 @@ mod tests {
             r#"<?xml version="1.0" standalone="maybe"?><r/>"#,
             r#"<?xml version="1.0" other="x"?><r/>"#,
             r#"<?xml version="1.0"encoding="UTF-8"?><r/>"#,
-            r#"<?xml version=1.0?><r/>"#,
+            "<?xml version=1.0?><r/>",
             r#"<?xml version="1.0?><r/>"#,
             "<?xml?><r/>",
         ] {
