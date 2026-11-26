@@ -7,7 +7,10 @@
 //!    `redirect_uri` is one it registered (an exact match, a loopback port
 //!    aside): otherwise the error **page**, never a redirect (rule 9);
 //! 2. everything else is answered at the client's `redirect_uri` with
-//!    `error`, `error_description`, `state` and `iss` (RFC 9207): only
+//!    `error`, `error_description`, `state` and `iss` (RFC 9207), but for a
+//!    registered or metadata-document client only once the signed-in
+//!    person consented to it for that redirect host, and on the error page
+//!    before (RFC 9700 section 4.11.2: anyone owns those URIs): only
 //!    `response_type=code` and `response_mode=query`; `request`,
 //!    `request_uri` and `registration` aren't supported; PKCE S256 (required
 //!    of public clients always and of confidential clients unless
@@ -203,7 +206,8 @@ async fn authorize(state: &AppState, mut parts: Parts, params: &Params) -> Respo
         return AppError::invalid_client_page().into_response();
     };
 
-    // 2. From here on, errors go back to the client.
+    // 2. From here on, errors go back to the client, when its redirect URI
+    // can be trusted with them.
     let client_state = params
         .get("state")
         .filter(|value| value.len() <= MAX_STATE_LEN);
@@ -211,9 +215,42 @@ async fn authorize(state: &AppState, mut parts: Parts, params: &Params) -> Respo
         Ok(response) => response,
         Err(Refusal::Page(error)) => error.into_response(),
         Err(Refusal::Redirect(code, description)) => {
-            error_redirect(state, issuer, redirect_uri, code, description, client_state)
+            match may_send_errors_to(state, issuer, &mut parts, &client, redirect_uri).await {
+                Ok(true) => {
+                    error_redirect(state, issuer, redirect_uri, code, description, client_state)
+                }
+                Ok(false) => AppError::oauth(code, description).into_response(),
+                Err(error) => error.into_response(),
+            }
         }
     }
+}
+
+/// Whether an OAuth error may be sent to `redirect_uri` without the person
+/// having seen anything (RFC 9700 section 4.11.2): always for the
+/// operator's clients. A registered or metadata-document client's redirect
+/// URIs are anyone's, so only once the session's user consented to that
+/// client for that redirect host; otherwise the error page, or
+/// `/oauth/authorize` would send anyone's visitors anywhere from WeldID's
+/// own origin.
+async fn may_send_errors_to(
+    state: &AppState,
+    issuer: Issuer,
+    parts: &mut Parts,
+    client: &Client,
+    redirect_uri: &str,
+) -> Result<bool, AppError> {
+    if !client.source.is_self_described() {
+        return Ok(true);
+    }
+    let OptionalBrowserSession(session) =
+        OptionalBrowserSession::from_request_parts(parts, state).await?;
+    let session = session.filter(BrowserSession::is_signed_in);
+    let Some(user_id) = session.as_ref().and_then(BrowserSession::user_id) else {
+        return Ok(false);
+    };
+    crate::signin::consent::consented_to_redirect(state, issuer, client, user_id, redirect_uri)
+        .await
 }
 
 /// A 303 to the client's redirect URI with an OAuth error.

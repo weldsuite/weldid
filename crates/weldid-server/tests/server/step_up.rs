@@ -267,6 +267,42 @@ async fn a_fresh_password_next_to_an_old_passkey_is_asked_for_the_passkey_again(
     assert_eq!(claims["auth_time"], proven_at.unix_timestamp());
 }
 
+/// The password typed again on the account page renews no sensitive
+/// action of a session with a second factor: whoever stole the session and
+/// knows the password can't then change the address or add a passkey of
+/// their own without the app. Account actions send them to sign in again,
+/// which asks for the app.
+#[tokio::test]
+async fn a_password_typed_again_renews_no_sensitive_action() {
+    let app = TestApp::new().await;
+    let (secret, mut client) = signed_in_with_app(&app).await;
+    app.advance(Duration::minutes(30));
+    password_typed_on_the_account_page(&mut client).await;
+
+    client.get("/account").await;
+    let email = client
+        .post_form("/account/email", &[("new_email", "ada@new.example.com")])
+        .await;
+    assert_eq!(email.location(), Some("/login"), "{}", email.text());
+    client.get("/account/two-step").await;
+    let offered = options(&mut client, "/account/two-step/passkey/options", None).await;
+    assert_eq!(offered.status, StatusCode::FORBIDDEN, "{}", offered.text());
+
+    // Signing in again, with the app: the action goes through.
+    let again = password_login(&mut client, "", EMAIL, NEW_PASSWORD).await;
+    assert_eq!(again.location(), Some("/mfa"), "{}", again.text());
+    client.get("/mfa").await;
+    let done = client
+        .post_form("/mfa", &[("code", &code_now(&app, &secret))])
+        .await;
+    assert_eq!(done.location(), Some("/account"), "{}", done.text());
+    client.get("/account").await;
+    let changed = client
+        .post_form("/account/email", &[("new_email", "ada@new.example.com")])
+        .await;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.text());
+}
+
 #[tokio::test]
 async fn signing_in_again_with_the_passkey_is_the_whole_step_up() {
     let app = TestApp::new().await;

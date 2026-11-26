@@ -20,6 +20,9 @@ pub const PARTNER_REDIRECT: &str = "https://reports.acme.example/callback";
 /// The desktop app: public, a loopback redirect without a port.
 pub const DESKTOP: &str = "weldsuite-desktop";
 pub const DESKTOP_REDIRECT: &str = "http://127.0.0.1/callback";
+/// A first-party mobile app, signing in through its own URI scheme.
+pub const MOBILE: &str = "weldsuite-mobile";
+pub const MOBILE_REDIRECT: &str = "weldhr://sso-callback";
 /// The MCP server's URL, the one allowed resource indicator.
 pub const MCP_RESOURCE: &str = "https://mcp.example.com/";
 
@@ -45,6 +48,17 @@ id = "{DESKTOP}"
 name = "WeldSuite"
 kind = "public"
 redirect_uris = ["{DESKTOP_REDIRECT}"]
+grant_types = ["authorization_code", "refresh_token"]
+scopes = ["openid", "profile", "email", "offline_access"]
+audience = ["weldsuite-api"]
+first_party = true
+
+[[clients]]
+issuer = "platform"
+id = "{MOBILE}"
+name = "WeldSuite"
+kind = "public"
+redirect_uris = ["{MOBILE_REDIRECT}"]
 grant_types = ["authorization_code", "refresh_token"]
 scopes = ["openid", "profile", "email", "offline_access"]
 audience = ["weldsuite-api"]

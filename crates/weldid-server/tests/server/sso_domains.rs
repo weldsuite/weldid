@@ -10,8 +10,8 @@ use weldid_core::Issuer;
 use weldid_server::sso::dns::TxtAnswer;
 
 use crate::sso_support::{
-    ACME, GLOBEX, add_domain, admin_call, connect, connections_path, create_connection, publish,
-    sso_app, verify_domain,
+    ACME, GLOBEX, add_domain, admin_call, connect, connections_path, create_connection, email_step,
+    is_sso_page, patch_connection, publish, sso_app, verify_domain,
 };
 
 const P: Issuer = Issuer::Platform;
@@ -224,4 +224,56 @@ async fn a_pending_domain_verifies_by_itself_once_its_record_appears() {
         .await
         .unwrap();
     assert_eq!(status, "verified");
+}
+
+/// Pointing a connection at another IdP puts its domains back to pending
+/// with new records: whoever holds the admin credential can't re-point a
+/// verified domain at an IdP of their own and sign in as its people. The
+/// values the connection has, sent again, change nothing.
+#[tokio::test]
+async fn another_idp_proves_its_domains_again() {
+    let (idp, app) = sso_app().await;
+    let acme = connect(&app, &idp, ACME, "acme", "acme.com", json!({})).await;
+    let id = acme["id"].as_str().unwrap();
+
+    let same = patch_connection(
+        &app,
+        ACME,
+        id,
+        &json!({
+            "issuer": acme["issuer"],
+            "clientId": acme["clientId"],
+            "displayName": "Acme",
+        }),
+    )
+    .await;
+    assert_eq!(same.status, StatusCode::OK, "{}", same.text());
+    let before = same.json()["data"]["domains"][0].clone();
+    assert_eq!(before["status"], "verified");
+
+    let moved = patch_connection(&app, ACME, id, &json!({ "clientId": "someone-else" })).await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.text());
+    let after = moved.json()["data"]["domains"][0].clone();
+    assert_eq!(after["status"], "pending");
+    assert_eq!(after["verifiedAt"], serde_json::Value::Null);
+    assert_ne!(after["recordValue"], before["recordValue"]);
+
+    // Nothing routes there now, and the old record proves nothing.
+    let mut browser = app.client();
+    let page = email_step(&mut browser, "ada@acme.com").await;
+    assert!(!is_sso_page(&page));
+    let domain_id = after["id"].as_str().unwrap();
+    let checked = verify_domain(&app, ACME, id, domain_id).await;
+    assert_ne!(
+        checked.json()["data"]["status"],
+        "verified",
+        "{}",
+        checked.text()
+    );
+
+    // The new record does.
+    publish(&app, &after);
+    let checked = verify_domain(&app, ACME, id, domain_id).await;
+    assert_eq!(checked.status, StatusCode::OK, "{}", checked.text());
+    assert_eq!(checked.json()["data"]["status"], "verified");
 }

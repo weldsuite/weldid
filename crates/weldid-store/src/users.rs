@@ -261,6 +261,60 @@ impl Store {
         Ok(done.rows_affected() == 1)
     }
 
+    /// Replaces the password hash with an upgraded one of the same password
+    /// (a rehash at sign-in), only while it is still `old`: a reset or
+    /// change made since the password was checked keeps its password. An
+    /// account without a change time gets `at` as one.
+    pub async fn rehash_user_password<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        id: &UserId,
+        old: &str,
+        new: &str,
+        at: OffsetDateTime,
+    ) -> Result<bool> {
+        let done = sqlx::query(
+            "update users set password_hash = $4,
+                 password_changed_at = coalesce(password_changed_at, $5)
+             where id = $1 and issuer = $2 and deleted_at is null and password_hash = $3",
+        )
+        .bind(id.as_str())
+        .bind(issuer.as_str())
+        .bind(old)
+        .bind(new)
+        .bind(at)
+        .execute(ex)
+        .await?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Whether the user's password hash is still `expected` (`None`: no
+    /// password), the row locked until the transaction ends when it is. A
+    /// password check binds a session only while the password it verified
+    /// stands; a reset, change or claim then waits for that binding (and
+    /// signs it out) instead of passing it.
+    pub async fn lock_user_if_password_is<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        id: &UserId,
+        expected: Option<&str>,
+    ) -> Result<bool> {
+        let found: Option<i32> = sqlx::query_scalar(
+            "select 1 from users
+             where id = $1 and issuer = $2 and deleted_at is null
+               and password_hash is not distinct from $3
+             for update",
+        )
+        .bind(id.as_str())
+        .bind(issuer.as_str())
+        .bind(expected)
+        .fetch_optional(ex)
+        .await?;
+        Ok(found.is_some())
+    }
+
     /// Marks the email verified, but only while it is still
     /// `email_normalized` (the address the code went to). Keeps the first
     /// verification time. False when the user or the address doesn't match.

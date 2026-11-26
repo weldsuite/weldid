@@ -21,6 +21,11 @@
 //! `metadataUrl`; `saml.entityId` and `saml.acsUrl` are what to register
 //! at the IdP, and `saml.metadataUrl` serves them as SP metadata).
 //!
+//! Changing who the IdP is (another `issuer` or `clientId`, another SAML
+//! entity id, or a signing certificate the connection didn't list) puts its
+//! domains back to pending with new records to publish: their proof was for
+//! the IdP before. The values a connection has, sent again, change nothing.
+//!
 //! The client secret is write-only: a connection says `hasClientSecret`,
 //! never the secret. Every change appends an audit event (the client, the
 //! workspace, the connection, the names of the fields changed; never a
@@ -674,6 +679,10 @@ pub async fn update_connection(
     if change.is_empty() {
         return Ok(data(&connection_json(&state, &connection, &domains)));
     }
+    // Another IdP behind the connection: whoever holds this credential
+    // must not point verified domains at an IdP of their own and sign in as
+    // their people (THREAT-MODEL.md), so the domains are proven again.
+    let new_idp = changes_the_idp(&connection, &change);
     let changed: Vec<&str> = [
         ("displayName", change.display_name.is_some()),
         ("issuer", change.oidc_issuer.is_some()),
@@ -703,6 +712,26 @@ pub async fn update_connection(
         .await
         .map_err(AppError::from)?
         .ok_or_else(not_found)?;
+    let reset = if new_idp {
+        let mut reset = Vec::with_capacity(domains.len());
+        for domain in &domains {
+            let row = store
+                .reset_sso_domain(
+                    &mut *tx,
+                    ADMIN_ISSUER,
+                    &connection.id,
+                    &domain.id,
+                    &new_token(),
+                    now,
+                )
+                .await
+                .map_err(AppError::from)?;
+            reset.extend(row);
+        }
+        Some(reset)
+    } else {
+        None
+    };
     store
         .append_audit_event(
             &mut *tx,
@@ -715,6 +744,7 @@ pub async fn update_connection(
                     "changed": changed,
                     "enabled": updated.enabled,
                     "enforceSso": updated.enforce_sso,
+                    "domainsReset": reset.as_ref().map_or(0, Vec::len),
                 }),
                 now,
             ),
@@ -724,7 +754,29 @@ pub async fn update_connection(
     tx.commit()
         .await
         .map_err(|error| AppError::from(StoreError::from(error)))?;
+    let domains = reset.unwrap_or(domains);
     Ok(data(&connection_json(&state, &updated, &domains)))
+}
+
+/// Whether `change` swaps the identity provider behind `connection`:
+/// another OpenID Connect issuer or client id, another SAML entity id, or a
+/// signing certificate the connection didn't list (dropping one after a
+/// rollover is no new IdP). The values it has, sent again, are no change:
+/// a settings page may send every field on each save.
+fn changes_the_idp(connection: &SsoConnection, change: &SsoConnectionChange) -> bool {
+    let differs = |new: Option<&str>, old: Option<&str>| new.is_some_and(|new| old != Some(new));
+    differs(
+        change.oidc_issuer.as_deref(),
+        connection.oidc_issuer.as_deref(),
+    ) || differs(change.client_id.as_deref(), connection.client_id.as_deref())
+        || differs(
+            change.saml_idp_entity_id.as_deref(),
+            connection.saml_idp_entity_id.as_deref(),
+        )
+        || change.saml_certificates.as_ref().is_some_and(|new| {
+            new.iter()
+                .any(|certificate| !connection.saml_certificates().contains(certificate))
+        })
 }
 
 /// `DELETE …/connections/{id}`: 204. Its domains go with it, and so do the
@@ -931,5 +983,74 @@ pub async fn verify_domain(
             "changed_meanwhile",
             "The domain changed while it was checked. Try again.",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use time::OffsetDateTime;
+    use weldid_core::Issuer;
+
+    use super::*;
+
+    fn saml(certificates: &[&str]) -> SsoConnection {
+        SsoConnection {
+            id: SsoConnectionId::generate(),
+            issuer: Issuer::Platform,
+            tenant_ref: "ws_acme".to_owned(),
+            protocol: PROTOCOL_SAML.to_owned(),
+            display_name: "Acme".to_owned(),
+            oidc_issuer: None,
+            client_id: None,
+            client_secret_sealed: None,
+            scopes: String::new(),
+            trust_emails: false,
+            enabled: true,
+            enforce_sso: false,
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+            saml_idp_entity_id: Some("https://idp.acme.example".to_owned()),
+            saml_sso_url: Some("https://idp.acme.example/sso".to_owned()),
+            saml_certificates: Some(certificates.iter().map(|c| c.as_bytes().to_vec()).collect()),
+            saml_metadata_url: None,
+        }
+    }
+
+    /// A new entity id or a certificate the connection didn't list
+    /// is another IdP; the same values again, dropping a certificate after
+    /// a rollover, or another sign-on URL alone are not.
+    #[test]
+    fn a_new_entity_or_signing_certificate_is_a_new_idp() {
+        let connection = saml(&["old", "new"]);
+        let certificates = |list: &[&str]| SsoConnectionChange {
+            saml_certificates: Some(list.iter().map(|c| c.as_bytes().to_vec()).collect()),
+            ..SsoConnectionChange::default()
+        };
+        let entity = |id: &str| SsoConnectionChange {
+            saml_idp_entity_id: Some(id.to_owned()),
+            ..SsoConnectionChange::default()
+        };
+        assert!(!changes_the_idp(
+            &connection,
+            &certificates(&["old", "new"])
+        ));
+        assert!(!changes_the_idp(&connection, &certificates(&["new"])));
+        assert!(changes_the_idp(
+            &connection,
+            &certificates(&["new", "attacker"])
+        ));
+        assert!(!changes_the_idp(
+            &connection,
+            &entity("https://idp.acme.example")
+        ));
+        assert!(changes_the_idp(
+            &connection,
+            &entity("https://idp.attacker.example")
+        ));
+        let sign_on_url = SsoConnectionChange {
+            saml_sso_url: Some("https://elsewhere.example/sso".to_owned()),
+            ..SsoConnectionChange::default()
+        };
+        assert!(!changes_the_idp(&connection, &sign_on_url));
     }
 }

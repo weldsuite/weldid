@@ -99,17 +99,16 @@ async fn a_registered_client_signs_in_with_consent_pkce_and_refresh() {
         .unwrap();
     assert_eq!(row.client_name, "Claude Code");
 
-    // PKCE is required.
+    // PKCE is required; before consent the error is a page, not a
+    // redirect to a URI anyone could have registered.
     let ada = app
         .create_user(P, "ada@example.com", TestApp::PASSWORD)
         .await;
     app.sign_in_as(&mut browser, P, &ada).await;
     let request = AuthorizeRequest::new(P, &client_id, LOOPBACK).scope("openid");
     let response = authorize(&mut browser, &request).await;
-    assert_eq!(
-        response.location_param("error").as_deref(),
-        Some("invalid_request")
-    );
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    assert!(response.location().is_none(), "{:?}", response.location());
 
     // Any loopback port (RFC 8252 7.3); the page shows the host and says
     // the app named itself.
@@ -130,7 +129,7 @@ async fn a_registered_client_signs_in_with_consent_pkce_and_refresh() {
         text.contains("made by WeldSuite"),
         "not made by the install's owner"
     );
-    assert!(text.contains("on this computer"), "loopback warning");
+    assert!(text.contains("on this device"), "loopback warning");
     let response = decide(&mut browser, &page, "allow").await;
     assert!(response.location().unwrap().starts_with(redirect));
     let code = response.location_param("code").unwrap();

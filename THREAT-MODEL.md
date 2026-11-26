@@ -215,10 +215,13 @@ ARCHITECTURE § Admin API. Platform issuer only.
 | D | A runaway backend job hammers the API | Per-client rate limits on the token endpoint (once the client has authenticated) and on the admin API; page size limit on lists and the feed |
 | E | A token without the right scope, or for another audience, reaches a route | Scope checked per route; route inventory test (rule 12) |
 
-Residual: a stolen backend credential can delete users and revoke sessions.
-That is a denial of service on accounts, not a takeover: the API cannot set
-passwords, factors or verified emails. Rotate the key in the config to cut it
-off.
+Residual: a stolen backend credential can delete users and revoke sessions,
+and point a workspace's SSO connection at another IdP. That is a denial of
+service on accounts, not a takeover: the API cannot set passwords, factors
+or verified emails, and a connection pointed at another IdP (issuer, client
+id, SAML entity id, a signing certificate it didn't list) has its domains
+proven again by new DNS records before anyone signs in through it. Rotate
+the key in the config to cut it off.
 
 ### Federation (phase 3 social, phase 5 enterprise SSO)
 
@@ -267,7 +270,9 @@ issuer only, each mechanism off until the install turns it on.
 | | Threat | Counter |
 |---|---|---|
 | S | Consent phishing: a client registers as "WeldSuite" (or names itself so in a metadata document) and asks people to allow it | Every non-first-party client goes through the consent page, which shows the redirect URI's host prominently (the one thing an impostor can't fake: the code goes there), says that the app named itself and isn't made by the install's owner, and lists what it gets in plain words. Names are one line of visible characters (no zero-width or bidirectional tricks). No logo is fetched or shown (initials only; the CSP allows no outside images). The sign-in pages never show a self-described client's name. A grant covers the redirect host it was given for: a client that lists another host (or changes its metadata document) is asked again, so consent given on a page that showed a well-known app's host can't send a code to the client's own host (with `prompt=none`: `consent_required`) |
-| S | Loopback impersonation: any program on the person's computer can listen on 127.0.0.1 and claim to be a CLI client | The consent page says "an app on this computer" for loopback redirects and asks to continue only for something the person just started. Codes need the PKCE verifier of the app that started the request. Residual: see below |
+| S | App impersonation through a custom scheme: an app on the phone claims the scheme of one that isn't installed (`weldhr://`) and opens a sign-in with `prompt=none` and its own PKCE (RFC 8252 section 8.6) | A code goes to a custom scheme only after the person did something in that very request (signed in, or allowed it on the consent page, which names the scheme and says it's an app on this device): never silently from a browser signed in before, first-party clients included; `prompt=none` gets `consent_required`. Residual: someone who signs in, or allows the page, for an app they didn't start; the apps move to claimed https redirects (App Links, Universal Links) |
+| S | Open redirect: `/oauth/authorize` with a self-registered client's redirect URI and an invalid request bounces a visitor anywhere from WeldID's origin (RFC 9700 section 4.11.2) | Past the client and redirect check, a registered or metadata-document client gets errors at its redirect URI only once the signed-in person consented to it for that host; before, the error page |
+| S | Loopback impersonation: any program on the person's computer can listen on 127.0.0.1 and claim to be a CLI client | The consent page says "an app on this device" for loopback redirects and asks to continue only for something the person just started. Codes need the PKCE verifier of the app that started the request. Residual: see below |
 | S | A consent page shown for one request approves another (consent fixation), or another site posts "Allow" | The form carries a consent token: an HMAC under a master-key-derived key over the session, its CSRF token, the auth request, client, redirect URI and scopes; the POST is refused unless it matches the auth request it names. Plus the CSRF token, `Origin` check and `frame-ancestors 'none'` |
 | E | A registered client gets more than an MCP client needs: a secret, `client_credentials`, the implicit grant, admin scopes, the admin audience, the staff issuer | Public clients only (a metadata document's `private_key_jwt` only adds a way to prove its id at the token endpoint: no secret, grant, scope or audience comes with it, and its codes still need PKCE); the code and refresh grants only; scopes within `registration.platform.scopes` (which may never hold `weldid:*` or `roles`) and audience `registration.platform.audience` (never `weldid-admin`), both read again at every use; never first-party; the staff issuer has no registration at all (config, discovery, the route, the database `check`) |
 | T | A registered redirect URI sends codes somewhere unexpected: a custom scheme any app can claim, plain http, a wildcard, a fragment, WeldID itself | https or http to a loopback host only, exact strings (the loopback port aside, RFC 8252), no fragments, wildcards, credentials or custom schemes, never WeldID's own origin (rule 9) |
@@ -430,7 +435,12 @@ ARCHITECTURE § Signing keys, § Configuration.
   review covers this path specifically.
 - **SAML has no `email_verified`.** A SAML connection signs people in only
   when the workspace admin set `trustEmails`, which says the IdP's addresses
-  are its people's; the domain rule still applies.
+  are its people's; the domain rule still applies. For an OpenID Connect IdP,
+  `trustEmails` stands in only when it says nothing: an explicit
+  `email_verified: false` (a self-service profile at a Keycloak, Auth0 or
+  Okta tenant) is refused, and so is an address at a provider anyone can
+  sign up to (Google's issuer without a matching `hd`, Microsoft's personal
+  accounts).
 - **An IdP's metadata is the admin's statement.** WeldID doesn't check a
   signature on it, and fetches a metadata URL only when the admin asks (no
   automatic refresh): after a key rollover at the IdP, sign-ins fail until the

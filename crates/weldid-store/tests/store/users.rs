@@ -292,3 +292,66 @@ async fn writes_join_the_callers_transaction() {
         Some("$argon2id$rolled-back")
     );
 }
+
+/// A password check binds a session, and upgrades the hash, only over the
+/// hash it verified: a reset, change or claim made meanwhile wins.
+#[tokio::test]
+async fn a_password_check_holds_only_over_the_hash_it_verified() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let later = t0() + minutes(10);
+    assert!(
+        s.set_user_password(s.pool(), P, &ada.id, Some("$bcrypt$old"), later)
+            .await
+            .unwrap()
+    );
+
+    let mut tx = s.begin().await.unwrap();
+    assert!(
+        s.lock_user_if_password_is(&mut *tx, P, &ada.id, Some("$bcrypt$old"))
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+    for other in [Some("$bcrypt$other"), None] {
+        assert!(
+            !s.lock_user_if_password_is(s.pool(), P, &ada.id, other)
+                .await
+                .unwrap(),
+            "{other:?}"
+        );
+    }
+
+    // The upgrade replaces the verified hash only.
+    assert!(
+        s.rehash_user_password(s.pool(), P, &ada.id, "$bcrypt$old", "$argon2id$up", later)
+            .await
+            .unwrap()
+    );
+    let found = s.find_user_by_id(P, &ada.id).await.unwrap().unwrap();
+    assert_eq!(found.password_hash.as_deref(), Some("$argon2id$up"));
+    assert_eq!(found.password_changed_at, Some(later));
+    assert!(
+        !s.rehash_user_password(s.pool(), P, &ada.id, "$bcrypt$old", "$argon2id$x", later)
+            .await
+            .unwrap()
+    );
+
+    // Claimed (no password any more): only a check of no password matches.
+    assert!(
+        s.set_user_password(s.pool(), P, &ada.id, None, later)
+            .await
+            .unwrap()
+    );
+    assert!(
+        s.lock_user_if_password_is(s.pool(), P, &ada.id, None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !s.lock_user_if_password_is(s.pool(), P, &ada.id, Some("$argon2id$up"))
+            .await
+            .unwrap()
+    );
+}

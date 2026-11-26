@@ -44,7 +44,7 @@ use weldid_ui::Page;
 use crate::error::AppError;
 use crate::middleware::session::SignedIn;
 use crate::render::{PageCtx, RequestCtx, render_page};
-use crate::signin::complete::next_step;
+use crate::signin::complete::reauth_step;
 use crate::state::AppState;
 
 /// The issuer's account routes (the router carries the issuer).
@@ -113,7 +113,8 @@ pub fn show(
     )
 }
 
-/// `None` when the session proved a factor in the last 10 minutes; else
+/// `None` when the session proved a factor in the last 10 minutes (with
+/// MFA, a second factor: the password typed again renews nothing); else
 /// where to send the browser (sign in again, then back to `P/account`).
 pub async fn require_recent(
     state: &AppState,
@@ -124,7 +125,7 @@ pub async fn require_recent(
         .await?
     {
         Assessment::Satisfied { .. } => Ok(None),
-        other => Ok(Some(next_step(signed_in.session.issuer, &other, None))),
+        other => Ok(Some(reauth_step(signed_in.session.issuer, &other))),
     }
 }
 

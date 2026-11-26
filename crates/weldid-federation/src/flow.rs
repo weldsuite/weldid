@@ -19,7 +19,9 @@ use crate::error::{FederationError, OAuthErrorCode, Result};
 use crate::http::{HttpResponse, SafeHttpClient};
 use crate::id_token::{self, Checked, Expected};
 use crate::jwks::JwksCache;
-use crate::provider::{ProviderConfig, ProviderKind, WellKnownOrigins, is_loopback_host};
+use crate::provider::{
+    MICROSOFT_CONSUMERS_TENANT, ProviderConfig, ProviderKind, WellKnownOrigins, is_loopback_host,
+};
 
 /// How long the caller keeps a started sign-in: the state row expires this
 /// long after [`Federation::begin`] (rule 6).
@@ -132,6 +134,12 @@ pub struct FederatedIdentity {
     /// provider's literal `true`. Always false for Microsoft, and false when
     /// there is no email.
     pub email_verified: bool,
+    /// The provider says `email` isn't verified (`email_verified` false, or
+    /// the string `"false"`), or it isn't the authority for the address's
+    /// domain (`is_authority_for`: a consumer account at Google or
+    /// Microsoft). An SSO connection's `trustEmails` stands in only for a
+    /// provider that says nothing, never for this.
+    pub email_disputed: bool,
     pub name: Option<String>,
     pub given_name: Option<String>,
     pub family_name: Option<String>,
@@ -486,10 +494,12 @@ fn identity(
         .get("email")
         .and_then(Value::as_str)
         .and_then(email_text);
-    let email_verified = email.as_deref().is_some_and(|email| {
-        email_verified(&provider.kind, claims.get("email_verified"))
-            && is_authority_for(&provider.kind, email, claims.get("hd"))
-    });
+    let claim = claims.get("email_verified");
+    let authority = email
+        .as_deref()
+        .is_some_and(|email| is_authority_for(&provider.kind, email, claims.get("hd")));
+    let email_verified = authority && email_verified(&provider.kind, claim);
+    let email_disputed = email.is_some() && (!authority || says_unverified(claim));
     let text = |name: &str| {
         claims
             .get(name)
@@ -502,6 +512,7 @@ fn identity(
         subject: checked.subject,
         email,
         email_verified,
+        email_disputed,
         name: text("name"),
         given_name: text("given_name"),
         family_name: text("family_name"),
@@ -529,8 +540,12 @@ fn identity(
 /// - Google: its own consumer domains, or the Workspace domain it names in
 ///   `hd` when that is the address's domain.
 /// - Apple: its own domains and the private relay.
-/// - Others: as `email_verified` says (Microsoft never vouches; SSO
-///   connections have the domain rule).
+/// - An SSO connection's IdP (generic OIDC): its organisation's domains,
+///   which the domain rule checks, unless it is a provider anyone can sign
+///   up to. Google's issuer gets Google's rule, so only the Workspace
+///   accounts `hd` names; Microsoft's tenant of personal accounts is the
+///   authority for nothing (any address, proven once).
+/// - Microsoft (social): as `email_verified` says, which is never.
 ///
 /// An address the provider isn't the authority for is proven by a code to
 /// it, as an unverified one is.
@@ -539,18 +554,44 @@ fn is_authority_for(kind: &ProviderKind, email: &str, hd: Option<&Value>) -> boo
         .rsplit_once('@')
         .map(|(_, domain)| domain.to_ascii_lowercase())
         .unwrap_or_default();
+    let google = || {
+        matches!(domain.as_str(), "gmail.com" | "googlemail.com")
+            || hd
+                .and_then(Value::as_str)
+                .is_some_and(|hd| hd.eq_ignore_ascii_case(&domain))
+    };
     match kind {
-        ProviderKind::Google => {
-            matches!(domain.as_str(), "gmail.com" | "googlemail.com")
-                || hd
-                    .and_then(Value::as_str)
-                    .is_some_and(|hd| hd.eq_ignore_ascii_case(&domain))
-        }
+        ProviderKind::Google => google(),
         ProviderKind::Apple { .. } => matches!(
             domain.as_str(),
             "privaterelay.appleid.com" | "icloud.com" | "me.com" | "mac.com"
         ),
-        ProviderKind::Microsoft { .. } | ProviderKind::GenericOidc { .. } => true,
+        ProviderKind::Microsoft { .. } => true,
+        ProviderKind::GenericOidc { issuer } => {
+            let issuer = issuer.trim_end_matches('/');
+            if issuer.eq_ignore_ascii_case(GOOGLE_ISSUER)
+                || issuer.eq_ignore_ascii_case("accounts.google.com")
+            {
+                google()
+            } else {
+                !issuer.eq_ignore_ascii_case(&format!(
+                    "https://login.microsoftonline.com/{MICROSOFT_CONSUMERS_TENANT}/v2.0"
+                ))
+            }
+        }
+    }
+}
+
+/// Google's issuer (and an SSO connection's, when it points there).
+const GOOGLE_ISSUER: &str = "https://accounts.google.com";
+
+/// The provider's word that the address is not verified: a JSON `false`,
+/// or the string `"false"` (Apple has sent strings).
+fn says_unverified(claim: Option<&Value>) -> bool {
+    match claim {
+        Some(Value::Bool(verified)) => !*verified,
+        Some(Value::String(verified)) => verified.eq_ignore_ascii_case("false"),
+        _ => false,
     }
 }
 
@@ -697,6 +738,58 @@ mod tests {
                 expected,
                 "{provider} {email} {hosted:?}"
             );
+        }
+    }
+
+    /// An SSO connection pointed at a provider anyone can sign up to
+    /// doesn't vouch for its organisation's addresses: anyone with a
+    /// consumer Google account made with `ceo@corp.example` would get
+    /// `email_verified: true` with no `hd`.
+    #[test]
+    fn sso_issuers_anyone_can_join_vouch_only_as_their_owners_do() {
+        let generic = |issuer: &str| ProviderKind::GenericOidc {
+            issuer: issuer.to_owned(),
+        };
+        let corp = Some(json!("corp.example"));
+        let consumers =
+            format!("https://login.microsoftonline.com/{MICROSOFT_CONSUMERS_TENANT}/v2.0");
+        for (issuer, hosted, expected) in [
+            ("https://accounts.google.com", None, false),
+            ("https://accounts.google.com/", None, false),
+            ("accounts.google.com", None, false),
+            ("https://accounts.google.com", corp.clone(), true),
+            (consumers.as_str(), None, false),
+            (consumers.as_str(), corp.clone(), false),
+            (
+                "https://login.microsoftonline.com/0e2c4a4f-1111-2222-3333-444455556666/v2.0",
+                None,
+                true,
+            ),
+            ("https://idp.corp.example", None, true),
+        ] {
+            assert_eq!(
+                is_authority_for(&generic(issuer), "ceo@corp.example", hosted.as_ref()),
+                expected,
+                "{issuer} {hosted:?}"
+            );
+        }
+    }
+
+    /// Only an explicit "not verified" disputes the address; a missing or
+    /// unreadable claim says nothing.
+    #[test]
+    fn only_an_explicit_false_says_unverified() {
+        for (claim, unverified) in [
+            (Some(json!(false)), true),
+            (Some(json!("false")), true),
+            (Some(json!("FALSE")), true),
+            (Some(json!(true)), false),
+            (Some(json!("true")), false),
+            (Some(json!(null)), false),
+            (Some(json!(0)), false),
+            (None, false),
+        ] {
+            assert_eq!(says_unverified(claim.as_ref()), unverified, "{claim:?}");
         }
     }
 

@@ -6,12 +6,13 @@
 
 use http::StatusCode;
 use serde_json::json;
+use time::Duration;
 use weldid_core::ids::GrantId;
 use weldid_server::testing::{TestApp, pkce_pair};
 
 use crate::consent_support::{
-    P, PARTNER, PARTNER_NAME, PARTNER_REDIRECT, app, code_with_consent, consent_page, decide,
-    register, tokens,
+    MOBILE, MOBILE_REDIRECT, P, PARTNER, PARTNER_NAME, PARTNER_REDIRECT, app, code_with_consent,
+    consent_page, decide, register, tokens,
 };
 use crate::oidc_support::{
     AuthorizeRequest, assert_oauth_error, authorize, code_for, refresh_public,
@@ -52,22 +53,16 @@ async fn consent_covers_the_redirect_host_it_showed() {
     let client_id = registered.json()["client_id"].as_str().unwrap().to_owned();
     code_with_consent(&mut browser, &client_id, SHOWN, "openid email").await;
 
-    // The same scopes, to the other host, without a page: refused.
+    // The same scopes, to the other host, without a page: refused, and on
+    // WeldID's error page, since that host was never consented to.
     let (_, challenge) = pkce_pair();
     let silent = AuthorizeRequest::new(P, &client_id, OTHER)
         .scope("openid email")
         .challenge(&challenge)
         .with("prompt", "none");
     let response = authorize(&mut browser, &silent).await;
-    assert!(
-        response.location_param("code").is_none(),
-        "{:?}",
-        response.location()
-    );
-    assert_eq!(
-        response.location_param("error").as_deref(),
-        Some("consent_required")
-    );
+    assert!(response.location().is_none(), "{:?}", response.location());
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
     // Without prompt=none, the person is asked, and sees the other host.
     let (_, challenge) = pkce_pair();
     let asked = AuthorizeRequest::new(P, &client_id, OTHER)
@@ -85,6 +80,155 @@ async fn consent_covers_the_redirect_host_it_showed() {
         .scope("openid email")
         .challenge(&challenge);
     code_for(&mut browser, &again, &P.url(TestApp::PUBLIC_URL)).await;
+}
+
+/// An app's own URI scheme can be claimed by any app on the phone (RFC 8252
+/// section 8.6): even a first-party client's code goes there only after
+/// the person did something in this very request. A browser signed in
+/// before gets the page naming the app's scheme; `prompt=none` gets
+/// `consent_required`.
+#[tokio::test]
+async fn an_apps_own_scheme_gets_no_silent_code() {
+    let app = app().await;
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let mut browser = app.client();
+    app.sign_in_as(&mut browser, P, &ada).await;
+    app.advance(Duration::minutes(1));
+
+    let (_, challenge) = pkce_pair();
+    let silent = AuthorizeRequest::new(P, MOBILE, MOBILE_REDIRECT)
+        .scope("openid")
+        .challenge(&challenge)
+        .with("prompt", "none");
+    let response = authorize(&mut browser, &silent).await;
+    assert!(
+        response.location_param("code").is_none(),
+        "{:?}",
+        response.location()
+    );
+    assert_eq!(
+        response.location_param("error").as_deref(),
+        Some("consent_required")
+    );
+
+    let (_, challenge) = pkce_pair();
+    let asked = AuthorizeRequest::new(P, MOBILE, MOBILE_REDIRECT)
+        .scope("openid")
+        .challenge(&challenge);
+    let page = {
+        let response = authorize(&mut browser, &asked).await;
+        consent_page(&mut browser, &response).await
+    };
+    assert!(page.text().contains(MOBILE_REDIRECT), "{}", page.text());
+    assert!(page.text().contains("on this device"), "{}", page.text());
+    let allowed = decide(&mut browser, &page, "allow").await;
+    assert!(
+        allowed.location_param("code").is_some(),
+        "{:?}",
+        allowed.location()
+    );
+
+    // Signing in during the request is the interaction: no page.
+    let mut fresh = app.client();
+    let (_, challenge) = pkce_pair();
+    let request = AuthorizeRequest::new(P, MOBILE, MOBILE_REDIRECT)
+        .scope("openid")
+        .challenge(&challenge);
+    let start = authorize(&mut fresh, &request).await;
+    let login = start.location().unwrap().to_owned();
+    assert!(login.starts_with("/login?ar="), "{login}");
+    let ar = fresh.get(&login).await.form_field("ar").unwrap();
+    let methods = fresh
+        .post_form("/login", &[("email", "ada@example.com"), ("ar", &ar)])
+        .await;
+    let flow = methods.form_field("flow").unwrap();
+    let done = fresh
+        .post_form(
+            "/login/password",
+            &[("flow", &flow), ("password", TestApp::PASSWORD)],
+        )
+        .await;
+    assert!(
+        done.location()
+            .is_some_and(|location| location.starts_with(MOBILE_REDIRECT)),
+        "{:?} {}",
+        done.location(),
+        done.text()
+    );
+    assert!(done.location_param("code").is_some());
+}
+
+/// A registered client's redirect URIs are anyone's (RFC 9700 section
+/// 4.11.2): its errors stay on WeldID's error page until the signed-in
+/// person consented to it for that host. Otherwise `/oauth/authorize`
+/// sends anyone's visitors anywhere, from WeldID's own origin.
+#[tokio::test]
+async fn self_described_clients_get_errors_on_a_page_until_consented() {
+    const REDIRECT: &str = "https://example.com/cb";
+    let app = app().await;
+    let mut browser = app.client();
+    let registered = register(
+        &mut browser,
+        P,
+        &json!({
+            "client_name": "Anyone",
+            "redirect_uris": [REDIRECT],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "none",
+            "scope": "openid email offline_access",
+        }),
+    )
+    .await;
+    assert_eq!(
+        registered.status,
+        StatusCode::CREATED,
+        "{}",
+        registered.text()
+    );
+    let client_id = registered.json()["client_id"].as_str().unwrap().to_owned();
+    let (_, challenge) = pkce_pair();
+    let malformed = AuthorizeRequest::new(P, &client_id, REDIRECT).scope("openid");
+    let silent = AuthorizeRequest::new(P, &client_id, REDIRECT)
+        .scope("openid")
+        .challenge(&challenge)
+        .with("prompt", "none");
+
+    // Signed out, then signed in without consent: a page, never a redirect.
+    for response in [
+        authorize(&mut browser, &malformed).await,
+        authorize(&mut browser, &silent).await,
+    ] {
+        assert_eq!(response.status, StatusCode::BAD_REQUEST);
+        assert!(response.location().is_none(), "{:?}", response.location());
+    }
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    app.sign_in_as(&mut browser, P, &ada).await;
+    for response in [
+        authorize(&mut browser, &malformed).await,
+        authorize(&mut browser, &silent).await,
+    ] {
+        assert_eq!(response.status, StatusCode::BAD_REQUEST);
+        assert!(response.location().is_none(), "{:?}", response.location());
+    }
+
+    // Once the person allowed it for that host, errors go back to it.
+    code_with_consent(&mut browser, &client_id, REDIRECT, "openid").await;
+    let response = authorize(&mut browser, &malformed).await;
+    assert!(
+        response
+            .location()
+            .is_some_and(|location| location.starts_with(REDIRECT)),
+        "{:?}",
+        response.location()
+    );
+    assert_eq!(
+        response.location_param("error").as_deref(),
+        Some("invalid_request")
+    );
 }
 
 #[tokio::test]

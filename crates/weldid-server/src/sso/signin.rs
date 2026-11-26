@@ -436,9 +436,16 @@ async fn handle(
 }
 
 /// The address an SSO sign-in may use: the IdP asserted it, vouches for it
-/// (`email_verified`, or the connection trusts its emails), and its domain
-/// is a verified domain of **this** connection. Otherwise the reason of the
-/// refusal, and nothing is created, linked or signed in.
+/// (`email_verified`, or the connection trusts its emails and the IdP
+/// doesn't dispute it), and its domain is a verified domain of **this**
+/// connection. Otherwise the reason of the refusal, and nothing is created,
+/// linked or signed in.
+///
+/// `trustEmails` is for an IdP that says nothing (Entra ID sends no
+/// `email_verified`). It never overrides an explicit "not verified", which a
+/// self-service profile at a Keycloak, Auth0 or Okta tenant can produce for
+/// anyone's address, nor a provider anyone can sign up to (Google's issuer
+/// without a matching `hd`, Microsoft's personal accounts).
 pub(super) async fn domain_rule(
     state: &AppState,
     connection: &SsoConnection,
@@ -451,7 +458,7 @@ pub(super) async fn domain_rule(
     let Some(email) = email else {
         return Ok(Err("no_email"));
     };
-    if !(identity.email_verified || connection.trust_emails) {
+    if !(identity.email_verified || (connection.trust_emails && !identity.email_disputed)) {
         return Ok(Err("email_not_verified"));
     }
     if !state
