@@ -608,6 +608,35 @@ impl Store {
         Ok(done.rows_affected() == 1)
     }
 
+    /// Puts a domain of the connection back to pending with a new `token`,
+    /// as if just added: the identity provider behind the connection
+    /// changed, and the proof was for the one before.
+    pub async fn reset_sso_domain<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        connection_id: &SsoConnectionId,
+        id: &SsoDomainId,
+        token: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<SsoDomain>> {
+        let row = sqlx::query_as::<_, SsoDomain>(
+            "update sso_domains set status = 'pending', token = $4, last_check = null,
+                 checked_at = null, verified_at = null, failing_since = null,
+                 next_check_at = $5
+             where id = $1 and issuer = $2 and connection_id = $3
+             returning *",
+        )
+        .bind(id.as_str())
+        .bind(issuer.as_str())
+        .bind(connection_id.as_str())
+        .bind(token)
+        .bind(now)
+        .fetch_optional(ex)
+        .await?;
+        Ok(row)
+    }
+
     /// Writes the result of a check, if the domain is still in the status
     /// `from` it was read in (a request and the job checking at once: one
     /// wins, the other changes nothing). `StoreError::Conflict` with
