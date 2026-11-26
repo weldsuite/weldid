@@ -171,8 +171,9 @@ pub const MAX_CLOCK_SKEW: Duration = Duration::seconds(60);
 ///    answer is `NeedSecondFactor` (or `NeedEnrollment` when the user has
 ///    none set up any more), so the person proves just that; when nothing is
 ///    recent enough, `NeedReauth`. Without MFA, any factor meets them. A
-///    sensitive action needs any factor within the window (else
-///    `NeedReauth`).
+///    sensitive action's window works the same way: with MFA needed, a
+///    password typed again (the account page's current password) doesn't
+///    renew it, a second factor does.
 ///
 /// Only the latest proof of each kind counts, and proofs dated more than
 /// [`MAX_CLOCK_SKEW`] in the future are ignored.
@@ -235,7 +236,13 @@ pub fn assess(
     let proven_since = |since: OffsetDateTime, counts: &dyn Fn(FactorKind) -> bool| {
         latest.iter().any(|&(kind, at)| counts(kind) && at >= since)
     };
-    if let Some(since) = requirement.fresh_since(now) {
+    // The client's recency, then a sensitive action's window: with MFA
+    // needed, only a second-factor kind meets either.
+    let windows = [
+        requirement.fresh_since(now),
+        requirement.recent.map(|window| now - window),
+    ];
+    for since in windows.into_iter().flatten() {
         let met = if mfa_needed {
             proven_since(since, &|kind| kind.is_second_factor())
         } else {
@@ -250,12 +257,6 @@ pub fn assess(
                 Assessment::NeedReauth
             };
         }
-    }
-    if requirement
-        .recent
-        .is_some_and(|window| !proven_since(now - window, &|_| true))
-    {
-        return Assessment::NeedReauth;
     }
 
     let mut amr: Vec<String> = Vec::new();
@@ -951,12 +952,54 @@ mod tests {
     }
 
     #[test]
-    fn sensitive_actions_still_take_any_recent_factor() {
-        // WeldID's own account actions: the password again is enough.
-        assert!(
+    fn sensitive_actions_need_a_recent_second_factor_when_mfa_applies() {
+        // The password again (the account page's current password) is no
+        // second factor: whoever stole the session and knows the password
+        // would add their own passkey or change the address.
+        assert_eq!(
             assess(
                 &user(&[Totp]),
                 &[proof(Password, 180), proof(Totp, 179), proof(Password, 2)],
+                &OPTIONAL,
+                &Requirement::sensitive_action(),
+                NOW
+            ),
+            Assessment::NeedSecondFactor {
+                allowed: vec![Totp]
+            }
+        );
+        assert!(!may_enroll(
+            &user(&[Totp]),
+            &[proof(Password, 180), proof(Totp, 179), proof(Password, 2)],
+            &OPTIONAL,
+            NOW
+        ));
+        // A fresh code does; nothing recent at all is a new sign-in.
+        assert!(
+            assess(
+                &user(&[Totp]),
+                &[proof(Password, 180), proof(Totp, 3)],
+                &OPTIONAL,
+                &Requirement::sensitive_action(),
+                NOW
+            )
+            .is_satisfied()
+        );
+        assert_eq!(
+            assess(
+                &user(&[Totp]),
+                &[proof(Password, 180), proof(Totp, 179)],
+                &OPTIONAL,
+                &Requirement::sensitive_action(),
+                NOW
+            ),
+            Assessment::NeedReauth
+        );
+        // Without MFA, the password again is enough.
+        assert!(
+            assess(
+                &user(&[]),
+                &[proof(Password, 180), proof(Password, 2)],
                 &OPTIONAL,
                 &Requirement::sensitive_action(),
                 NOW
@@ -1493,8 +1536,15 @@ mod tests {
         context: &str,
     ) {
         let trusted = |factor: &&ProvenFactor| factor.at <= NOW + MAX_CLOCK_SKEW;
-        let window = client_window(requirement);
-        // A proof of a kind that `counts`, recent enough for the client.
+        // The client's window and a sensitive action's: the later one.
+        let window = [
+            client_window(requirement),
+            requirement.recent.map(|recent| NOW - recent),
+        ]
+        .into_iter()
+        .flatten()
+        .max();
+        // A proof of a kind that `counts`, recent enough.
         let fresh = |counts: &dyn Fn(FactorKind) -> bool| {
             window.is_some_and(|since| {
                 factors
@@ -1829,9 +1879,9 @@ mod tests {
                                 &factors,
                                 &result,
                             );
-                            // The client's recency with MFA needed is a step-up:
-                            // the second factor itself must be recent.
-                            let step_up = mfa_needed && requirement.recent.is_none();
+                            // Recency with MFA needed is a step-up: the
+                            // second factor itself must be recent.
+                            let step_up = mfa_needed;
                             let context = format!(
                                 "{kinds:?} {ages:?} {enrolled:?} {requirement:?} -> {result:?}"
                             );

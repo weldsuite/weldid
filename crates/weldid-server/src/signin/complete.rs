@@ -87,6 +87,19 @@ pub fn next_step(
     }
 }
 
+/// Where a sensitive account action sends a session that isn't recent
+/// enough (`Requirement::sensitive_action`): as [`next_step`], except that
+/// a second factor that is only too old means signing in again, which
+/// starts the session's factors afresh and then asks for the second one.
+/// `P/mfa` on its own judges with no window, finds the session's old
+/// second factor enough and would send the browser straight back.
+pub fn reauth_step(issuer: Issuer, assessment: &Assessment) -> Response {
+    match assessment {
+        Assessment::NeedSecondFactor { .. } => redirect_to_step(issuer, LOGIN_PATH, None),
+        other => next_step(issuer, other, None),
+    }
+}
+
 /// Finishes a sign-in step: re-reads the session's user, runs the
 /// assessment with what `auth_request` asks for ([`requirement_for`]), then
 ///

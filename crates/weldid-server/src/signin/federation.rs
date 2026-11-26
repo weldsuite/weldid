@@ -74,7 +74,7 @@ use weldid_store::flows::{FlowKind, NewFlow};
 use weldid_store::users::{NewUser, User};
 use weldid_ui::{ErrorAction, Errors, FederationConnect, FederationError, FederationVerify, Page};
 
-use super::complete::{LOGIN_PATH, next_step, redirect_to_step};
+use super::complete::{LOGIN_PATH, reauth_step, redirect_to_step};
 use super::login::{CodeForm, FlowForm};
 use super::{
     FLOW_LIFETIME, FlowSpec, Step, after_bind, check_code, clean_name, code_errors, code_minutes,
@@ -427,7 +427,7 @@ pub async fn start(
         .await?
         {
             Assessment::Satisfied { .. } => {}
-            other => return Ok(next_step(issuer, &other, None)),
+            other => return Ok(reauth_step(issuer, &other)),
         }
         (FederationPurpose::Link, None, Some(user.id))
     } else {
