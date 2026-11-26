@@ -52,22 +52,16 @@ async fn consent_covers_the_redirect_host_it_showed() {
     let client_id = registered.json()["client_id"].as_str().unwrap().to_owned();
     code_with_consent(&mut browser, &client_id, SHOWN, "openid email").await;
 
-    // The same scopes, to the other host, without a page: refused.
+    // The same scopes, to the other host, without a page: refused, and on
+    // WeldID's error page, since that host was never consented to.
     let (_, challenge) = pkce_pair();
     let silent = AuthorizeRequest::new(P, &client_id, OTHER)
         .scope("openid email")
         .challenge(&challenge)
         .with("prompt", "none");
     let response = authorize(&mut browser, &silent).await;
-    assert!(
-        response.location_param("code").is_none(),
-        "{:?}",
-        response.location()
-    );
-    assert_eq!(
-        response.location_param("error").as_deref(),
-        Some("consent_required")
-    );
+    assert!(response.location().is_none(), "{:?}", response.location());
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
     // Without prompt=none, the person is asked, and sees the other host.
     let (_, challenge) = pkce_pair();
     let asked = AuthorizeRequest::new(P, &client_id, OTHER)
@@ -85,6 +79,77 @@ async fn consent_covers_the_redirect_host_it_showed() {
         .scope("openid email")
         .challenge(&challenge);
     code_for(&mut browser, &again, &P.url(TestApp::PUBLIC_URL)).await;
+}
+
+/// A registered client's redirect URIs are anyone's (RFC 9700 section
+/// 4.11.2): its errors stay on WeldID's error page until the signed-in
+/// person consented to it for that host. Otherwise `/oauth/authorize`
+/// sends anyone's visitors anywhere, from WeldID's own origin.
+#[tokio::test]
+async fn self_described_clients_get_errors_on_a_page_until_consented() {
+    const REDIRECT: &str = "https://example.com/cb";
+    let app = app().await;
+    let mut browser = app.client();
+    let registered = register(
+        &mut browser,
+        P,
+        &json!({
+            "client_name": "Anyone",
+            "redirect_uris": [REDIRECT],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "none",
+            "scope": "openid email offline_access",
+        }),
+    )
+    .await;
+    assert_eq!(
+        registered.status,
+        StatusCode::CREATED,
+        "{}",
+        registered.text()
+    );
+    let client_id = registered.json()["client_id"].as_str().unwrap().to_owned();
+    let (_, challenge) = pkce_pair();
+    let malformed = AuthorizeRequest::new(P, &client_id, REDIRECT).scope("openid");
+    let silent = AuthorizeRequest::new(P, &client_id, REDIRECT)
+        .scope("openid")
+        .challenge(&challenge)
+        .with("prompt", "none");
+
+    // Signed out, then signed in without consent: a page, never a redirect.
+    for response in [
+        authorize(&mut browser, &malformed).await,
+        authorize(&mut browser, &silent).await,
+    ] {
+        assert_eq!(response.status, StatusCode::BAD_REQUEST);
+        assert!(response.location().is_none(), "{:?}", response.location());
+    }
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    app.sign_in_as(&mut browser, P, &ada).await;
+    for response in [
+        authorize(&mut browser, &malformed).await,
+        authorize(&mut browser, &silent).await,
+    ] {
+        assert_eq!(response.status, StatusCode::BAD_REQUEST);
+        assert!(response.location().is_none(), "{:?}", response.location());
+    }
+
+    // Once the person allowed it for that host, errors go back to it.
+    code_with_consent(&mut browser, &client_id, REDIRECT, "openid").await;
+    let response = authorize(&mut browser, &malformed).await;
+    assert!(
+        response
+            .location()
+            .is_some_and(|location| location.starts_with(REDIRECT)),
+        "{:?}",
+        response.location()
+    );
+    assert_eq!(
+        response.location_param("error").as_deref(),
+        Some("invalid_request")
+    );
 }
 
 #[tokio::test]

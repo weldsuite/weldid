@@ -34,6 +34,9 @@ use crate::tokens::{new_authorization_code, new_tenant_challenge};
 pub const AUTHORIZATION_CODE_LIFETIME: Duration = Duration::seconds(60);
 /// How long a tenant challenge works (never past its auth request).
 pub const TENANT_CHALLENGE_LIFETIME: Duration = Duration::minutes(10);
+/// `consent_required`'s description.
+const CONSENT_REQUIRED: &str =
+    "The user must allow this application, which can't be done without interaction.";
 
 /// What the assessment found: `Assessment::Satisfied` of the session's
 /// user.
@@ -117,7 +120,9 @@ enum Consent {
 /// still has this redirect URI (rule 16), and `satisfied` is about the
 /// session's own user. A client that isn't first-party needs the person's
 /// consent for the request's scopes: without it the browser goes to
-/// `P/consent` (`prompt=none`: `consent_required` at the redirect URI).
+/// `P/consent` (`prompt=none`: `consent_required` at the redirect URI, or
+/// on the error page for a registered or metadata-document client the
+/// person never allowed for that redirect host).
 /// Then, for a request that needs it, the tenant selection step: a tenant
 /// chosen for this user goes into the code; without one the browser goes to
 /// the selection page with a new challenge (`prompt=none`:
@@ -176,12 +181,29 @@ async fn ask_consent(
         return Ok(None);
     }
     if has_prompt(auth_request, "none") {
+        // A self-described client's redirect URI gets the error only once
+        // the person consented to it for that host (`oidc::authorize`).
+        if client.source.is_self_described()
+            && !crate::signin::consent::consented_to_redirect(
+                state,
+                issuer,
+                client,
+                &satisfied.user_id,
+                &auth_request.redirect_uri,
+            )
+            .await?
+        {
+            return Err(AppError::oauth(
+                OAuthCode::ConsentRequired,
+                CONSENT_REQUIRED,
+            ));
+        }
         return Ok(Some(error_location(
             state,
             issuer,
             &auth_request.redirect_uri,
             OAuthCode::ConsentRequired,
-            "The user must allow this application, which can't be done without interaction.",
+            CONSENT_REQUIRED,
             auth_request.state.as_deref(),
         )));
     }

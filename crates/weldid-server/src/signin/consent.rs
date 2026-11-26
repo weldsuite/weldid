@@ -150,6 +150,26 @@ pub async fn needs_consent(
     )
 }
 
+/// Whether `user_id` consented to `client` for `redirect_uri`'s host,
+/// whatever the scopes: an OAuth error may then go back there without a
+/// page first. A registered or metadata-document client's redirect URIs are
+/// anyone's, so before that consent its errors stay on WeldID's error page
+/// (RFC 9700 section 4.11.2).
+pub async fn consented_to_redirect(
+    state: &AppState,
+    issuer: Issuer,
+    client: &Client,
+    user_id: &UserId,
+    redirect_uri: &str,
+) -> Result<bool, AppError> {
+    let grant = state
+        .store
+        .find_client_grant(issuer, user_id, client.id())
+        .await?;
+    let host = redirect_host(redirect_uri);
+    Ok(grant.is_some_and(|grant| grant.redirect_host == host))
+}
+
 /// The name the consent page shows for `client`: a config client's
 /// configured name, a registered or metadata-document client's own
 /// `client_name`; its id when it has none.
