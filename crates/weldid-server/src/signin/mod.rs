@@ -467,6 +467,41 @@ pub async fn limit_credential_check(
         issuer,
         ip: Some(ip),
         account: Some(account),
+        second_factor: false,
+    })
+}
+
+/// Counts one second-factor check (an authenticator or recovery code, or a
+/// passkey, at the sign-in's second step) against the per-IP limit, one
+/// per-account budget whatever the network, and the account's cap for the
+/// day (rule 4). A check that succeeds gives its counts back.
+///
+/// Not split by network as [`limit_credential_check`] is: a network
+/// becomes familiar with a first factor, so whoever has the password could
+/// make network after network familiar and get a fresh budget of code
+/// guesses on each. At the second step the first factor is proven, and
+/// guesses are what the budget is for; a person kept from their second step
+/// for a while is the lesser harm, and changing the password ends it.
+pub async fn limit_second_factor_check(
+    state: &AppState,
+    issuer: Issuer,
+    ctx: &RequestCtx,
+    account: &str,
+) -> Result<CountedCheck, AppError> {
+    let ip = ip_key(ctx);
+    state.rate_limit(Rule::SignInPerIp, issuer, &ip).await?;
+    let account = format!("second:{account}");
+    state
+        .rate_limit(Rule::SignInPerAccount, issuer, &account)
+        .await?;
+    state
+        .rate_limit(Rule::SecondFactorPerAccount, issuer, &account)
+        .await?;
+    Ok(CountedCheck {
+        issuer,
+        ip: Some(ip),
+        account: Some(account),
+        second_factor: true,
     })
 }
 
@@ -495,6 +530,7 @@ pub async fn limit_code_check(
             issuer,
             ip: None,
             account: None,
+            second_factor: false,
         })
     }
 }
@@ -547,6 +583,8 @@ pub struct CountedCheck {
     issuer: Issuer,
     ip: Option<String>,
     account: Option<String>,
+    /// Counted by [`limit_second_factor_check`]: the day's cap too.
+    second_factor: bool,
 }
 
 impl CountedCheck {
@@ -557,6 +595,7 @@ impl CountedCheck {
             issuer,
             ip: Some(ip_key(ctx)),
             account: None,
+            second_factor: false,
         }
     }
 
@@ -577,6 +616,11 @@ impl CountedCheck {
             state
                 .release_rate_limit(Rule::SignInPerAccount, self.issuer, account)
                 .await;
+            if self.second_factor {
+                state
+                    .release_rate_limit(Rule::SecondFactorPerAccount, self.issuer, account)
+                    .await;
+            }
         }
     }
 }
