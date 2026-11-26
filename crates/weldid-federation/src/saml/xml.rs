@@ -160,6 +160,12 @@ fn element(
         if count > MAX_ATTRIBUTES {
             return Err(XmlProblem::TooManyAttributes);
         }
+        // Not well-formed XML (`AttValue` has no `<`), but quick-xml reads
+        // on where libxml2's recovery ends the start tag and parses the rest
+        // of the value as markup: the two would read different documents.
+        if attr.value.contains(&b'<') {
+            return Err(XmlProblem::Malformed);
+        }
         if attr.key.as_namespace_binding().is_some() {
             continue;
         }
@@ -204,16 +210,12 @@ pub(crate) fn parse(xml: &str) -> Result<Element, XmlProblem> {
         let ns = namespace(&ns)?;
         match event {
             Event::Decl(decl) => {
-                // Only as the very first thing, once, and in UTF-8.
-                if seen_decl || root.is_some() || !stack.is_empty() {
+                // Only as the very first thing, once, in the grammar's own
+                // form and in UTF-8.
+                if seen_decl || root.is_some() || !stack.is_empty() || !strict_declaration(&decl) {
                     return Err(XmlProblem::Malformed);
                 }
                 seen_decl = true;
-                if let Some(Ok(encoding)) = decl.encoding()
-                    && !encoding.eq_ignore_ascii_case(b"utf-8")
-                {
-                    return Err(XmlProblem::Malformed);
-                }
             }
             Event::Start(_) | Event::Empty(_) if root.is_some() => {
                 return Err(XmlProblem::NotOneRoot);
@@ -281,6 +283,65 @@ pub(crate) fn parse(xml: &str) -> Result<Element, XmlProblem> {
     root.ok_or(XmlProblem::NotOneRoot)
 }
 
+/// Whether a declaration's content (`xml version="1.0" …`, between `<?` and
+/// `?>`) is the XML grammar's `XMLDecl` and nothing more: `version` "1.0",
+/// then optionally `encoding` (UTF-8 only) and `standalone`, in that order,
+/// each once, separated by whitespace.
+///
+/// Strict because quick-xml ends a declaration at the first `?>`, while
+/// libxml2 (which samael and xmlsec use) also ends it at a bare `>` and
+/// reads what follows as the document. `<?xml version="1.0"><r>…</r>?>` is
+/// a declaration to one parser and a root element to the other.
+fn strict_declaration(content: &[u8]) -> bool {
+    const WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+    let Ok(content) = std::str::from_utf8(content) else {
+        return false;
+    };
+    let Some(mut rest) = content.strip_prefix("xml") else {
+        return false;
+    };
+    let mut allowed: &[&str] = &["version", "encoding", "standalone"];
+    let mut has_version = false;
+    loop {
+        let trimmed = rest.trim_start_matches(WHITESPACE);
+        if trimmed.is_empty() {
+            return has_version;
+        }
+        // Every pseudo-attribute follows whitespace.
+        if trimmed.len() == rest.len() {
+            return false;
+        }
+        let Some((name, after)) = trimmed.split_once('=') else {
+            return false;
+        };
+        let name = name.trim_end_matches(WHITESPACE);
+        let Some(position) = allowed.iter().position(|known| *known == name) else {
+            return false;
+        };
+        allowed = &allowed[position + 1..];
+        let after = after.trim_start_matches(WHITESPACE);
+        let quote = match after.chars().next() {
+            Some(quote @ ('"' | '\'')) => quote,
+            _ => return false,
+        };
+        let Some((value, tail)) = after[1..].split_once(quote) else {
+            return false;
+        };
+        let valid = match name {
+            "version" => {
+                has_version = true;
+                value == "1.0"
+            }
+            "encoding" => value.eq_ignore_ascii_case("utf-8"),
+            _ => value == "yes" || value == "no",
+        };
+        if !valid {
+            return false;
+        }
+        rest = tail;
+    }
+}
+
 /// Text inside the current element; outside the root, only whitespace.
 fn push_text(stack: &mut [Element], text: &str) -> Result<(), XmlProblem> {
     match stack.last_mut() {
@@ -343,6 +404,50 @@ mod tests {
         for (xml, problem) in cases {
             assert_eq!(parse(xml), Err(problem), "{xml}");
         }
+    }
+
+    #[test]
+    fn takes_only_the_grammars_own_declaration() {
+        for good in [
+            r#"<?xml version="1.0"?><r/>"#,
+            r#"<?xml version="1.0" encoding="UTF-8"?><r/>"#,
+            r#"<?xml version='1.0' encoding='utf-8' standalone='yes'?><r/>"#,
+            "<?xml version = \"1.0\"\n standalone=\"no\" ?><r/>",
+        ] {
+            assert!(parse(good).is_ok(), "{good}");
+        }
+        for bad in [
+            // libxml2 ends the declaration at the bare `>` and reads `<r>`
+            // as the document; quick-xml reads the Response after `?>`.
+            r#"<?xml version="1.0"><r><x/></r>?><Response/>"#,
+            r#"<?xml version="1.0" <r/>?><r/>"#,
+            r#"<?xml version="1.1"?><r/>"#,
+            r#"<?xml encoding="UTF-8"?><r/>"#,
+            r#"<?xml encoding="UTF-8" version="1.0"?><r/>"#,
+            r#"<?xml version="1.0" encoding="ISO-8859-1"?><r/>"#,
+            r#"<?xml version="1.0" version="1.0"?><r/>"#,
+            r#"<?xml version="1.0" standalone="maybe"?><r/>"#,
+            r#"<?xml version="1.0" other="x"?><r/>"#,
+            r#"<?xml version="1.0"encoding="UTF-8"?><r/>"#,
+            r#"<?xml version=1.0?><r/>"#,
+            r#"<?xml version="1.0?><r/>"#,
+            "<?xml?><r/>",
+        ] {
+            assert_eq!(parse(bad), Err(XmlProblem::Malformed), "{bad}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_less_than_sign_in_an_attribute_value() {
+        // libxml2's recovery ends the start tag at the `<` and parses the
+        // rest of the value as markup.
+        for bad in [
+            r#"<r a="x<y"/>"#,
+            r#"<r a='<s:Signature xmlns:s="urn:x"/>'><c/></r>"#,
+        ] {
+            assert_eq!(parse(bad), Err(XmlProblem::Malformed), "{bad}");
+        }
+        assert!(parse(r#"<r a="x&lt;y &gt; z"/>"#).is_ok());
     }
 
     #[test]

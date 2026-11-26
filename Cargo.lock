@@ -5085,6 +5085,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "jsonwebtoken",
+ "libxml",
  "quick-xml",
  "rcgen",
  "reqwest",
