@@ -132,6 +132,8 @@ fn has_prompt(auth_request: &AuthRequest, value: &str) -> bool {
 /// after the person did something in this very request (signed in, or
 /// allowed it on the page), never silently from a browser that was signed
 /// in before: even for a first-party client, whatever was allowed before.
+/// A tenant chosen for this request counts, as for `prompt=consent`: that
+/// step only follows the page.
 pub async fn needs_consent(
     state: &AppState,
     issuer: Issuer,
@@ -141,6 +143,7 @@ pub async fn needs_consent(
     auth_request: &AuthRequest,
 ) -> Result<bool, AppError> {
     if is_private_use_scheme(&auth_request.redirect_uri)
+        && auth_request.tenant_chosen_by(user_id).is_none()
         && !session
             .row
             .factors
