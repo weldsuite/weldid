@@ -84,7 +84,7 @@
   "consent.scope.other": "Use the permission {scope}",
   "consent.scope.profile": "See your name and profile picture",
   "consent.scope.roles": "See your staff roles",
-  "consent.this_device": "An app on this computer. Only continue if you just started this from an app you trust.",
+  "consent.this_device": "An app on this device. Only continue if you just started this from an app you trust.",
   "consent.title": "Allow access",
   "copy.done": "Copied",
   "copy.key": "Copy key",

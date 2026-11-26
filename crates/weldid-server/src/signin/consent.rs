@@ -126,13 +126,29 @@ fn has_prompt(auth_request: &AuthRequest, value: &str) -> bool {
 /// metadata-document client chooses its own redirect URIs, on any origins,
 /// so consent shown for `claude.ai` must not let the same client take a
 /// code to another host without asking.
+///
+/// An app's own URI scheme (a mobile app's `weldhr://`) can be claimed by
+/// any app on the device (RFC 8252 section 8.6), so a code goes there only
+/// after the person did something in this very request (signed in, or
+/// allowed it on the page), never silently from a browser that was signed
+/// in before: even for a first-party client, whatever was allowed before.
 pub async fn needs_consent(
     state: &AppState,
     issuer: Issuer,
+    session: &BrowserSession,
     client: &Client,
     user_id: &UserId,
     auth_request: &AuthRequest,
 ) -> Result<bool, AppError> {
+    if is_private_use_scheme(&auth_request.redirect_uri)
+        && !session
+            .row
+            .factors
+            .iter()
+            .any(|factor| factor.at >= auth_request.created_at)
+    {
+        return Ok(true);
+    }
     if client.config.first_party {
         return Ok(false);
     }
@@ -181,18 +197,35 @@ pub fn client_display_name(client: &Client) -> String {
         .unwrap_or_else(|| client.id().to_owned())
 }
 
-/// The host of a redirect URI, as the page shows it (`[::1]` for IPv6).
+/// Where a redirect URI goes, as the page shows it and a grant keeps it: a
+/// web redirect's host (`[::1]` for IPv6); for an app's own scheme the
+/// scheme and any host (`weldhr://sso-callback`, `com.example.app:`),
+/// which is all that names the app.
 pub fn redirect_host(redirect_uri: &str) -> String {
-    url::Url::parse(redirect_uri)
-        .ok()
-        .and_then(|url| url.host().map(|host| host.to_string()))
-        .unwrap_or_default()
+    let Ok(url) = url::Url::parse(redirect_uri) else {
+        return String::new();
+    };
+    match (url.scheme(), url.host_str()) {
+        ("http" | "https", _) => url.host().map(|host| host.to_string()).unwrap_or_default(),
+        (scheme, Some(host)) => format!("{scheme}://{host}"),
+        (scheme, None) => format!("{scheme}:"),
+    }
 }
 
-/// A loopback redirect: the code goes to an app on the person's own
-/// computer, which any app there can pretend to be.
-fn on_this_device(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "[::1]" | "localhost")
+/// A redirect to an app's own URI scheme, not to a web origin or a
+/// loopback port: any app on the device can claim the scheme.
+pub fn is_private_use_scheme(redirect_uri: &str) -> bool {
+    url::Url::parse(redirect_uri).is_ok_and(|url| !matches!(url.scheme(), "http" | "https"))
+}
+
+/// A redirect to an app on the person's own device (a loopback port or
+/// an app's own scheme), which any app there can pretend to be.
+fn on_this_device(redirect_uri: &str) -> bool {
+    is_private_use_scheme(redirect_uri)
+        || matches!(
+            redirect_host(redirect_uri).as_str(),
+            "127.0.0.1" | "[::1]" | "localhost"
+        )
 }
 
 /// Who decides, about what.
@@ -244,7 +277,7 @@ async fn prepare(
         .await?
         .filter(|client| client.redirect_uri_matches(&auth_request.redirect_uri))
         .ok_or_else(AppError::invalid_client_page)?;
-    if !force && !needs_consent(state, issuer, &client, &user.id, auth_request).await? {
+    if !force && !needs_consent(state, issuer, session, &client, &user.id, auth_request).await? {
         return Ok(Prepared::Elsewhere);
     }
     let satisfied = SatisfiedInfo {
@@ -293,7 +326,7 @@ async fn page_of(
         .collect();
     Ok(Consent {
         client_name: client_display_name(client),
-        on_this_device: on_this_device(&host),
+        on_this_device: on_this_device(&auth_request.redirect_uri),
         redirect_host: host,
         self_described: client.source.is_self_described(),
         api_access: !client.config.audience.is_empty(),

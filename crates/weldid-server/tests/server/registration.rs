@@ -129,7 +129,7 @@ async fn a_registered_client_signs_in_with_consent_pkce_and_refresh() {
         text.contains("made by WeldSuite"),
         "not made by the install's owner"
     );
-    assert!(text.contains("on this computer"), "loopback warning");
+    assert!(text.contains("on this device"), "loopback warning");
     let response = decide(&mut browser, &page, "allow").await;
     assert!(response.location().unwrap().starts_with(redirect));
     let code = response.location_param("code").unwrap();

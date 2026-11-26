@@ -164,6 +164,7 @@ pub async fn issue_authorization_code_after_consent(
 /// consent is needed.
 async fn ask_consent(
     state: &AppState,
+    session: &BrowserSession,
     client: &crate::clients::Client,
     satisfied: &SatisfiedInfo,
     auth_request: &AuthRequest,
@@ -172,6 +173,7 @@ async fn ask_consent(
     if !crate::signin::consent::needs_consent(
         state,
         issuer,
+        session,
         client,
         &satisfied.user_id,
         auth_request,
@@ -367,7 +369,8 @@ async fn issue(
     // passed (the step comes after it), so `needs_consent` doesn't repeat
     // `prompt=consent` for it; the grant must still cover the scopes.
     if consent == Consent::Check
-        && let Some(location) = ask_consent(state, &client, &satisfied, auth_request).await?
+        && let Some(location) =
+            ask_consent(state, session, &client, &satisfied, auth_request).await?
     {
         return Ok(location);
     }

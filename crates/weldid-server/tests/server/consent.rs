@@ -6,12 +6,13 @@
 
 use http::StatusCode;
 use serde_json::json;
+use time::Duration;
 use weldid_core::ids::GrantId;
 use weldid_server::testing::{TestApp, pkce_pair};
 
 use crate::consent_support::{
-    P, PARTNER, PARTNER_NAME, PARTNER_REDIRECT, app, code_with_consent, consent_page, decide,
-    register, tokens,
+    MOBILE, MOBILE_REDIRECT, P, PARTNER, PARTNER_NAME, PARTNER_REDIRECT, app, code_with_consent,
+    consent_page, decide, register, tokens,
 };
 use crate::oidc_support::{
     AuthorizeRequest, assert_oauth_error, authorize, code_for, refresh_public,
@@ -79,6 +80,84 @@ async fn consent_covers_the_redirect_host_it_showed() {
         .scope("openid email")
         .challenge(&challenge);
     code_for(&mut browser, &again, &P.url(TestApp::PUBLIC_URL)).await;
+}
+
+/// An app's own URI scheme can be claimed by any app on the phone (RFC 8252
+/// section 8.6): even a first-party client's code goes there only after
+/// the person did something in this very request. A browser signed in
+/// before gets the page naming the app's scheme; `prompt=none` gets
+/// `consent_required`.
+#[tokio::test]
+async fn an_apps_own_scheme_gets_no_silent_code() {
+    let app = app().await;
+    let ada = app
+        .create_user(P, "ada@example.com", TestApp::PASSWORD)
+        .await;
+    let mut browser = app.client();
+    app.sign_in_as(&mut browser, P, &ada).await;
+    app.advance(Duration::minutes(1));
+
+    let (_, challenge) = pkce_pair();
+    let silent = AuthorizeRequest::new(P, MOBILE, MOBILE_REDIRECT)
+        .scope("openid")
+        .challenge(&challenge)
+        .with("prompt", "none");
+    let response = authorize(&mut browser, &silent).await;
+    assert!(
+        response.location_param("code").is_none(),
+        "{:?}",
+        response.location()
+    );
+    assert_eq!(
+        response.location_param("error").as_deref(),
+        Some("consent_required")
+    );
+
+    let (_, challenge) = pkce_pair();
+    let asked = AuthorizeRequest::new(P, MOBILE, MOBILE_REDIRECT)
+        .scope("openid")
+        .challenge(&challenge);
+    let page = {
+        let response = authorize(&mut browser, &asked).await;
+        consent_page(&mut browser, &response).await
+    };
+    assert!(page.text().contains(MOBILE_REDIRECT), "{}", page.text());
+    assert!(page.text().contains("on this device"), "{}", page.text());
+    let allowed = decide(&mut browser, &page, "allow").await;
+    assert!(
+        allowed.location_param("code").is_some(),
+        "{:?}",
+        allowed.location()
+    );
+
+    // Signing in during the request is the interaction: no page.
+    let mut fresh = app.client();
+    let (_, challenge) = pkce_pair();
+    let request = AuthorizeRequest::new(P, MOBILE, MOBILE_REDIRECT)
+        .scope("openid")
+        .challenge(&challenge);
+    let start = authorize(&mut fresh, &request).await;
+    let login = start.location().unwrap().to_owned();
+    assert!(login.starts_with("/login?ar="), "{login}");
+    let ar = fresh.get(&login).await.form_field("ar").unwrap();
+    let methods = fresh
+        .post_form("/login", &[("email", "ada@example.com"), ("ar", &ar)])
+        .await;
+    let flow = methods.form_field("flow").unwrap();
+    let done = fresh
+        .post_form(
+            "/login/password",
+            &[("flow", &flow), ("password", TestApp::PASSWORD)],
+        )
+        .await;
+    assert!(
+        done.location()
+            .is_some_and(|location| location.starts_with(MOBILE_REDIRECT)),
+        "{:?} {}",
+        done.location(),
+        done.text()
+    );
+    assert!(done.location_param("code").is_some());
 }
 
 /// A registered client's redirect URIs are anyone's (RFC 9700 section
