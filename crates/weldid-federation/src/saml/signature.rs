@@ -150,7 +150,7 @@ mod tests {
             // The declaration ended by a bare `>`: recovery reads `<r>`.
             format!(r#"<?xml version="1.0"><r/>?><samlp:Response {NS}/>"#),
             // Content after the root: recovery drops it.
-            format!(r#"<samlp:Response {NS}/><r/>"#),
+            format!("<samlp:Response {NS}/><r/>"),
             // A `<` in an attribute value: recovery parses it as markup.
             format!(r#"<samlp:Response {NS} ID="a<r/>"/>"#),
             // Another root, or no namespace.
