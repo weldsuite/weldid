@@ -179,6 +179,45 @@ async fn an_email_the_idp_did_not_verify_is_refused_unless_the_connection_trusts
     assert_eq!(done.status, StatusCode::SEE_OTHER, "{}", done.text());
 }
 
+/// `trustEmails` stands in for an IdP that says nothing about the address,
+/// never for one that says it isn't verified: a self-service profile at a
+/// Keycloak, Auth0 or Okta tenant could otherwise claim anyone's address on
+/// the organisation's domain.
+#[tokio::test]
+async fn trusted_emails_never_override_an_idp_that_says_unverified() {
+    let (idp, app) = sso_app().await;
+    let acme = connect(
+        &app,
+        &idp,
+        ACME,
+        "acme",
+        "acme.com",
+        json!({ "trustEmails": true }),
+    )
+    .await;
+    let id = acme["id"].as_str().unwrap();
+    for verified in [json!(false), json!("false")] {
+        let mut browser = app.client();
+        let started = begin_sso(&mut browser, "admin@acme.com").await;
+        let mut claims = sso_claims(
+            &idp,
+            &started,
+            "self-service",
+            "admin@acme.com",
+            true,
+            app.now().unix_timestamp(),
+        );
+        claims["email_verified"] = verified.clone();
+        let refused = sso_callback(&mut browser, id, &started.state, &idp.issue(&claims)).await;
+        assert!(is_sso_refused(&refused), "{verified}");
+        nothing_happened(&app, &browser).await;
+    }
+    assert_eq!(
+        reasons(&app).await,
+        ["email_not_verified", "email_not_verified"]
+    );
+}
+
 #[tokio::test]
 async fn an_email_outside_the_connections_verified_domains_is_refused() {
     let (idp, app) = sso_app().await;

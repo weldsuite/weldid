@@ -127,6 +127,7 @@ impl SealedIdentity {
             subject: self.subject,
             email: self.email,
             email_verified: false,
+            email_disputed: false,
             name: self.name,
             given_name: self.given_name,
             family_name: self.family_name,
