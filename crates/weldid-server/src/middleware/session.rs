@@ -352,6 +352,10 @@ impl OptionalFromRequestParts<AppState> for BrowserSession {
 /// Consume the flow that proved the factor **before** calling this: the
 /// session id may change. Returns the session as it now is; pages rendered
 /// after this must use its CSRF token.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the binding's checks and writes, in order, in one transaction"
+)]
 pub async fn bind_user(
     state: &AppState,
     session: &BrowserSession,
