@@ -50,6 +50,11 @@ pub struct Policy {
 pub struct Requirement {
     /// OIDC `max_age`: the latest authentication must be at most this old.
     pub max_age: Option<Duration>,
+    /// When the auth request was created. A proof made at or after it meets
+    /// `max_age` whatever its age: the person authenticated for this very
+    /// request, so the time they took (or spent on the consent page) never
+    /// sends them back to sign in, and `max_age=0` can be met at all.
+    pub requested_at: Option<OffsetDateTime>,
     /// `prompt=login`: a factor must have been proven at or after this time
     /// (when the auth request was created).
     pub factor_after: Option<OffsetDateTime>,
@@ -71,6 +76,21 @@ impl Requirement {
         Requirement {
             recent: Some(Self::RECENT_WINDOW),
             ..Requirement::default()
+        }
+    }
+
+    /// The client's recency (`max_age`, `prompt=login`): the earliest time a
+    /// proof may date from to meet it, or `None` when the request names
+    /// neither.
+    fn fresh_since(&self, now: OffsetDateTime) -> Option<OffsetDateTime> {
+        let max_age = self.max_age.map(|max_age| {
+            let oldest = now - max_age;
+            self.requested_at
+                .map_or(oldest, |requested| oldest.min(requested))
+        });
+        match (max_age, self.factor_after) {
+            (Some(max_age), Some(after)) => Some(max_age.max(after)),
+            (max_age, after) => max_age.or(after),
         }
     }
 }
@@ -98,13 +118,16 @@ pub enum Assessment {
     /// The issuer requires a verified email and this one isn't.
     NeedEmailVerification,
     /// A second factor is needed; `allowed` lists what the user has
-    /// enrolled.
+    /// enrolled. Also when the session proved one, but before the window of
+    /// the client's `max_age` or `prompt=login`, and a first factor inside
+    /// it: prove a second factor again.
     NeedSecondFactor { allowed: Vec<FactorKind> },
     /// A second factor is needed but the user has none: they must set one up
     /// (proving it during setup satisfies this).
     NeedEnrollment,
     /// The factors are too old for this request (`max_age`,
-    /// `prompt=login`, a sensitive action): prove one again.
+    /// `prompt=login`, a sensitive action): sign in again (with MFA needed,
+    /// the second factor follows as `NeedSecondFactor`).
     NeedReauth,
 }
 
@@ -139,9 +162,17 @@ pub const MAX_CLOCK_SKEW: Duration = Duration::seconds(60);
 ///    `NeedSecondFactor` with the enrolled kinds, or `NeedEnrollment` when
 ///    there are none). Two first factors (password and email code) are not
 ///    multi-factor: both fall to whoever controls the mailbox;
-/// 5. recency: `max_age` against the latest factor, `prompt=login` needs a
-///    factor at or after the auth request, a sensitive action needs a factor
-///    within the window (else `NeedReauth`).
+/// 5. recency. The client's: `max_age` (a proof at most that old, or made
+///    since the auth request was created) and `prompt=login` (a proof at or
+///    after the auth request). When MFA is needed (rule 4), only a
+///    second-factor kind (TOTP, recovery code, passkey) meets them: typing
+///    the password again doesn't stand in for the second factor. When only
+///    the second factor is too old and a first factor is recent enough, the
+///    answer is `NeedSecondFactor` (or `NeedEnrollment` when the user has
+///    none set up any more), so the person proves just that; when nothing is
+///    recent enough, `NeedReauth`. Without MFA, any factor meets them. A
+///    sensitive action needs any factor within the window (else
+///    `NeedReauth`).
 ///
 /// Only the latest proof of each kind counts, and proofs dated more than
 /// [`MAX_CLOCK_SKEW`] in the future are ignored.
@@ -190,26 +221,39 @@ pub fn assess(
         .collect();
     let mfa_needed =
         policy.mfa == MfaPolicy::Required || requirement.require_mfa || !enrolled.is_empty();
-    if mfa_needed && !mfa_achieved {
-        return if enrolled.is_empty() {
+    let second_factor_step = |enrolled: Vec<FactorKind>| {
+        if enrolled.is_empty() {
             Assessment::NeedEnrollment
         } else {
             Assessment::NeedSecondFactor { allowed: enrolled }
-        };
+        }
+    };
+    if mfa_needed && !mfa_achieved {
+        return second_factor_step(enrolled);
     }
 
-    // `latest` is not empty: it holds at least one first factor.
-    let last_proof = latest.iter().map(|&(_, at)| at).max().unwrap_or(now);
-    let proven_since = |since: OffsetDateTime| latest.iter().any(|&(_, at)| at >= since);
+    let proven_since = |since: OffsetDateTime, counts: &dyn Fn(FactorKind) -> bool| {
+        latest.iter().any(|&(kind, at)| counts(kind) && at >= since)
+    };
+    if let Some(since) = requirement.fresh_since(now) {
+        let met = if mfa_needed {
+            proven_since(since, &|kind| kind.is_second_factor())
+        } else {
+            proven_since(since, &|_| true)
+        };
+        if !met {
+            // Only the second factor is too old: prove that again. Nothing
+            // is recent enough: sign in again first.
+            return if mfa_needed && proven_since(since, &counts_as_first) {
+                second_factor_step(enrolled)
+            } else {
+                Assessment::NeedReauth
+            };
+        }
+    }
     if requirement
-        .max_age
-        .is_some_and(|max_age| last_proof < now - max_age)
-        || requirement
-            .factor_after
-            .is_some_and(|after| !proven_since(after))
-        || requirement
-            .recent
-            .is_some_and(|window| !proven_since(now - window))
+        .recent
+        .is_some_and(|window| !proven_since(now - window, &|_| true))
     {
         return Assessment::NeedReauth;
     }
@@ -225,6 +269,9 @@ pub fn assess(
     if mfa_achieved {
         amr.push("mfa".to_owned());
     }
+    // `latest` is not empty: it holds at least one first factor. The
+    // latest proof is never older than one that met a window above.
+    let last_proof = latest.iter().map(|&(_, at)| at).max().unwrap_or(now);
     Assessment::Satisfied {
         amr,
         acr: if mfa_achieved { "mfa" } else { "1" }.to_owned(),
@@ -697,6 +744,288 @@ mod tests {
         );
     }
 
+    /// The step-ups of an app, 10 minutes long: `prompt=login` for a request
+    /// made 10 minutes ago, `max_age` of 10 minutes, and `max_age=0` with
+    /// `prompt=login`; each with `acr_values=mfa`.
+    fn step_ups() -> [Requirement; 3] {
+        let requested = at(10);
+        [
+            Requirement {
+                factor_after: Some(requested),
+                requested_at: Some(requested),
+                require_mfa: true,
+                ..Requirement::default()
+            },
+            Requirement {
+                max_age: Some(Duration::minutes(10)),
+                require_mfa: true,
+                ..Requirement::default()
+            },
+            Requirement {
+                max_age: Some(Duration::ZERO),
+                requested_at: Some(requested),
+                factor_after: Some(requested),
+                require_mfa: true,
+                recent: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn a_step_up_needs_a_fresh_second_factor_not_the_password_again() {
+        for requirement in step_ups() {
+            // Signed in hours ago with the password and the app, then the
+            // password again: the app again, not the password.
+            let password_again = [proof(Password, 180), proof(Totp, 179), proof(Password, 2)];
+            assert_eq!(
+                assess(
+                    &user(&[Totp]),
+                    &password_again,
+                    &OPTIONAL,
+                    &requirement,
+                    NOW
+                ),
+                Assessment::NeedSecondFactor {
+                    allowed: vec![Totp]
+                },
+                "{requirement:?}"
+            );
+            // A fresh code: satisfied, and auth_time is that code.
+            let mut stepped_up = password_again.to_vec();
+            stepped_up.push(proof(Totp, 1));
+            assert_eq!(
+                assess(&user(&[Totp]), &stepped_up, &OPTIONAL, &requirement, NOW),
+                Assessment::Satisfied {
+                    amr: vec!["pwd".into(), "otp".into(), "mfa".into()],
+                    acr: "mfa".into(),
+                    auth_time: at(1),
+                },
+                "{requirement:?}"
+            );
+            // A recovery code or a passkey does as well as the app.
+            for kind in [RecoveryCode, Passkey] {
+                let mut other = password_again.to_vec();
+                other.push(proof(kind, 1));
+                let result = assess(
+                    &user(&[Totp, Passkey, RecoveryCode]),
+                    &other,
+                    &OPTIONAL,
+                    &requirement,
+                    NOW,
+                );
+                assert!(result.is_satisfied(), "{kind:?} {requirement:?}");
+            }
+            // The fresh second factor is what counts: an old password with
+            // it is fine.
+            assert!(
+                assess(
+                    &user(&[Totp]),
+                    &[proof(Password, 180), proof(Totp, 1)],
+                    &OPTIONAL,
+                    &requirement,
+                    NOW
+                )
+                .is_satisfied()
+            );
+            // Nothing recent: sign in again first (the app follows).
+            assert_eq!(
+                assess(
+                    &user(&[Totp]),
+                    &password_again[..2],
+                    &OPTIONAL,
+                    &requirement,
+                    NOW
+                ),
+                Assessment::NeedReauth
+            );
+            // Signing in again with a passkey is both factors at once.
+            assert!(
+                assess(
+                    &user(&[Passkey]),
+                    &[proof(Password, 180), proof(Passkey, 179), proof(Passkey, 1)],
+                    &OPTIONAL,
+                    &requirement,
+                    NOW
+                )
+                .is_satisfied()
+            );
+            // An old passkey with the password again: the passkey again.
+            assert_eq!(
+                assess(
+                    &user(&[Passkey, Totp]),
+                    &[proof(Passkey, 180), proof(Password, 2)],
+                    &OPTIONAL,
+                    &requirement,
+                    NOW
+                ),
+                Assessment::NeedSecondFactor {
+                    allowed: vec![Passkey, Totp]
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_up_without_a_second_factor_set_up() {
+        for requirement in step_ups() {
+            // The app asks for MFA and the account has none: set one up.
+            assert_eq!(
+                assess(
+                    &user(&[]),
+                    &[proof(Password, 180), proof(Password, 2)],
+                    &OPTIONAL,
+                    &requirement,
+                    NOW
+                ),
+                Assessment::NeedEnrollment
+            );
+            // The account's factor is gone since it was proven: set one up.
+            assert_eq!(
+                assess(
+                    &user(&[]),
+                    &[proof(Password, 180), proof(Totp, 179), proof(Password, 2)],
+                    &REQUIRED,
+                    &requirement,
+                    NOW
+                ),
+                Assessment::NeedEnrollment
+            );
+            // Without MFA needed, the password again is a fresh sign-in.
+            let without_mfa = Requirement {
+                require_mfa: false,
+                ..requirement
+            };
+            assert!(
+                assess(
+                    &user(&[]),
+                    &[proof(Password, 180), proof(Password, 2)],
+                    &OPTIONAL,
+                    &without_mfa,
+                    NOW
+                )
+                .is_satisfied()
+            );
+            assert_eq!(
+                assess(
+                    &user(&[]),
+                    &[proof(Password, 180)],
+                    &OPTIONAL,
+                    &without_mfa,
+                    NOW
+                ),
+                Assessment::NeedReauth
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_up_where_sso_is_enforced_needs_a_fresh_sso_sign_in_first() {
+        let enforced = UserState {
+            sso_required: true,
+            ..user(&[Totp])
+        };
+        let [requirement, ..] = step_ups();
+        // A password isn't a first factor here: sign in through SSO again.
+        assert_eq!(
+            assess(
+                &enforced,
+                &[proof(Sso, 180), proof(Totp, 179), proof(Password, 2)],
+                &OPTIONAL,
+                &requirement,
+                NOW
+            ),
+            Assessment::NeedReauth
+        );
+        assert_eq!(
+            assess(
+                &enforced,
+                &[proof(Sso, 180), proof(Totp, 179), proof(Sso, 2)],
+                &OPTIONAL,
+                &requirement,
+                NOW
+            ),
+            Assessment::NeedSecondFactor {
+                allowed: vec![Totp]
+            }
+        );
+    }
+
+    #[test]
+    fn sensitive_actions_still_take_any_recent_factor() {
+        // WeldID's own account actions: the password again is enough.
+        assert!(
+            assess(
+                &user(&[Totp]),
+                &[proof(Password, 180), proof(Totp, 179), proof(Password, 2)],
+                &OPTIONAL,
+                &Requirement::sensitive_action(),
+                NOW
+            )
+            .is_satisfied()
+        );
+    }
+
+    #[test]
+    fn max_age_is_met_by_a_sign_in_made_for_the_request() {
+        // max_age=0 of a request made 5 minutes ago: a sign-in since then.
+        let zero = Requirement {
+            max_age: Some(Duration::ZERO),
+            requested_at: Some(at(5)),
+            ..Requirement::default()
+        };
+        let result = assess(&user(&[]), &[proof(Password, 3)], &OPTIONAL, &zero, NOW);
+        assert_eq!(
+            result,
+            Assessment::Satisfied {
+                amr: vec!["pwd".into()],
+                acr: "1".into(),
+                auth_time: at(3)
+            }
+        );
+        assert_eq!(
+            assess(&user(&[]), &[proof(Password, 6)], &OPTIONAL, &zero, NOW),
+            Assessment::NeedReauth
+        );
+        // A minute: a sign-in older than that still counts when it was made
+        // for this request (the person took a while, or read the consent
+        // page); one from before the request doesn't.
+        let minute = Requirement {
+            max_age: Some(Duration::minutes(1)),
+            requested_at: Some(at(5)),
+            ..Requirement::default()
+        };
+        assert!(assess(&user(&[]), &[proof(Password, 4)], &OPTIONAL, &minute, NOW).is_satisfied());
+        assert_eq!(
+            assess(&user(&[]), &[proof(Password, 6)], &OPTIONAL, &minute, NOW),
+            Assessment::NeedReauth
+        );
+        // A sign-in from before the request: max_age alone decides.
+        let ten = Requirement {
+            max_age: Some(Duration::minutes(10)),
+            requested_at: Some(at(5)),
+            ..Requirement::default()
+        };
+        assert!(assess(&user(&[]), &[proof(Password, 9)], &OPTIONAL, &ten, NOW).is_satisfied());
+        assert_eq!(
+            assess(&user(&[]), &[proof(Password, 11)], &OPTIONAL, &ten, NOW),
+            Assessment::NeedReauth
+        );
+        let without_request = Requirement {
+            max_age: Some(Duration::minutes(1)),
+            ..Requirement::default()
+        };
+        assert_eq!(
+            assess(
+                &user(&[]),
+                &[proof(Password, 4)],
+                &OPTIONAL,
+                &without_request,
+                NOW
+            ),
+            Assessment::NeedReauth
+        );
+    }
+
     #[test]
     fn latest_proof_of_a_kind_counts_and_amr_is_deduplicated() {
         let factors = [
@@ -1074,6 +1403,45 @@ mod tests {
         policies
     }
 
+    /// The client's recency of `requirement` (`max_age`, `prompt=login`),
+    /// from the OIDC rules: the earliest a proof may date from.
+    fn client_window(requirement: &Requirement) -> Option<OffsetDateTime> {
+        let max_age = requirement
+            .max_age
+            .map(|max_age| match requirement.requested_at {
+                // A sign-in made for the request meets max_age at any age.
+                Some(requested) => (NOW - max_age).min(requested),
+                None => NOW - max_age,
+            });
+        [max_age, requirement.factor_after]
+            .into_iter()
+            .flatten()
+            .max()
+    }
+
+    /// What the sign-in steps do with each answer, as `finish` sends the
+    /// browser: the factor that step proves, now. Signing in again binds the
+    /// session afresh (`bind_user`: its factors become that one); the
+    /// second step, email verification and enrolment add theirs. `None`
+    /// when there is no step to take.
+    fn take_step(
+        user: &UserState,
+        factors: &[ProvenFactor],
+        result: &Assessment,
+    ) -> Option<Vec<ProvenFactor>> {
+        let now = |kind| ProvenFactor { kind, at: NOW };
+        let first = if user.sso_required { Sso } else { Password };
+        let mut factors = factors.to_vec();
+        match result {
+            Assessment::Satisfied { .. } | Assessment::Refused => return None,
+            Assessment::NeedFirstFactor | Assessment::NeedReauth => factors = vec![now(first)],
+            Assessment::NeedEmailVerification => factors.push(now(EmailCode)),
+            Assessment::NeedSecondFactor { allowed } => factors.push(now(*allowed.first()?)),
+            Assessment::NeedEnrollment => factors.push(now(Totp)),
+        }
+        Some(factors)
+    }
+
     /// The claims of a satisfied assessment: `acr` and `amr` agree, `amr`
     /// lists every proven kind once, and `auth_time` is the latest proof.
     fn check_claims(
@@ -1109,6 +1477,67 @@ mod tests {
         );
     }
 
+    /// The recency invariants of one combination (an active user). With the
+    /// client's recency (`max_age`, `prompt=login`) and MFA needed, a
+    /// satisfied session has a second factor inside the window; a session
+    /// that has a second factor is asked for one only because its own is too
+    /// old while a first factor is recent enough; and it is sent to sign in
+    /// again only when neither is recent. `auth_time` is never older than the
+    /// window.
+    fn check_step_up(
+        user: &UserState,
+        requirement: &Requirement,
+        factors: &[ProvenFactor],
+        mfa_needed: bool,
+        result: &Assessment,
+        context: &str,
+    ) {
+        let trusted = |factor: &&ProvenFactor| factor.at <= NOW + MAX_CLOCK_SKEW;
+        let window = client_window(requirement);
+        // A proof of a kind that `counts`, recent enough for the client.
+        let fresh = |counts: &dyn Fn(FactorKind) -> bool| {
+            window.is_some_and(|since| {
+                factors
+                    .iter()
+                    .filter(trusted)
+                    .any(|factor| counts(factor.kind) && factor.at >= since)
+            })
+        };
+        let counts_first = |k: FactorKind| k.is_first_factor() && (!user.sso_required || k == Sso);
+        let has_second = factors
+            .iter()
+            .filter(trusted)
+            .any(|factor| factor.kind.is_second_factor());
+        let fresh_second = fresh(&|k| k.is_second_factor());
+        match result {
+            Assessment::Satisfied { auth_time, .. } => {
+                if let Some(since) = window {
+                    if mfa_needed {
+                        assert!(
+                            fresh_second,
+                            "step-up without a fresh second factor: {context}"
+                        );
+                    }
+                    assert!(*auth_time >= since.min(NOW), "{context}");
+                }
+            }
+            Assessment::NeedSecondFactor { .. } | Assessment::NeedEnrollment => {
+                let only_second_stale = window.is_some() && !fresh_second && fresh(&counts_first);
+                assert!(!has_second || only_second_stale, "{context}");
+            }
+            Assessment::NeedReauth => {
+                assert!(
+                    window.is_some() || requirement.recent.is_some(),
+                    "{context}"
+                );
+                if mfa_needed && window.is_some() && !fresh_second {
+                    assert!(!fresh(&counts_first), "{context}");
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Checks every invariant for one combination.
     fn check_invariants(
         user: &UserState,
@@ -1121,9 +1550,8 @@ mod tests {
         let has = |kind: FactorKind| kinds.contains(&kind);
         // For a user who must sign in through SSO, only an SSO sign-in is a
         // first factor.
-        let has_first = kinds
-            .iter()
-            .any(|k| k.is_first_factor() && (!user.sso_required || *k == Sso));
+        let counts_first = |k: FactorKind| k.is_first_factor() && (!user.sso_required || k == Sso);
+        let has_first = kinds.iter().any(|&k| counts_first(k));
         let has_second = kinds.iter().any(|k| k.is_second_factor());
         let enrolled_any = user
             .enrolled_second_factors
@@ -1142,6 +1570,7 @@ mod tests {
             return;
         }
         assert_ne!(*result, Assessment::Refused, "{}", context());
+        check_step_up(user, requirement, factors, mfa_needed, result, &context());
 
         if !has_first {
             assert_eq!(*result, Assessment::NeedFirstFactor, "{}", context());
@@ -1175,7 +1604,6 @@ mod tests {
         if let Assessment::NeedSecondFactor { allowed } = result {
             assert!(mfa_needed, "{}", context());
             assert!(!allowed.is_empty(), "{}", context());
-            assert!(!has_second, "{}", context());
             for kind in allowed {
                 assert!(
                     kind.is_second_factor() && user.enrolled_second_factors.contains(kind),
@@ -1193,7 +1621,7 @@ mod tests {
             }
         }
         if *result == Assessment::NeedEnrollment {
-            assert!(mfa_needed && !enrolled_any && !has_second, "{}", context());
+            assert!(mfa_needed && !enrolled_any, "{}", context());
         }
         if *result == Assessment::NeedEmailVerification {
             assert!(
@@ -1209,6 +1637,20 @@ mod tests {
         let requirements = [
             Requirement::default(),
             Requirement {
+                require_mfa: true,
+                ..Requirement::default()
+            },
+            // prompt=login for a request made between the first factor and
+            // the second (factors are 3, 2 and 1 minutes old).
+            Requirement {
+                factor_after: Some(at(2)),
+                requested_at: Some(at(2)),
+                ..Requirement::default()
+            },
+            // max_age=0 with acr_values=mfa, requested 2 minutes ago.
+            Requirement {
+                max_age: Some(Duration::ZERO),
+                requested_at: Some(at(2)),
                 require_mfa: true,
                 ..Requirement::default()
             },
@@ -1246,22 +1688,92 @@ mod tests {
             }
         }
         // 400 factor lists (length 0 to 3 over 7 kinds), 64 users, 4 policies,
-        // 2 requirements.
-        assert_eq!(checked, 400 * 64 * 4 * 2);
+        // 4 requirements.
+        assert_eq!(checked, 400 * 64 * 4 * 4);
         assert!(satisfied > 1_000, "{satisfied}");
+    }
+
+    /// Every list of `len` ages taken from `ages`.
+    fn age_lists(len: usize, ages: &[i64]) -> Vec<Vec<i64>> {
+        let mut lists: Vec<Vec<i64>> = vec![vec![]];
+        for _ in 0..len {
+            lists = lists
+                .into_iter()
+                .flat_map(|list| {
+                    ages.iter()
+                        .map(move |&age| [list.clone(), vec![age]].concat())
+                })
+                .collect();
+        }
+        lists
+    }
+
+    /// Which kinds of factor a session proved recently enough.
+    #[derive(Debug, Clone, Copy)]
+    struct Fresh {
+        any: bool,
+        first: bool,
+        second: bool,
+    }
+
+    /// What a recency requirement may change about `base`, the answer for
+    /// the same session without it. With `step_up` (MFA needed and the
+    /// client's recency) the second factor itself must be recent, else any
+    /// factor.
+    fn check_recency_change(
+        base: &Assessment,
+        result: &Assessment,
+        step_up: bool,
+        fresh: Fresh,
+        context: &str,
+    ) {
+        match (base, result) {
+            (Assessment::Satisfied { .. }, Assessment::Satisfied { auth_time, .. }) => {
+                let met = if step_up { fresh.second } else { fresh.any };
+                assert!(met, "{context}");
+                assert!(*auth_time >= at(10), "{context}");
+            }
+            // Only the second factor is too old: just that again.
+            (
+                Assessment::Satisfied { .. },
+                Assessment::NeedSecondFactor { .. } | Assessment::NeedEnrollment,
+            ) => {
+                assert!(step_up && !fresh.second && fresh.first, "{context}");
+            }
+            // Nothing recent enough: sign in again.
+            (Assessment::Satisfied { .. }, Assessment::NeedReauth) => {
+                let none = if step_up {
+                    !fresh.second && !fresh.first
+                } else {
+                    !fresh.any
+                };
+                assert!(none, "{context}");
+            }
+            // Recency never changes what rules 1 to 4 said.
+            (other, result) => assert_eq!(other, result, "{context}"),
+        }
     }
 
     #[test]
     fn exhaustive_recency() {
         // Factor ages (minutes) that straddle every window below.
         let ages = [0i64, 5, 15, 120];
-        let requirements = [
+        // Each is 10 minutes: a factor is recent enough when at most 10
+        // minutes old.
+        let windows = [
             Requirement {
                 max_age: Some(Duration::minutes(10)),
                 ..Requirement::default()
             },
             Requirement {
                 factor_after: Some(at(10)),
+                requested_at: Some(at(10)),
+                ..Requirement::default()
+            },
+            // max_age=0: a sign-in since the request.
+            Requirement {
+                max_age: Some(Duration::ZERO),
+                requested_at: Some(at(10)),
                 ..Requirement::default()
             },
             Requirement::sensitive_action(),
@@ -1271,49 +1783,59 @@ mod tests {
             require_verified_email: false,
         };
         for kinds in factor_lists().into_iter().filter(|kinds| kinds.len() <= 2) {
-            let mut age_lists: Vec<Vec<i64>> = vec![vec![]];
-            for _ in &kinds {
-                age_lists = age_lists
-                    .into_iter()
-                    .flat_map(|list| {
-                        ages.iter()
-                            .map(move |&age| [list.clone(), vec![age]].concat())
-                    })
-                    .collect();
-            }
-            for ages in age_lists {
+            for ages in age_lists(kinds.len(), &ages) {
                 let factors: Vec<ProvenFactor> = kinds
                     .iter()
                     .zip(&ages)
                     .map(|(&kind, &age)| proof(kind, age))
                     .collect();
+                // A factor of a kind that `counts`, at most 10 minutes old.
+                let fresh_of = |counts: fn(FactorKind) -> bool| {
+                    kinds
+                        .iter()
+                        .zip(&ages)
+                        .any(|(&kind, &age)| counts(kind) && age <= 10)
+                };
+                let fresh = Fresh {
+                    any: fresh_of(|_| true),
+                    first: fresh_of(FactorKind::is_first_factor),
+                    second: fresh_of(FactorKind::is_second_factor),
+                };
                 for enrolled in subsets(&SECOND_KINDS) {
                     let user = UserState {
                         active: true,
                         email_verified: true,
-                        enrolled_second_factors: enrolled,
+                        enrolled_second_factors: enrolled.clone(),
                         sso_required: false,
                     };
-                    let base = assess(&user, &factors, &policy, &Requirement::default(), NOW);
-                    for requirement in &requirements {
-                        let result = assess(&user, &factors, &policy, requirement, NOW);
-                        check_invariants(&user, &kinds, policy, requirement, &factors, &result);
-                        let freshest = ages.iter().min().copied().unwrap_or(i64::MAX);
-                        match (&base, &result) {
-                            // A recency requirement only ever adds NeedReauth.
-                            (Assessment::Satisfied { .. }, Assessment::NeedReauth) => {
-                                assert!(freshest > 10, "{kinds:?} {ages:?} {requirement:?}");
-                            }
-                            (
-                                Assessment::Satisfied { .. },
-                                Assessment::Satisfied { auth_time, .. },
-                            ) => {
-                                assert!(freshest <= 10, "{kinds:?} {ages:?} {requirement:?}");
-                                assert!(*auth_time >= at(10));
-                            }
-                            (other, result) => {
-                                assert_eq!(other, result, "{kinds:?} {ages:?} {requirement:?}");
-                            }
+                    for require_mfa in [false, true] {
+                        let base_requirement = Requirement {
+                            require_mfa,
+                            ..Requirement::default()
+                        };
+                        let base = assess(&user, &factors, &policy, &base_requirement, NOW);
+                        let mfa_needed = require_mfa || !enrolled.is_empty();
+                        for window in &windows {
+                            let requirement = Requirement {
+                                require_mfa,
+                                ..*window
+                            };
+                            let result = assess(&user, &factors, &policy, &requirement, NOW);
+                            check_invariants(
+                                &user,
+                                &kinds,
+                                policy,
+                                &requirement,
+                                &factors,
+                                &result,
+                            );
+                            // The client's recency with MFA needed is a step-up:
+                            // the second factor itself must be recent.
+                            let step_up = mfa_needed && requirement.recent.is_none();
+                            let context = format!(
+                                "{kinds:?} {ages:?} {enrolled:?} {requirement:?} -> {result:?}"
+                            );
+                            check_recency_change(&base, &result, step_up, fresh, &context);
                         }
                     }
                 }
@@ -1370,14 +1892,22 @@ mod tests {
     fn any_requirement() -> impl proptest::strategy::Strategy<Value = Requirement> {
         use proptest::prelude::*;
         let minutes = proptest::option::weighted(0.3, 0i64..240);
-        (minutes.clone(), minutes.clone(), any::<bool>(), minutes).prop_map(
-            |(max_age, factor_after, require_mfa, recent)| Requirement {
-                max_age: max_age.map(Duration::minutes),
-                factor_after: factor_after.map(at),
-                require_mfa,
-                recent: recent.map(Duration::minutes),
-            },
+        (
+            minutes.clone(),
+            minutes.clone(),
+            minutes.clone(),
+            any::<bool>(),
+            minutes,
         )
+            .prop_map(
+                |(max_age, requested_at, factor_after, require_mfa, recent)| Requirement {
+                    max_age: max_age.map(Duration::minutes),
+                    requested_at: requested_at.map(at),
+                    factor_after: factor_after.map(at),
+                    require_mfa,
+                    recent: recent.map(Duration::minutes),
+                },
+            )
     }
 
     proptest::proptest! {
@@ -1424,11 +1954,44 @@ mod tests {
             let kinds: Vec<FactorKind> = trusted.iter().map(|factor| factor.kind).collect();
             check_invariants(&user, &kinds, policy, &requirement, &trusted, &result);
 
+            // finish() never loops: taking the step each answer asks for,
+            // now, ends in Satisfied within four steps (sign in again,
+            // verify the email, the second factor or its setup), and signing
+            // in again is never answered with "sign in again".
+            if user.active {
+                let mut current = trusted.clone();
+                let mut answer = result.clone();
+                let mut steps = 0;
+                while let Some(next) = take_step(&user, &current, &answer) {
+                    let signed_in_again =
+                        matches!(answer, Assessment::NeedFirstFactor | Assessment::NeedReauth);
+                    current = next;
+                    answer = assess(&user, &current, &policy, &requirement, NOW);
+                    proptest::prop_assert!(
+                        !(signed_in_again
+                            && matches!(
+                                answer,
+                                Assessment::NeedFirstFactor | Assessment::NeedReauth
+                            )),
+                        "{:?} -> {:?}",
+                        current,
+                        answer
+                    );
+                    steps += 1;
+                    proptest::prop_assert!(steps <= 4, "{:?} -> {:?}", current, answer);
+                }
+                proptest::prop_assert!(answer.is_satisfied(), "{:?}", answer);
+            }
+
             if result.is_satisfied() {
-                // Recency: every window the request names holds a proof.
+                // Recency: every window the request names holds a proof. A
+                // proof made since the request meets max_age at any age.
                 let latest = trusted.iter().map(|factor| factor.at).max();
                 if let Some(max_age) = requirement.max_age {
-                    proptest::prop_assert!(latest.is_some_and(|at| at >= NOW - max_age));
+                    let oldest = requirement
+                        .requested_at
+                        .map_or(NOW - max_age, |requested| (NOW - max_age).min(requested));
+                    proptest::prop_assert!(latest.is_some_and(|at| at >= oldest));
                 }
                 if let Some(after) = requirement.factor_after {
                     proptest::prop_assert!(latest.is_some_and(|at| at >= after));

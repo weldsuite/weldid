@@ -23,12 +23,15 @@ pub const MFA_PATH: &str = "/mfa";
 pub const LOGIN_PATH: &str = "/login";
 
 /// What an auth request asks of the session, on top of the issuer's policy:
-/// `max_age`, `prompt=login` (a factor proven after the request was made)
-/// and `acr_values` that leave only `mfa`. `acr_values` lists the values
-/// the client accepts, in order of preference (OIDC Core 3.1.2.1): `mfa`
-/// requires a second factor unless `1` is listed too; values WeldID doesn't
-/// issue are ignored. The authorize endpoint and [`finish`] use this same
-/// function, so both judge a request alike.
+/// `max_age` (also met by a factor proven since the request was made, so
+/// `max_age=0` works), `prompt=login` (a factor proven after the request
+/// was made) and `acr_values` that leave only `mfa`. `acr_values` lists the
+/// values the client accepts, in order of preference (OIDC Core 3.1.2.1):
+/// `mfa` requires a second factor unless `1` is listed too; values WeldID
+/// doesn't issue are ignored. Where MFA is needed, `max_age` and
+/// `prompt=login` ask for a recent second factor (a step-up; see
+/// `weldid_core::assessment::assess`, rule 5). The authorize endpoint and
+/// [`finish`] use this same function, so both judge a request alike.
 pub fn requirement_for(auth_request: &AuthRequest) -> Requirement {
     let has = |list: &Option<String>, value: &str| {
         list.as_deref()
@@ -38,6 +41,7 @@ pub fn requirement_for(auth_request: &AuthRequest) -> Requirement {
         max_age: auth_request
             .max_age
             .map(|seconds| Duration::seconds(i64::from(seconds.max(0)))),
+        requested_at: Some(auth_request.created_at),
         factor_after: has(&auth_request.prompt, "login").then_some(auth_request.created_at),
         require_mfa: has(&auth_request.acr_values, "mfa") && !has(&auth_request.acr_values, "1"),
         recent: None,
@@ -59,9 +63,10 @@ pub fn redirect_to_step(
 }
 
 /// Where a session that isn't satisfied goes next: `P/verify` (unverified
-/// email), `P/mfa` (a second factor to prove or set up), `P/login`
-/// (nothing proven, or too long ago), each with `?ar=` when there is an
-/// auth request; a refused (disabled) account gets the "no access" page.
+/// email), `P/mfa` (a second factor to prove or set up, also again when a
+/// step-up finds the session's one too old), `P/login` (nothing proven, or
+/// too long ago), each with `?ar=` when there is an auth request; a refused
+/// (disabled) account gets the "no access" page.
 pub fn next_step(
     issuer: Issuer,
     assessment: &Assessment,

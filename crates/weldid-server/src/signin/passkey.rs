@@ -15,11 +15,12 @@
 //! | POST `P/mfa/passkey/options`, `P/mfa/passkey` | a passkey as the second step |
 //! | POST `P/mfa/enroll/passkey/options`, `P/mfa/enroll/passkey` | set up a passkey when the account must have a second factor |
 
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::response::Response;
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
+use weldid_core::assessment::Assessment;
 use weldid_core::factor::FactorKind;
 use weldid_ui::{Errors, LoginEmail, Page};
 
@@ -33,6 +34,7 @@ use super::{
 use crate::error::AppError;
 use crate::factors::{self, CsrfJson, PasskeyFailure, json_response, passkey_error};
 use crate::middleware::csrf::CsrfForm;
+use crate::middleware::locale::query_param;
 use crate::middleware::session::{BrowserSession, add_factor, bind_user};
 use crate::ratelimit::Rule;
 use crate::render::RequestCtx;
@@ -163,14 +165,18 @@ pub async fn login(
     .await
 }
 
-/// `POST P/mfa/passkey/options`: options for a passkey of the signed-in
-/// user, when the sign-in needs a second factor and the account has one.
+/// `POST P/mfa/passkey/options[?ar=]`: options for a passkey of the
+/// signed-in user, when the sign-in (for the auth request `ar`: a step-up
+/// asks for a passkey again although the session proved one) needs a second
+/// factor and the account has one.
 pub async fn verify_options(
     State(state): State<AppState>,
     session: BrowserSession,
+    RawQuery(query): RawQuery,
     CsrfJson(_): CsrfJson<OptionsRequest>,
 ) -> Result<Response, AppError> {
-    let Ok(step) = load(&state, &session, None).await? else {
+    let ar = query_param(query.as_deref(), "ar");
+    let Ok(step) = load(&state, &session, ar.as_deref()).await? else {
         return Ok(not_now());
     };
     if !needs_second_factor(&step, FactorKind::Passkey) {
@@ -233,16 +239,25 @@ pub async fn verify(
     }
 }
 
-/// `POST P/mfa/enroll/passkey/options`: registration options when the
-/// sign-in must set up its first second factor (and may: rule 3).
+/// `POST P/mfa/enroll/passkey/options[?ar=]`: registration options when the
+/// sign-in (for the auth request `ar`, whose `acr_values` may be why) must
+/// set up its first second factor, and may (rule 3). Only checks: an options
+/// request never moves the sign-in on.
 pub async fn enroll_options(
     State(state): State<AppState>,
     session: BrowserSession,
+    RawQuery(query): RawQuery,
     CsrfJson(_): CsrfJson<OptionsRequest>,
 ) -> Result<Response, AppError> {
-    let Ok(step) = load_enrolment(&state, &session, None).await? else {
+    let ar = query_param(query.as_deref(), "ar");
+    let Ok(step) = load(&state, &session, ar.as_deref()).await? else {
         return Ok(not_now());
     };
+    if step.assessment != Assessment::NeedEnrollment
+        || !factors::may_enroll(&state, &session, &step.user).await?
+    {
+        return Ok(not_now());
+    }
     let options = factors::registration_options(&state, &session, &step.user).await?;
     Ok(json_response(StatusCode::OK, &options))
 }
