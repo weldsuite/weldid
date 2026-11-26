@@ -308,3 +308,67 @@ async fn second_factor_checks_are_rate_limited_per_account() {
         .await;
     assert_eq!(done.location(), Some("/account"));
 }
+
+/// Rule 4: a password sign-in makes its network familiar, but that buys no
+/// budget of code guesses of its own. Whoever has the password could
+/// otherwise sign in from network after network and guess on each.
+#[tokio::test]
+async fn networks_made_familiar_with_the_password_share_one_code_budget() {
+    let app = TestApp::new().await;
+    let user = ada(&app).await;
+    let secret = enrol_totp(&app, P, &user).await;
+    let wrong = wrong_code(&app, &secret);
+    let mut first = browser(&app);
+    first.set_client_ip("198.51.100.20");
+    let at_mfa = password_login(&mut first, "", "ada@example.com", TestApp::PASSWORD).await;
+    assert_eq!(at_mfa.location(), Some("/mfa"), "{}", at_mfa.text());
+    first.get("/mfa").await;
+    for _ in 0..10 {
+        let guess = first.post_form("/mfa", &[("code", &wrong)]).await;
+        assert_eq!(guess.status, StatusCode::BAD_REQUEST, "{}", guess.text());
+    }
+    // Another network, made familiar the same way: the budget is spent.
+    let mut second = browser(&app);
+    second.set_client_ip("203.0.113.77");
+    let at_mfa = password_login(&mut second, "", "ada@example.com", TestApp::PASSWORD).await;
+    assert_eq!(at_mfa.location(), Some("/mfa"), "{}", at_mfa.text());
+    second.get("/mfa").await;
+    let guess = second.post_form("/mfa", &[("code", &wrong)]).await;
+    assert_eq!(guess.status, StatusCode::TOO_MANY_REQUESTS);
+    // And so is the first network's, home or not.
+    let guess = first.post_form("/mfa", &[("code", &wrong)]).await;
+    assert_eq!(guess.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// Rule 4: second-factor checks have a cap for the day as well, so a fresh
+/// 15 minutes doesn't bring fresh guesses forever (an authenticator code's
+/// odds stay at a few percent a year for someone holding the password).
+#[tokio::test]
+async fn second_factor_checks_have_a_cap_for_the_day() {
+    let app = TestApp::new().await;
+    let user = ada(&app).await;
+    let secret = enrol_totp(&app, P, &user).await;
+    for _ in 0..5 {
+        let mut client = at_second_step(&app).await;
+        let wrong = wrong_code(&app, &secret);
+        for _ in 0..10 {
+            let guess = client.post_form("/mfa", &[("code", &wrong)]).await;
+            assert_eq!(guess.status, StatusCode::BAD_REQUEST, "{}", guess.text());
+        }
+        app.advance(Duration::minutes(16));
+    }
+    // A fresh 15 minutes, but the day's 50 are spent: not even the right
+    // code gets through.
+    let mut client = at_second_step(&app).await;
+    let right = client
+        .post_form("/mfa", &[("code", &code_now(&app, &secret))])
+        .await;
+    assert_eq!(right.status, StatusCode::TOO_MANY_REQUESTS);
+    // The next day it does.
+    app.advance(Duration::days(1));
+    let mut client = at_second_step(&app).await;
+    let done = client
+        .post_form("/mfa", &[("code", &code_now(&app, &secret))])
+        .await;
+    assert_eq!(done.location(), Some("/account"));
+}

@@ -117,6 +117,8 @@ pub fn verify_response(encoded: &str, expected: &Expected<'_>) -> Result<SamlIde
     if expected.idp.certificates.is_empty() {
         return Err(SamlError::Signature);
     }
+    // libxml2 (under xmlsec) must read the very document the shape checked.
+    signature::libxml2_reads_the_response(&document)?;
     let signed = signature::reduce_to_signed(&document, expected.idp.certificates)?;
     let reduced = xml::parse(&signed).map_err(|problem| SamlError::Xml(problem.as_str()))?;
     let assertion = signed_assertion(&reduced)?;

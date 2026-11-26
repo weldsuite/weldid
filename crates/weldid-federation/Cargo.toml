@@ -47,6 +47,10 @@ rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"
 # builds have it.
 [target.'cfg(not(windows))'.dependencies]
 samael = "0.0.22"
+# The libxml2 bindings samael uses (same version), to parse a response once
+# strictly, without recovery or network access, before samael and xmlsec
+# see it (`saml::signature::libxml2_reads_the_response`).
+libxml = "0.3.3"
 
 [dev-dependencies]
 weldid-federation = { path = ".", features = ["testing"] }

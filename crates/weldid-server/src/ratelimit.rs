@@ -40,6 +40,14 @@ pub enum Rule {
     SignInPerAccount,
     /// Sign-in attempts per client IP: 50 per 15 minutes.
     SignInPerIp,
+    /// Second-factor checks per account (authenticator and recovery codes,
+    /// passkeys at the sign-in's second step), whatever the network: 50 per
+    /// day, on top of [`Rule::SignInPerAccount`]'s 10 per 15 minutes for the
+    /// same checks. Whoever reaches the second step proved the first factor,
+    /// so these are the guesses of someone who may hold the password; the
+    /// day's cap keeps an authenticator code's odds against them at a few
+    /// percent a year.
+    SecondFactorPerAccount,
     /// Code emails per address: 5 per hour.
     CodeSendPerEmail,
     /// Sign-ups per client IP: 10 per hour.
@@ -70,9 +78,10 @@ pub enum Rule {
 }
 
 impl Rule {
-    pub const ALL: [Rule; 10] = [
+    pub const ALL: [Rule; 11] = [
         Rule::SignInPerAccount,
         Rule::SignInPerIp,
+        Rule::SecondFactorPerAccount,
         Rule::CodeSendPerEmail,
         Rule::SignUpPerIp,
         Rule::TokenPerClient,
@@ -88,6 +97,7 @@ impl Rule {
         match self {
             Rule::SignInPerAccount => "sign_in_account",
             Rule::SignInPerIp => "sign_in_ip",
+            Rule::SecondFactorPerAccount => "second_factor_account",
             Rule::CodeSendPerEmail => "code_send_email",
             Rule::SignUpPerIp => "sign_up_ip",
             Rule::TokenPerClient => "token_client",
@@ -103,7 +113,7 @@ impl Rule {
     pub fn limit(self) -> u64 {
         match self {
             Rule::SignInPerAccount | Rule::SignUpPerIp => 10,
-            Rule::SignInPerIp => 50,
+            Rule::SignInPerIp | Rule::SecondFactorPerAccount => 50,
             Rule::CodeSendPerEmail => 5,
             Rule::TokenPerClient | Rule::TokenPerIp | Rule::AnonymousSessionPerIp => 600,
             Rule::AuthorizePerIp => 300,
@@ -121,6 +131,7 @@ impl Rule {
             | Rule::RegisterPerIp => Duration::hours(1),
             Rule::TokenPerClient | Rule::TokenPerIp => Duration::minutes(1),
             Rule::AuthorizePerIp | Rule::MetadataFetchPerIp => Duration::minutes(5),
+            Rule::SecondFactorPerAccount => Duration::days(1),
         }
     }
 
@@ -135,6 +146,7 @@ impl Rule {
         match self {
             Rule::SignInPerAccount
             | Rule::SignInPerIp
+            | Rule::SecondFactorPerAccount
             | Rule::CodeSendPerEmail
             | Rule::SignUpPerIp
             | Rule::RegisterPerIp => FailMode::Closed,
@@ -434,6 +446,8 @@ mod tests {
         assert_eq!(Rule::SignInPerAccount.limit(), 10);
         assert_eq!(Rule::SignInPerAccount.window(), Duration::minutes(15));
         assert_eq!(Rule::SignInPerIp.limit(), 50);
+        assert_eq!(Rule::SecondFactorPerAccount.limit(), 50);
+        assert_eq!(Rule::SecondFactorPerAccount.window(), Duration::days(1));
         assert_eq!(Rule::CodeSendPerEmail.limit(), 5);
         assert_eq!(Rule::CodeSendPerEmail.window(), Duration::hours(1));
         assert_eq!(Rule::SignUpPerIp.limit(), 10);
@@ -445,6 +459,7 @@ mod tests {
         for rule in [
             Rule::SignInPerAccount,
             Rule::SignInPerIp,
+            Rule::SecondFactorPerAccount,
             Rule::CodeSendPerEmail,
             Rule::SignUpPerIp,
         ] {

@@ -46,7 +46,8 @@ use zeroize::Zeroizing;
 
 use super::complete::{LOGIN_PATH, MFA_PATH, finish, redirect_to_step, requirement_for};
 use super::{
-    CountedCheck, is_rate_limited, limit_credential_check, load_auth_request, record_failure, show,
+    CountedCheck, is_rate_limited, limit_credential_check, limit_second_factor_check,
+    load_auth_request, record_failure, show,
 };
 use crate::audit::Audit;
 use crate::error::AppError;
@@ -239,9 +240,10 @@ pub async fn page(
     }
 }
 
-/// Counts one second-factor check against the sign-in limits per account
-/// and per IP (rule 4): the counted check (given back when the factor is
-/// proven), or the challenge with "too many attempts" when over.
+/// Counts one second-factor check against the second step's limits per
+/// account and per IP ([`limit_second_factor_check`], rule 4): the counted
+/// check (given back when the factor is proven), or the challenge with "too
+/// many attempts" when over.
 pub async fn limit(
     state: &AppState,
     ctx: &RequestCtx,
@@ -249,7 +251,7 @@ pub async fn limit(
     step: &MfaStep,
     method: &str,
 ) -> Result<Result<CountedCheck, Response>, AppError> {
-    match limit_credential_check(state, session.issuer, ctx, &step.user.email_normalized).await {
+    match limit_second_factor_check(state, session.issuer, ctx, &step.user.email_normalized).await {
         Ok(counted) => Ok(Ok(counted)),
         Err(error) if is_rate_limited(&error) => Ok(Err(challenge_page(
             state,

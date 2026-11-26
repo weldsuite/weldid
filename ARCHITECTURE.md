@@ -668,13 +668,17 @@ at the IdP (`saml.entityId`, `saml.acsUrl` in the API).
   transient), under the IdP's entity id.
 - **The profile** (rule 7, `saml::verify_response`): on the document as
   received, a namespace-aware reader that refuses DTDs, entities,
-  comments, processing instructions and CDATA, then a grammar (one
+  comments, processing instructions and CDATA, an XML declaration in any
+  but the grammar's own form and a `<` in an attribute value (quick-xml and
+  libxml2's recovery read those differently), then a grammar (one
   `Response`, exactly one `Assertion` anywhere and as its child, with its
   own enveloped signature over exactly its `ID`; no `Advice`,
   `Extensions`, `Object`, encrypted parts or `xml:id`; RSA or ECDSA with
   SHA-2; only enveloped and exclusive-canonicalization transforms;
-  `Destination` and `InResponseTo` exact; `Status` success); then xmlsec
-  verifies every signature with the connection's certificates and reduces
+  `Destination` and `InResponseTo` exact; `Status` success); then libxml2
+  reads the document once strictly (no recovery, no network access) and must
+  find the same `samlp:Response`, since samael parses with recovery on and
+  xmlsec fetches what that parse holds; then xmlsec verifies every signature with the connection's certificates and reduces
   the document to what they cover; then, from that only: the assertion is
   the one the grammar saw, issuer, audience (every restriction), bearer
   confirmation (`Recipient`, `InResponseTo`, `NotOnOrAfter` required),
@@ -808,8 +812,12 @@ A client that isn't `first_party` (registered, a metadata document, or a
 config client with `first_party = false`) gets an authorization code only for
 scopes the person allowed it. `oidc::complete::issue_authorization_code` (the
 one place a code is made) asks `signin::consent::needs_consent`: no grant, a
-grant that doesn't cover the auth request's scopes, or `prompt=consent` → a 303
-to `P/consent?ar=` (with `prompt=none`: `consent_required` at the redirect URI).
+grant that doesn't cover the auth request's scopes, a grant given for another
+redirect host than the request's, or `prompt=consent` → a 303 to
+`P/consent?ar=` (with `prompt=none`: `consent_required` at the redirect URI).
+The host is part of what was allowed: a registered or metadata-document client
+lists redirect URIs on any hosts, so consent shown for one host never sends a
+code to another without asking.
 
 `GET P/consent` shows, for a session that passes the assessment for that auth
 request (else `finish` decides): the client's name with its initials (no logo is
@@ -824,7 +832,7 @@ request id, client id, redirect URI and scopes. The POST recomputes it for the
 auth request it names, so a page shown for one request can't approve another,
 nor one of another session; then it re-runs the assessment and re-reads the
 client. Allow: the grant is recorded (scopes added to earlier ones, never
-removed; `consent_given` audited) and the code issued (without asking again,
+removed, with the redirect host shown; `consent_given` audited) and the code issued (without asking again,
 even for `prompt=consent`). Deny: the auth request is completed and the browser
 goes to the redirect URI with `access_denied`, `state` and `iss`
 (`consent_denied`).
@@ -1222,7 +1230,12 @@ refetch for an unknown `kid`), token and revocation requests per IP (600 per min
 before the client authenticates) and per confidential client (600 per
 minute, once it has authenticated; a public client has none, so nobody can
 spend the web app's budget for every user), new anonymous sessions per IP (600
-per hour), authorization requests per IP (300 per 5 minutes). Fixed windows;
+per hour), authorization requests per IP (300 per 5 minutes). Second-factor checks at the
+sign-in's second step (authenticator and recovery codes, passkeys) count
+against a per-account budget of their own instead, one for every network (10
+per 15 min), and against 50 per day per account: a network becomes familiar
+with a first factor alone, so whoever has the password must not get a fresh
+budget of code guesses on each network they sign in from. Fixed windows;
 keys are hashed (SHA-256) before they are kept. A per-IP key is the IPv4
 address, or an IPv6 address's /64 (one subscriber's network), so rotating
 addresses inside a /64 gets no fresh budget. Sign-ups count against the
