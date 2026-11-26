@@ -35,23 +35,26 @@ WeldID is written in Rust and licensed under AGPL-3.0-only.
   hooks, no LDAP, no SMS codes, no token exchange, no device flow, no
   impersonation and no SCIM. Each of these is a source of security advisories
   in other servers, and each would need its own design review.
-- **Usable on its own yet.** See the status below.
+- **Ready for installs outside WeldSuite yet.** See the status below.
 
 ## Status
 
-**Pre-1.0, under construction. Do not use it to protect real accounts.**
+**Pre-1.0.** WeldSuite's EU installs sign in through WeldID, but it has not
+yet had its outside security review. Until 1.0, don't use it to protect
+accounts outside a WeldSuite install.
 
-- The repository is private while WeldID is built. It is published at 1.0,
-  after an outside security review and before the first real person signs in.
-- 1.0 ships when all four groups of sign-in methods work (passwords and email
-  codes; TOTP and passkeys; Google, Microsoft and Apple; enterprise SSO).
-  All four are built, enterprise SSO over OpenID Connect and SAML 2.0
-  included. Phase 5 ends with SSO through Entra ID (OpenID Connect and SAML)
-  and Google Workspace (SAML) on EU test; then phase 6 (1.0): the hardening
-  pass, the outside review (SAML in particular), OpenID certification.
+- All four groups of sign-in methods that 1.0 needs are built: passwords and
+  email codes; TOTP and passkeys; Google, Microsoft and Apple; enterprise SSO
+  over OpenID Connect and SAML 2.0.
+- What 1.0 still needs: the outside security review (SAML in particular; its
+  scope is [docs/pentest-scope.md](docs/pentest-scope.md)) with its findings
+  fixed, and OpenID certification ([docs/certification.md](docs/certification.md)).
+- Releases are pre-releases, `v0.1.0-alpha.N`. SECURITY.md says which ones get
+  security fixes.
 - The design and the reasons for it are in [ARCHITECTURE.md](ARCHITECTURE.md),
   [THREAT-MODEL.md](THREAT-MODEL.md) and [docs/rules.md](docs/rules.md). The
-  decision record is SEC-019 in WeldSuite's documentation repository.
+  decision record, ADR SEC-019, is in WeldSuite's internal documentation,
+  which is not public.
 
 ## Security
 
@@ -85,7 +88,7 @@ crates/
 deploy/helm/weldid/     the Helm chart
 Dockerfile              the container image (distroless, non-root)
 docs/                   security rules, conformance, certification, pentest scope
-.github/workflows/      CI, daily dependency audit, CodeQL (by hand until 1.0), conformance, release
+.github/workflows/      CI, daily dependency audit, CodeQL, conformance, fuzzing, Helm, release
 deny.toml               dependency policy (cargo-deny)
 ```
 
@@ -104,9 +107,8 @@ cargo test --workspace --all-features
 cargo deny check --warn unmaintained     # needs: cargo install cargo-deny --locked
 ```
 
-These are the checks CI runs on every pull request that changes code; the
-changes it skips (prose, the Helm chart, other workflows) are listed in
-`.github/workflows/ci.yml`.
+These are the checks CI runs on every pull request
+(`.github/workflows/ci.yml`).
 
 SAML signatures go through `samael` on xmlsec1, so Linux and macOS builds
 need its C libraries: `apt install libxmlsec1-dev libxml2-dev libssl-dev
@@ -214,6 +216,11 @@ Browsers treat `http://localhost` as a secure context, so WeldID's `__Host-`
 cookies work there without TLS. Anywhere else, WeldID runs behind a proxy that
 terminates TLS.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). A weakness in WeldID goes through
+[SECURITY.md](SECURITY.md), never an issue or a pull request.
+
 ## Licence
 
 WeldID is licensed under the GNU Affero General Public License, version 3 only
@@ -222,3 +229,7 @@ AGPL requires you to offer its source to the people who use it.
 
 WeldSuite also offers WeldID under a commercial licence, like the rest of the
 platform. Ask WeldSuite if the AGPL does not work for you.
+
+The WeldSuite name and logo, which WeldID's pages and emails show, are
+trademarks and are not covered by the AGPL; see WeldSuite's
+[trademark policy](https://github.com/weldsuite/weldsuite/blob/main/TRADEMARK.md).

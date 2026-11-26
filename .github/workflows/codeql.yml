@@ -1,23 +1,22 @@
-# CodeQL for Rust. Results go to the repository's code scanning alerts.
+# CodeQL for Rust on pull requests, on main, and weekly with the latest
+# queries. Results go to the repository's code scanning alerts, which are
+# free on a public repository.
 #
-# Started by hand only, for now. While the repository is private, code
-# scanning needs GitHub Code Security (Advanced Security) on the organization;
-# without it every run spends 11–12 minutes analysing and then fails at the
-# upload ("Code Security must be enabled for this repository to use code
-# scanning"), so it reports nothing.
-#
-# Turn the triggers below back on when the repository goes public at 1.0 (code
-# scanning is free for public repositories) or when Code Security is enabled:
-#
-#   pull_request:
-#   push:
-#     branches: [main]
-#   schedule:
-#     - cron: "41 3 * * 1"   # weekly, with the latest queries
+# On a private one, code scanning needs GitHub Code Security: without it the
+# analysis runs for over 15 minutes and then fails at the upload. So the
+# first job looks up the repository's visibility, and the analysis runs only
+# when it is public (it shows as skipped otherwise). A schedule's event
+# carries no repository, so the visibility comes from the API, not from
+# `github.event`.
 
 name: CodeQL
 
 on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 3 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -28,8 +27,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  visibility:
+    name: Repository visibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      public: ${{ steps.check.outputs.public }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          private="$(gh api "repos/$REPOSITORY" --jq .private)"
+          if [ "$private" = "false" ]; then
+            echo "public=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "public=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::The repository is private: CodeQL is skipped until it is public (code scanning needs Code Security on a private repository)."
+          fi
+
   analyze:
     name: Analyze (rust)
+    needs: visibility
+    if: needs.visibility.outputs.public == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

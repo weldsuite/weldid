@@ -1,7 +1,7 @@
 # Fuzzing (docs/fuzzing.md): every target under fuzz/ for a few minutes,
-# weekly on main and by hand. Not on pull requests: Actions minutes cost
-# money on this private repository, and a five-minute run per target adds
-# little per PR. Run a target locally before merging a parser change.
+# nightly on main and by hand. Not on pull requests: a five-minute run per
+# target adds little per PR. Run a target locally before merging a parser
+# change.
 #
 # The corpus is kept between runs (actions/cache), so each run starts where
 # the last one stopped. A crash fails the job and uploads the input
@@ -16,7 +16,7 @@ name: Fuzz
 
 on:
   schedule:
-    - cron: '41 2 * * 0'
+    - cron: '41 2 * * *'
   workflow_dispatch:
     inputs:
       seconds:
