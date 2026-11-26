@@ -236,13 +236,17 @@ pub fn assess(
     let proven_since = |since: OffsetDateTime, counts: &dyn Fn(FactorKind) -> bool| {
         latest.iter().any(|&(kind, at)| counts(kind) && at >= since)
     };
-    // The client's recency, then a sensitive action's window: with MFA
-    // needed, only a second-factor kind meets either.
-    let windows = [
+    // The client's recency and a sensitive action's window: the later one
+    // holds (meeting it meets both). With MFA needed, only a second-factor
+    // kind meets it.
+    let since = [
         requirement.fresh_since(now),
         requirement.recent.map(|window| now - window),
-    ];
-    for since in windows.into_iter().flatten() {
+    ]
+    .into_iter()
+    .flatten()
+    .max();
+    if let Some(since) = since {
         let met = if mfa_needed {
             proven_since(since, &|kind| kind.is_second_factor())
         } else {
@@ -948,6 +952,29 @@ mod tests {
             Assessment::NeedSecondFactor {
                 allowed: vec![Totp]
             }
+        );
+    }
+
+    #[test]
+    fn the_later_of_two_windows_decides() {
+        // prompt=login from 17 minutes ago and a sensitive action's window
+        // ending now: a password since the request but not since now, and
+        // an old code. Judged by the later window: sign in again.
+        let requirement = Requirement {
+            factor_after: Some(at(17)),
+            require_mfa: true,
+            recent: Some(Duration::ZERO),
+            ..Requirement::default()
+        };
+        assert_eq!(
+            assess(
+                &user(&[]),
+                &[proof(Password, 16), proof(Totp, 143)],
+                &OPTIONAL,
+                &requirement,
+                NOW
+            ),
+            Assessment::NeedReauth
         );
     }
 
