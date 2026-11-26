@@ -9,11 +9,10 @@ The workflow is `.github/workflows/conformance.yml`; the files it uses are in
 `tests/conformance/`. It runs on pull requests that touch the protocol code
 (`crates/weldid-server/src/oidc/`, `signin/`, `middleware/`, `clients.rs`,
 `keys.rs`, `tokens.rs`, `crates/weldid-core/`, the migrations, the sign-in
-templates, `tests/conformance/` and the workflow), once a week on `main`
-(Monday morning), and by hand. Not nightly: a run takes about 20 runner
-minutes, and Actions minutes in this private repository cost money; the pull
-request runs catch what a change breaks, and the weekly run catches the rest
-(a new suite image, a dependency).
+templates, `tests/conformance/` and the workflow), nightly on `main`, and by
+hand. The pull request runs catch what a change breaks, and the nightly run
+catches the rest (a dependency update, a change outside those paths). A run
+takes about 20 runner minutes.
 
 ## The suite
 

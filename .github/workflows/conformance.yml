@@ -1,8 +1,7 @@
 # OpenID Foundation conformance suite against WeldID. Plan: docs/conformance.md.
 #
-# Runs on pull requests that touch the protocol code (the paths below), once
-# a week on main (a run takes about 20 runner minutes, and minutes in this
-# private repo cost money), and by hand.
+# Runs on pull requests that touch the protocol code (the paths below),
+# nightly on main (a run takes about 20 runner minutes), and by hand.
 
 name: Conformance
 
@@ -21,8 +20,8 @@ on:
       - tests/conformance/**
       - .github/workflows/conformance.yml
   schedule:
-    # Mondays 03:17 UTC, on main.
-    - cron: "17 3 * * 1"
+    # Nightly, 03:17 UTC, on main.
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions:

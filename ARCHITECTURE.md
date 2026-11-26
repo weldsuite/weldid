@@ -3,8 +3,9 @@
 WeldID is the OpenID Connect provider of one WeldSuite install (EU, or a
 self-hosted install). It authenticates people and issues tokens. It does **not**
 know workspaces, memberships or roles: WeldSuite keeps those ("membership
-mode"). Plan and decision: `weldsuite-documentation/plans/weldid-auth-server.md`,
-ADR SEC-019.
+mode"). Plan and decision: `plans/weldid-auth-server.md` and ADR SEC-019 in
+WeldSuite's internal documentation repository (`weldsuite-documentation`,
+not public).
 
 This document is the contract between the crates. Change it in the same commit
 as the code that changes the contract.

@@ -125,7 +125,7 @@ version of the same product before paying twice).
 - Add **RP-Initiated + Back-Channel Logout** in the same calendar year if
   back-channel logout is built by then (no extra fee); otherwise in the next
   certification.
-- Keep running the suite in CI either way (it already does, weekly and on
+- Keep running the suite in CI either way (it already does, nightly and on
   protocol changes), so the certified profiles stay green between releases.
 
 What stays with the maintainer: whether to certify at all, membership, the

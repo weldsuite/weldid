@@ -41,11 +41,11 @@ takes a few GB.
 ## In CI
 
 The `Fuzz` workflow (`.github/workflows/fuzz.yml`) runs every target for
-five minutes. It runs weekly on `main` (Sundays) and by hand (Actions →
-Fuzz → Run workflow, with the seconds per target and optionally the
-targets). It never runs on pull requests, because Actions minutes cost
-money on the private repository. Run the relevant target locally before
-merging a parser change. The corpus is kept between runs.
+five minutes. It runs nightly on `main` and by hand (Actions → Fuzz → Run
+workflow, with the seconds per target and optionally the targets). It
+doesn't run on pull requests: a five-minute run per target adds little to a
+single change. Run the relevant target locally before merging a parser
+change. The corpus is kept between runs.
 
 ## A crash
 

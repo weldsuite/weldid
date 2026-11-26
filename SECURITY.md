@@ -8,7 +8,7 @@ work with you to fix it before it is made public.
 
 | Version | Supported |
 |---|---|
-| Before 1.0 | The latest pre-release (`v0.1.0-alpha.N`) and the latest commit on `main`. The repository is private until the outside review before 1.0 has passed |
+| Before 1.0 | The latest pre-release (`v0.1.0-alpha.N`) and the latest commit on `main`. WeldID has not yet had its outside security review (see the README's status) |
 | 1.x | The latest minor release. Security fixes ship as a patch release of that minor version |
 
 When a release is no longer supported, its release notes say so.
@@ -20,8 +20,8 @@ Use GitHub's private vulnerability reporting on this repository:
 (<https://github.com/weldsuite/weldid/security/advisories/new>). The report
 stays private between you and the maintainers until we publish an advisory.
 
-<!-- MAINTAINER: add the security mailbox here before 1.0, for reporters who can't use GitHub. Do not publish this file without it. -->
-**Email:** _to be added by the maintainer before 1.0._
+If you can't use GitHub, email **security@weldsuite.org**. Ask for a PGP key
+first if you want to encrypt your report.
 
 Please do not open a public issue, pull request or discussion for a
 vulnerability.
@@ -32,9 +32,8 @@ default it points here; an operator lists their own security contact in
 their install reaches them. A weakness in WeldID itself belongs here either
 way.
 
-Until the repository is public, private vulnerability reporting is not
-available on it. The outside reviewers report through the channel agreed in
-their engagement.
+Reviewers WeldSuite engages, such as the firm doing the outside review, report
+through the channel agreed in their engagement.
 
 ### What to include
 

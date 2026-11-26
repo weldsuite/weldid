@@ -1,23 +1,16 @@
-# CodeQL for Rust. Results go to the repository's code scanning alerts.
-#
-# Started by hand only, for now. While the repository is private, code
-# scanning needs GitHub Code Security (Advanced Security) on the organization;
-# without it every run spends 11–12 minutes analysing and then fails at the
-# upload ("Code Security must be enabled for this repository to use code
-# scanning"), so it reports nothing.
-#
-# Turn the triggers below back on when the repository goes public at 1.0 (code
-# scanning is free for public repositories) or when Code Security is enabled:
-#
-#   pull_request:
-#   push:
-#     branches: [main]
-#   schedule:
-#     - cron: "41 3 * * 1"   # weekly, with the latest queries
+# CodeQL for Rust on pull requests, on main, and weekly with the latest
+# queries. Results go to the repository's code scanning alerts, which are
+# free on a public repository. (On a private one, code scanning needs GitHub
+# Code Security, and without it the upload step fails.)
 
 name: CodeQL
 
 on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 3 * * 1"
   workflow_dispatch:
 
 permissions:
