@@ -354,6 +354,37 @@ async fn max_age_bounds_the_age_of_the_sign_in() {
 }
 
 #[tokio::test]
+async fn max_age_is_met_by_a_sign_in_made_for_the_request() {
+    // max_age=0 (WeldSuite's step-up sends it): signed in before the
+    // request, so sign in again.
+    let mut s = signed_in().await;
+    s.app.advance(Duration::minutes(10));
+    let ar = auth_request(&s, TestApp::PUBLIC_CLIENT, |r| r.max_age = Some(0)).await;
+    let response = s.client.get(&format!("/t/finish?ar={}", ar.id)).await;
+    assert_eq!(
+        response.location(),
+        Some(format!("/login?ar={}", ar.id).as_str())
+    );
+    // The sign-in made for the request counts though time has passed since
+    // (a real clock always moves between proving and finishing), so the
+    // person is never sent back to sign in again and again.
+    s.app.advance(Duration::seconds(20));
+    s.app
+        .add_session_factor(P, &s.session, FactorKind::Password)
+        .await;
+    s.app.advance(Duration::minutes(1));
+    let response = s.client.get(&format!("/t/finish?ar={}", ar.id)).await;
+    assert!(
+        response
+            .location()
+            .unwrap()
+            .starts_with(TestApp::PUBLIC_REDIRECT),
+        "{:?}",
+        response.location()
+    );
+}
+
+#[tokio::test]
 async fn acr_values_that_accept_1_need_no_second_factor() {
     // acr_values lists what the client accepts (OIDC Core 3.1.2.1): with
     // `1` among them, a password is enough, whatever the order.

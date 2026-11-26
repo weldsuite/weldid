@@ -302,10 +302,29 @@ value instead (with a warning).
   (`FactorKind::Sso`) counts as the first factor, so turning enforcement on
   stops existing password, code, passkey and social sessions at their next
   token, refresh or account request.
-- `Requirement` comes from the request: `max_age`, `prompt=login` (a factor
+- `Requirement` comes from the request: `max_age` (a factor at most that
+  old, or proven since the auth request was created: the person signed in
+  for this very request, so the time that takes, or the consent page, never
+  sends them back, and `max_age=0` can be met), `prompt=login` (a factor
   proven after the auth request was created), `acr_values` (`mfa` without
   `1`: the values are the ones the client accepts, OIDC Core 3.1.2.1), and
   "recent" (a factor within 10 minutes) for sensitive account actions.
+- Step-up: when MFA is needed (the issuer requires it, `acr_values` asks
+  for it, or the user has a second factor), the client's `max_age` and
+  `prompt=login` are met only by a **second-factor** kind (TOTP, recovery
+  code, passkey) inside the window. Typing the password again doesn't stand
+  in for the second factor, so "`amr` has `mfa`, `auth_time` N minutes ago"
+  means the second factor was proven N minutes ago or later. A session
+  whose second factor is too old but whose first factor is recent enough
+  (a password typed on the account page, an email code) gets
+  `NeedSecondFactor` and goes to `P/mfa`, which asks for the code or
+  passkey again; one where nothing is recent enough gets `NeedReauth` and
+  signs in again at `P/login` (which replaces the session's factors), then
+  `P/mfa`. A passkey used to sign in again is both at once. Without MFA, any
+  factor meets them, as before. "Recent" (WeldID's own sensitive account
+  actions) still takes any factor: signing in again there replaces the
+  session's factors, so the second factor is asked for again anyway.
+  `auth_time` stays the latest proof.
 - amr: password → `pwd`, email code → `email`, TOTP → `otp`, passkey →
   `hwk` + `user`, recovery code → `rcv`, federated and SSO → `fed`; `mfa` is added when
   a second-factor kind (TOTP, recovery code) is proven together with a first
@@ -1030,12 +1049,12 @@ only (RFC 8252 7.3).
 | GET | `P/reset` | `?flow=` | The reset page of a flow of this session |
 | POST | `P/reset`, `P/reset/resend` | `flow`, `code`, `password` | The password is checked first (a refused one costs no attempt), then the code. Success: new password, every session and refresh token of the user revoked, `password_reset` audit, "password changed" email, a fresh session bound (`email`), `finish` |
 | POST | `P/passkey/login/options`, `P/passkey/login` | JSON; `credential`, `ar` | Sign in with a passkey (discoverable; the button and the email field's autofill). Options rate-limited per IP like authorization requests; the answer per IP, then per account once the credential names one. Success binds the session (`Passkey`: possession and user verification, so MFA), "new sign-in" email, `finish`. A failure shows the email step with a message |
-| GET | `P/mfa` | `?ar=`, `?method=totp\|passkey\|recovery` | For `NeedSecondFactor`: the challenge with the chosen (else the first) of the account's methods and links to the others. `NeedEnrollment` → `P/mfa/enroll`; anything else → `finish` decides. Without a signed-in session → `P/login` |
+| GET | `P/mfa` | `?ar=`, `?method=totp\|passkey\|recovery` | For `NeedSecondFactor` (also a step-up whose second factor is older than the auth request's `max_age` or `prompt=login` allow: asked again although the session has one): the challenge with the chosen (else the first) of the account's methods and links to the others. `NeedEnrollment` → `P/mfa/enroll`; anything else → `finish` decides. Without a signed-in session → `P/login` |
 | POST | `P/mfa`, `P/mfa/recovery` | `code`, `ar` | An authenticator code (a time step once) or a recovery code (once). Rate-limited per account and IP before the check; success adds the factor to the session (`mfa_verified` audit; `recovery_code_used` with the codes left) and `finish` |
-| POST | `P/mfa/passkey/options`, `P/mfa/passkey` | JSON; `credential`, `ar` | A passkey of the signed-in user as the second step (`allowCredentials` = the user's passkeys); rate-limited like codes |
+| POST | `P/mfa/passkey/options`, `P/mfa/passkey` | `?ar=`, JSON; `credential`, `ar` | A passkey of the signed-in user as the second step (`allowCredentials` = the user's passkeys), judged with the auth request's requirement (the page puts `?ar=` on the options URL); rate-limited like codes |
 | GET | `P/mfa/enroll` | `?ar=` | For `NeedEnrollment` (the issuer or `acr_values` with `mfa` and without `1` needs a second factor and the account has none) with a first factor proven in the last 10 minutes (`may_enroll`; else `P/login`): choose an authenticator app or a passkey |
 | POST | `P/mfa/enroll/totp`, `P/mfa/enroll/totp/confirm` | `ar`; `setup`, `code` | Starts a setup (a POST; a GET never does) and shows the QR code and key; the first code confirms it (rate-limited), proves it in the session and shows the recovery codes once |
-| POST | `P/mfa/enroll/passkey/options`, `P/mfa/enroll/passkey` | JSON; `credential`, `name`, `ar` | Registers a passkey, proves it in the session, shows the recovery codes once |
+| POST | `P/mfa/enroll/passkey/options`, `P/mfa/enroll/passkey` | `?ar=`, JSON; `credential`, `name`, `ar` | Registers a passkey, proves it in the session, shows the recovery codes once. The options are judged with the auth request's requirement (`acr_values` may be why the enrolment is needed) and only checked: an options request never moves the sign-in on |
 | POST | `P/mfa/continue` | `ar` | After the recovery codes: `finish` |
 | GET | `P/logout` | | Sign-out confirmation (GET signs nobody out) |
 | POST | `P/logout` | | Revokes the session and its refresh tokens, clears the cookie, `session.revoked`, → `P/login` |
@@ -1283,7 +1302,9 @@ is the one path from "a factor was just proven" to "redirect the browser": it
 re-reads the user, runs the assessment with what the auth request asks for
 (`requirement_for`: `max_age`, `prompt=login`, `acr_values` with `mfa` and
 without `1`), and either
-redirects to the next step (`P/verify`, `P/mfa`, `P/login`, with `?ar=`), to
+redirects to the next step (`P/verify`, `P/mfa`, `P/login`, with `?ar=`; a
+step-up whose second factor is too old goes to `P/mfa`, not back to
+`P/login`, so it can't loop), to
 `P/account` (no auth request), or issues the authorization code through
 `oidc::complete::issue_authorization_code`, the one place a code is made. That
 function checks the auth request belongs to the session and issuer, the

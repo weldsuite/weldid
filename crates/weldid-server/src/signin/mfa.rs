@@ -5,11 +5,16 @@
 //! `NeedSecondFactor` (prove one of the account's factors: an authenticator
 //! code, a passkey, a recovery code) or `NeedEnrollment` (the issuer or the
 //! app requires two-step verification and the account has none: set one up
-//! at `P/mfa/enroll`). Every handler re-reads the user and re-runs the
-//! assessment; a step that is no longer needed hands over to `finish`, which
-//! decides again. A second factor is only ever added to a session that
-//! already proved a first factor for the same user (`add_factor`), so an
-//! identify-only or abandoned session can't be completed here.
+//! at `P/mfa/enroll`). That includes a step-up: the auth request's
+//! `max_age` or `prompt=login` needs a second factor more recent than the
+//! one the session proved, so the challenge is shown again although the
+//! session has one. Every handler re-reads the user and re-runs the
+//! assessment with the auth request's requirement (the passkey options
+//! too, from `?ar=`); a step that is no longer needed hands over to
+//! `finish`, which decides again. A second factor is only ever added to a
+//! session that already proved a first factor for the same user
+//! (`add_factor`), so an identify-only or abandoned session can't be
+//! completed here.
 //!
 //! | Route | |
 //! |---|---|

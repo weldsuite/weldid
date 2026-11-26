@@ -58,8 +58,9 @@
 //! | `account_two_step` | add, rename, remove, new codes | `P/account/two-step/{totp,totp/remove,passkey,passkey/rename,passkey/remove,recovery-codes}` | `credential`, `name`, `passkey` |
 //!
 //! A passkey form (`data-passkey`) is completed by the script: it asks
-//! `data-options` (JSON, `X-CSRF-Token`) for the WebAuthn options, runs the
-//! browser's ceremony and posts the result in `credential` (JSON).
+//! `data-options` (JSON, `X-CSRF-Token`; carrying `ar` on a sign-in page of
+//! an auth request) for the WebAuthn options, runs the browser's ceremony
+//! and posts the result in `credential` (JSON).
 //!
 //! Links: `P/login`, `P/signup`, `P/forgot` (carrying `ar`), `P/account`,
 //! `P/account/password`, `P/account/sessions`, `P/account/security`, and the

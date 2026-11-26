@@ -2,15 +2,17 @@
 
 {#- A form the script completes with a passkey ceremony: it asks
     `data-options` for the WebAuthn options (JSON, the CSRF token in a
-    header), runs the browser's ceremony (`data-passkey` "create" or "get")
-    and posts the answer in `credential`. Hidden until the script finds
+    header; with `?ar=` on a page of an auth request, whose requirement
+    decides whether a passkey is asked for), runs the browser's ceremony
+    (`data-passkey` "create" or "get") and posts the answer in
+    `credential`. Hidden until the script finds
     WebAuthn in the browser; with `fallback`, a note shows instead when it
     can't. With `conditional`, the script also offers the passkeys in the
     autofill of the page's `username webauthn` field. The caller renders
     the submit button. -#}
 {% macro passkey_form(action, options, mode, fallback=false, with_name=false, conditional=false) -%}
 <div class="passkey-box" data-passkey-box>
-  <form method="post" action="{{ prefix }}{{ action }}" data-passkey="{{ mode }}" data-options="{{ prefix }}{{ options }}"{% if conditional %} data-conditional{% endif %} hidden>
+  <form method="post" action="{{ prefix }}{{ action }}" data-passkey="{{ mode }}" data-options="{{ href(options) }}"{% if conditional %} data-conditional{% endif %} hidden>
     {{ ui.hidden(with_ar=true) }}
     <input type="hidden" name="credential" value="">
     {%- if with_name %}<input type="hidden" name="name" value="">{% endif %}
