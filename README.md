@@ -88,7 +88,8 @@ crates/
 deploy/helm/weldid/     the Helm chart
 Dockerfile              the container image (distroless, non-root)
 docs/                   security rules, conformance, certification, pentest scope
-.github/workflows/      CI, daily dependency audit, CodeQL, conformance, fuzzing, Helm, release
+.github/workflows/      CI, daily dependency audit, conformance, fuzzing, Helm, release
+                        (CodeQL runs as GitHub's default setup, extended queries)
 deny.toml               dependency policy (cargo-deny)
 ```
 
