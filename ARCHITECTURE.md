@@ -100,6 +100,18 @@ first_party = true                          # no consent screen
 
 [[clients]]
 issuer = "platform"
+id = "weldsuite-mobile"
+kind = "public"
+redirect_uris = ["weldmail://sso-callback"]   # custom schemes or loopback http: a native app (RFC 8252)
+grant_types = ["authorization_code", "refresh_token"]
+scopes = ["openid", "profile", "email", "offline_access"]
+audience = ["weldsuite-api"]
+first_party = true
+refresh_idle_days = 90                      # optional, native apps only, both or neither (at most 365):
+refresh_absolute_days = 365                 # its own refresh lifetimes, which outlive the session's expiry
+
+[[clients]]
+issuer = "platform"
 id = "weldsuite-backend"
 kind = "confidential"
 auth_method = "private_key_jwt"             # private_key_jwt | client_secret_basic | client_secret_post
@@ -244,7 +256,8 @@ an `allow` only, when decided; `check`s keep a tenant to 1 to 64 of
 
 Retention (the background jobs): expired auth requests, flows, codes and
 assertion ids, and dead sessions and refresh tokens (`Store::purge_expired`,
-every 10 minutes), and expired federation states with any identity they held
+every 10 minutes; an expired session that a live refresh token of a native app
+with its own lifetimes still needs is not dead), and expired federation states with any identity they held
 (`Store::purge_federation_states`, at the same time), and expired passkey
 ceremonies and authenticator-app setups (`Store::purge_second_factor_leftovers`,
 at the same time), and registered clients nobody used (nor registered) for
@@ -273,7 +286,23 @@ value instead (with a warning).
   no `Max-Age`, a signed-in one's lasts until the absolute expiry. Activity
   slides the idle expiry, written at most once a minute; a refresh at the
   token endpoint counts as activity of the session its family belongs to
-  (refresh tokens never outlive their session).
+  (refresh tokens never outlive their session, but see the next point).
+- A native app may outlive the browser session's expiry. A `[[clients]]`
+  entry with `refresh_idle_days` and `refresh_absolute_days` (both or
+  neither, 1 to 365, idle at most absolute; only for a public client whose
+  redirect URIs are all custom schemes or `http` to a loopback address,
+  RFC 8252; never for a registered client) gets refresh tokens of those
+  lifetimes instead of `[tokens]`'s, and at refresh its session only has to
+  be not revoked, where every other client needs it active. Revoking the
+  session (the account page, the admin API, a password reset, a sign-out)
+  still ends the app's sign-in, and the assessment still runs at every
+  refresh. A refresh on an expired session only moves its `last_seen_at`
+  (`Store::mark_session_seen`): it never brings the session back, so the
+  browser signs in again as before. While a live refresh token of such a
+  client needs it, the purge keeps the expired session, and the account
+  page and the admin API list it with the active ones
+  (`Store::list_signed_in_sessions_for_user`), so the person can still
+  sign the app out there.
 - Binding a user (the first factor) replaces the session's factors with that
   one factor. When the session belonged to another user, it is revoked
   (`session.revoked` in the outbox) and replaced by a new session in the same
@@ -984,7 +1013,7 @@ middle (`weldid_core::avatar`).
 | GET | `P/.well-known/oauth-authorization-server` | RFC 8414, same document; the staff issuer's is also at `/.well-known/oauth-authorization-server/staff` (RFC 8414 section 3) |
 | GET | `P/oauth/jwks` | Keys whose `created_at <= now < expires_at` |
 | GET, POST | `P/oauth/authorize` | Rate-limited per IP (300 per 5 minutes). Client known for this issuer (`registration::resolve_client`: config, registered or metadata-document clients) with the code flow, and `redirect_uri` exact (loopback port aside) → else the error page, never a redirect. Then errors go back as a 303 with `error`, `error_description`, `state`, `iss`: `response_type=code` and `response_mode=query` only; `request`, `request_uri`, `registration` → `request_not_supported`, `request_uri_not_supported`, `registration_not_supported`; a parameter sent twice → `invalid_request`; PKCE S256 required of every public client and of confidential clients unless `require_pkce = false` (only the conformance suite's clients set that); scopes = asked ∩ the client's (unknown ones dropped, none left → `invalid_scope`; without `openid` plain OAuth, no ID token); `prompt` `none`, `login` (`select_account` read as `login`), `create`, `consent`; `max_age`, `login_hint`, `ui_locales`, `acr_values` (`mfa`), `id_token_hint` (must be ours; its `sub` must be the session's user). `resource` (RFC 8707) checked as in "Registered clients" (`invalid_target`) and stored with the request. A client that isn't `first_party` gets its code after consent (see "Consent"; `consent_required` with `prompt=none`); a request with a resource, where `tenant_selection_url` is set, after the tenant selection step (see "Tenant selection"; `interaction_required` with `prompt=none`). Stores an `auth_requests` row bound to the session (`prompt=none` never creates a session), then judges it with `requirement_for`: satisfied → code; `prompt=none` and not satisfied → `login_required` (`interaction_required` when only verification or a second factor is missing); else → the next step (`P/login?ar=`, `P/verify?ar=`, `P/mfa?ar=`; `prompt=create` → `P/signup?ar=`) |
-| POST | `P/oauth/token` | `resource` first (RFC 8707: `invalid_target`, nothing used; an allowed one makes `aud` the MCP audience). `authorization_code` (consumed atomically; bound to client, redirect URI, PKCE verifier; 60 s; reuse revokes every refresh token the code started, marks the code (userinfo then refuses the access tokens its client got in that session up to the reuse) and is audited `code_reused`; user, session and assessment re-checked; a client that isn't first-party needs its grant still; a verifier for a code issued without a challenge is refused), `refresh_token` (bound to its client; scope may narrow, never widen, and the new refresh token keeps the full grant; rotation; reuse of a rotated token revokes the family, except within `tokens.refresh_reuse_grace_seconds` of its first rotation, when the same client gets another rotation, audited `refresh.reuse_within_grace`; user active, session active, the assessment re-run and (not first-party) the grant still covering the token's scope, else the family is revoked; a refresh counts as activity of the session; the new ID token keeps `auth_time`, `amr`, `acr`, no `nonce`), `client_credentials` (confidential clients; scopes asked ∩ the client's, all of them when none asked; no refresh or ID token). Anything else → `unsupported_grant_type`. `Cache-Control: no-store`, `Pragma: no-cache` |
+| POST | `P/oauth/token` | `resource` first (RFC 8707: `invalid_target`, nothing used; an allowed one makes `aud` the MCP audience). `authorization_code` (consumed atomically; bound to client, redirect URI, PKCE verifier; 60 s; reuse revokes every refresh token the code started, marks the code (userinfo then refuses the access tokens its client got in that session up to the reuse) and is audited `code_reused`; user, session and assessment re-checked; a client that isn't first-party needs its grant still; a verifier for a code issued without a challenge is refused), `refresh_token` (bound to its client; scope may narrow, never widen, and the new refresh token keeps the full grant; rotation; reuse of a rotated token revokes the family, except within `tokens.refresh_reuse_grace_seconds` of its first rotation, when the same client gets another rotation, audited `refresh.reuse_within_grace`; user active, session active (for a native app with its own refresh lifetimes, not revoked: see "Sessions and the assessment"), the assessment re-run and (not first-party) the grant still covering the token's scope, else the family is revoked; a refresh counts as activity of the session; the new ID token keeps `auth_time`, `amr`, `acr`, no `nonce`), `client_credentials` (confidential clients; scopes asked ∩ the client's, all of them when none asked; no refresh or ID token). Anything else → `unsupported_grant_type`. `Cache-Control: no-store`, `Pragma: no-cache` |
 | GET, POST | `P/oauth/userinfo` | Bearer access token (header, or `access_token` in a POST form); this issuer's, a user's (not `client_credentials`), scope `openid`, user still active. Not a token its client got in that session before one of the client's codes there was used twice (RFC 6749 4.1.2). Claims per scope from the user as stored now |
 | POST | `P/oauth/revoke` | RFC 7009, client authentication as at the token endpoint. A refresh token of the client → it and its family revoked. Unknown, foreign or access tokens → `200` as well (no oracle); access tokens can't be revoked and expire within `access_token_minutes` |
 | GET, POST | `P/oauth/logout` | RP-initiated logout 1.0. `id_token_hint` verified with our keys even when expired (signature, `iss`, issued to a client of this issuer); client from the hint or `client_id` (they must agree); `post_logout_redirect_uri` exact match for that client, else the error page; `state` passed through. Hint's `sid` = this session, or no session → signed out at once (session and its refresh tokens revoked, cookie cleared, `sign_out` audited, `session.revoked` in the outbox) and a 303 to `post_logout_redirect_uri` (or `P/login`). Otherwise the sign-out confirmation (`LogoutConfirm` posting back here with `confirm`, the CSRF token and the request, validated again) |
@@ -1103,7 +1132,7 @@ only (RFC 8252 7.3).
 | POST | `P/account/email` | `new_email` | Recent factor. `change_email` flow, code to the **new** address |
 | POST | `P/account/email/verify`, `P/account/email/resend` | `flow`, `code` | The code changes the address (verified); taken meanwhile → generic error; "email changed" to the old address; `user.email_changed` |
 | GET, POST | `P/account/password` | `current_password`, `new_password` | The current password, or a recent factor; policy; every other session revoked; "password changed" email |
-| GET | `P/account/sessions` | | The user's active sessions with a device label |
+| GET | `P/account/sessions` | | The user's signed-in sessions with a device label: the active ones, and expired ones a native app's refresh token still needs |
 | POST | `P/account/sessions/revoke`, `P/account/sessions/revoke-others` | `session_id` | Recent factor; only the user's own sessions; `session.revoked` |
 | GET | `P/account/security` | | The user's audit events of the last 90 days, user-facing kinds only |
 | GET | `P/account/linked` | `?done=` | Linked accounts: the user's outside identities (SSO sign-ins under the connection's name), and the enabled providers to connect (`P/federation/{provider}/start`, `purpose=link`; none where SSO is enforced) |
@@ -1164,7 +1193,7 @@ need a token too, then answer 404.
 | POST | `/admin/v1/users` | `weldid:users.write` (`email`, `name`, `givenName`, `familyName`, `locale`, `picture`, `metadata`; unverified, no password; 201, 409 when taken) |
 | PATCH | `/admin/v1/users/{id}` | `weldid:users.write` (`name`, `givenName`, `familyName`, `locale`, `picture`, `metadata` only; unknown fields are a 400; `null` clears; `metadata` is replaced as a whole object; without `name`, `name` follows the given and family names) |
 | DELETE | `/admin/v1/users/{id}` | `weldid:users.write` (anonymise, revoke sessions and tokens; 204) |
-| GET | `/admin/v1/users/{id}/sessions` | `weldid:sessions` (active sessions) |
+| GET | `/admin/v1/users/{id}/sessions` | `weldid:sessions` (signed-in sessions, as on the account page; `active: false` for an expired one a native app's refresh token still needs) |
 | GET | `/admin/v1/sessions/{id}` | `weldid:sessions` (any state: `active` false once revoked or expired) |
 | DELETE | `/admin/v1/sessions/{id}` | `weldid:sessions` (204, also when already revoked) |
 | GET | `/admin/v1/events?after={id}&limit={n}` | `weldid:events.read` (outbox, ascending id; `after` default 0, `limit` 1–500, default 100) |

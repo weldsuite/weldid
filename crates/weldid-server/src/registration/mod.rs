@@ -115,6 +115,9 @@ fn runtime_config(
         first_party: false,
         require_pkce: true,
         id_token_alg,
+        // A registered client's refresh tokens end with their session: only
+        // an operator gives a client its own lifetimes.
+        refresh_lifetimes: None,
     }
 }
 

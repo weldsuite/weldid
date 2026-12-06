@@ -1,5 +1,6 @@
 //! The `refresh_token` grant (rules 2, 8 and 16): rotation, reuse and its
-//! grace window, scopes, and the user and session checked again.
+//! grace window, scopes, the user and session checked again, and a native
+//! app whose own refresh lifetimes outlive the browser session's expiry.
 
 use http::StatusCode;
 use time::Duration;
@@ -396,4 +397,203 @@ async fn a_refresh_keeps_the_session_alive() {
         app.advance(Duration::days(1));
         token = refresh(&mut browser, &token).await.token();
     }
+}
+
+/// A native app with its own refresh lifetimes: 90 days idle, a year at
+/// most. Its tokens outlive the browser session's 7/30 days.
+const NATIVE_CLIENT: &str = "test-native";
+const NATIVE_REDIRECT: &str = "com.example.native://sso-callback";
+
+fn native_toml() -> String {
+    format!(
+        r#"{base}
+[[clients]]
+issuer = "platform"
+id = "{NATIVE_CLIENT}"
+kind = "public"
+redirect_uris = ["{NATIVE_REDIRECT}"]
+grant_types = ["authorization_code", "refresh_token"]
+scopes = ["openid", "email", "offline_access"]
+first_party = true
+refresh_idle_days = 90
+refresh_absolute_days = 365
+"#,
+        base = crate::oidc_support::toml()
+    )
+}
+
+/// One browser sign-in, and the refresh tokens the native app and the SPA
+/// got through it.
+struct NativeSignIn {
+    browser: TestClient,
+    session: weldid_store::sessions::Session,
+    native: String,
+    spa: String,
+}
+
+async fn native_sign_in(app: &TestApp, email: &str) -> NativeSignIn {
+    let ada = user(app, P, email).await;
+    let mut browser = app.client();
+    let session = app.sign_in_as(&mut browser, P, &ada).await;
+    let mut tokens = Vec::new();
+    for (client, redirect) in [
+        (NATIVE_CLIENT, NATIVE_REDIRECT),
+        (TestApp::PUBLIC_CLIENT, TestApp::PUBLIC_REDIRECT),
+    ] {
+        let (code, verifier) = public_code(
+            &mut browser,
+            P,
+            client,
+            redirect,
+            "openid email offline_access",
+        )
+        .await;
+        let body = redeem_public(&mut browser, P, client, redirect, &code, &verifier)
+            .await
+            .json();
+        tokens.push(body["refresh_token"].as_str().unwrap().to_owned());
+    }
+    let spa = tokens.pop().unwrap();
+    let native = tokens.pop().unwrap();
+    NativeSignIn {
+        browser,
+        session,
+        native,
+        spa,
+    }
+}
+
+async fn refresh_native(
+    browser: &mut TestClient,
+    token: &str,
+) -> crate::oidc_support::RefreshOutcome {
+    let response = refresh_public(browser, P, NATIVE_CLIENT, token, None).await;
+    crate::oidc_support::RefreshOutcome::from(response)
+}
+
+#[tokio::test]
+async fn a_native_app_outlives_the_browser_session_until_its_own_expiry() {
+    let app = TestApp::with_toml(&native_toml()).await;
+    let NativeSignIn {
+        mut browser,
+        session,
+        native,
+        spa,
+    } = native_sign_in(&app, "ada@example.com").await;
+
+    // Eight days without a request: the browser session went idle at day 7.
+    // The SPA's sign-in ended with it; the app's didn't.
+    app.advance(Duration::days(8));
+    assert!(refresh(&mut browser, &spa).await.is_error("invalid_grant"));
+    let mut native = refresh_native(&mut browser, &native).await.token();
+    // The app's refresh doesn't bring the browser session back, but it is
+    // recorded as activity of it (for the account page).
+    let stored = app
+        .store()
+        .find_session(P, &session.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        app.store()
+            .find_active_session(P, &session.id, app.now())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        stored.last_seen_at.unix_timestamp(),
+        app.now().unix_timestamp()
+    );
+
+    // Past the browser session's 30-day absolute expiry, refreshing every
+    // 60 days (under the 90-day idle expiry): days 68 to 308.
+    for _ in 0..5 {
+        app.advance(Duration::days(60));
+        native = refresh_native(&mut browser, &native).await.token();
+    }
+    // Day 368: past the app's one year since the sign-in.
+    app.advance(Duration::days(60));
+    assert!(
+        refresh_native(&mut browser, &native)
+            .await
+            .is_error("invalid_grant")
+    );
+}
+
+#[tokio::test]
+async fn a_native_apps_sign_in_ends_after_90_unused_days() {
+    let app = TestApp::with_toml(&native_toml()).await;
+    let NativeSignIn {
+        mut browser,
+        native,
+        ..
+    } = native_sign_in(&app, "ada@example.com").await;
+    app.advance(Duration::days(91));
+    assert!(
+        refresh_native(&mut browser, &native)
+            .await
+            .is_error("invalid_grant")
+    );
+}
+
+#[tokio::test]
+async fn signing_the_session_out_still_ends_a_native_apps_sign_in() {
+    let app = TestApp::with_toml(&native_toml()).await;
+    let NativeSignIn {
+        mut browser,
+        session,
+        native,
+        ..
+    } = native_sign_in(&app, "ada@example.com").await;
+    app.advance(Duration::days(8));
+    let native = refresh_native(&mut browser, &native).await.token();
+    // Signed out on the account page (or by "sign out everywhere", a
+    // password reset, the admin API): the expired session is revoked, and
+    // the app's sign-in with it.
+    assert!(
+        app.store()
+            .revoke_session(app.store().pool(), P, &session.id, app.now())
+            .await
+            .unwrap()
+    );
+    assert!(
+        refresh_native(&mut browser, &native)
+            .await
+            .is_error("invalid_grant")
+    );
+}
+
+#[tokio::test]
+async fn a_native_apps_refresh_still_reruns_the_assessment() {
+    // A disabled user: the app's refresh is refused like any other, the
+    // browser session's expiry notwithstanding.
+    let app = TestApp::with_toml(&native_toml()).await;
+    let NativeSignIn {
+        mut browser,
+        native,
+        ..
+    } = native_sign_in(&app, "ada@example.com").await;
+    app.advance(Duration::days(8));
+    let ada = app
+        .store()
+        .find_user_by_email(P, "ada@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    app.store()
+        .set_user_status(
+            app.store().pool(),
+            P,
+            &ada.id,
+            UserStatus::Disabled,
+            app.now(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        refresh_native(&mut browser, &native)
+            .await
+            .is_error("invalid_grant")
+    );
 }

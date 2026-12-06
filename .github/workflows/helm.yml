@@ -132,3 +132,13 @@ jobs:
               grantTypes: [client_credentials]
           YAML
           refuses "a public client with client_credentials" "public client" "${base[@]}" -f "$RUNNER_TEMP/public-secret.yaml"
+          cat > "$RUNNER_TEMP/half-refresh.yaml" <<'YAML'
+          clients:
+            - id: app
+              issuer: platform
+              kind: public
+              redirectUris: [weldmail://sso-callback]
+              grantTypes: [authorization_code, refresh_token]
+              refreshIdleDays: 90
+          YAML
+          refuses "half of a client's own refresh lifetimes" "go together" "${base[@]}" -f "$RUNNER_TEMP/half-refresh.yaml"

@@ -150,6 +150,15 @@ impl TokensConfig {
         Duration::days(i64::from(self.refresh_absolute_days))
     }
 
+    /// The refresh lifetimes of `client`: its own when it has them,
+    /// otherwise these.
+    pub fn refresh_for(&self, client: &ClientConfig) -> RefreshLifetimes {
+        client.refresh_lifetimes.unwrap_or(RefreshLifetimes {
+            idle_days: self.refresh_idle_days,
+            absolute_days: self.refresh_absolute_days,
+        })
+    }
+
     /// The refresh reuse grace window (zero when off).
     pub fn refresh_reuse_grace(&self) -> Duration {
         Duration::seconds(i64::from(self.refresh_reuse_grace_seconds))
@@ -468,11 +477,45 @@ pub struct ClientConfig {
     /// clients do).
     pub require_pkce: bool,
     pub id_token_alg: IdTokenAlg,
+    /// A native app's own refresh token lifetimes (`refresh_idle_days`,
+    /// `refresh_absolute_days`), in place of `[tokens]`'s. With them, its
+    /// refresh tokens also outlive the expiry of the browser session they
+    /// were issued in: a phone's browser going idle doesn't sign the app
+    /// out. Revoking that session (signing out, a password reset, "sign out
+    /// everywhere") still ends them. Only for public clients whose redirect
+    /// URIs are all custom schemes or loopback `http` (RFC 8252).
+    pub refresh_lifetimes: Option<RefreshLifetimes>,
+}
+
+/// Refresh token lifetimes, in whole days.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefreshLifetimes {
+    /// Unused this long, a refresh token expires; each rotation restarts it.
+    pub idle_days: u32,
+    /// The longest a refresh family lasts, from the sign-in that started it.
+    pub absolute_days: u32,
+}
+
+impl RefreshLifetimes {
+    pub fn idle(&self) -> Duration {
+        Duration::days(i64::from(self.idle_days))
+    }
+
+    pub fn absolute(&self) -> Duration {
+        Duration::days(i64::from(self.absolute_days))
+    }
 }
 
 impl ClientConfig {
     pub fn is_public(&self) -> bool {
         self.kind == ClientKind::Public
+    }
+
+    /// Its refresh tokens end on their own expiry, not when the browser
+    /// session they were issued in expires (see
+    /// [`ClientConfig::refresh_lifetimes`]).
+    pub fn refresh_outlives_session(&self) -> bool {
+        self.refresh_lifetimes.is_some()
     }
 
     pub fn allows_grant(&self, grant: GrantType) -> bool {
@@ -674,6 +717,16 @@ impl Config {
             .filter(move |client| client.issuer == issuer)
     }
 
+    /// The ids of `issuer`'s clients whose refresh tokens outlive the expiry
+    /// of their session ([`ClientConfig::refresh_outlives_session`]): a
+    /// session such a token still needs is kept, and listed as signed in.
+    pub fn session_keeping_clients(&self, issuer: Issuer) -> Vec<&str> {
+        self.clients_of(issuer)
+            .filter(|client| client.refresh_outlives_session())
+            .map(|client| client.id.as_str())
+            .collect()
+    }
+
     pub fn issuer_policy(&self, issuer: Issuer) -> &IssuerPolicy {
         self.issuers.get(issuer)
     }
@@ -845,6 +898,8 @@ struct RawClient {
     require_pkce: bool,
     #[serde(default)]
     id_token_alg: IdTokenAlg,
+    refresh_idle_days: Option<u32>,
+    refresh_absolute_days: Option<u32>,
 }
 
 fn default_require_pkce() -> bool {
@@ -1173,6 +1228,19 @@ fn validate_clients(raw: Vec<RawClient>, problems: &mut Problems) -> Vec<ClientC
                 "{label}: name must be 1 to 64 characters without control characters"
             ));
         }
+        let refresh_lifetimes = match (raw.refresh_idle_days, raw.refresh_absolute_days) {
+            (Some(idle_days), Some(absolute_days)) => Some(RefreshLifetimes {
+                idle_days,
+                absolute_days,
+            }),
+            (None, None) => None,
+            _ => {
+                problems.push(format!(
+                    "{label}: refresh_idle_days and refresh_absolute_days go together"
+                ));
+                None
+            }
+        };
         let client = ClientConfig {
             issuer: raw.issuer,
             id: raw.id,
@@ -1188,6 +1256,7 @@ fn validate_clients(raw: Vec<RawClient>, problems: &mut Problems) -> Vec<ClientC
             first_party: raw.first_party,
             require_pkce: raw.require_pkce,
             id_token_alg: raw.id_token_alg,
+            refresh_lifetimes,
         };
         validate_client(&client, &label, problems);
         clients.push(client);
@@ -1250,6 +1319,59 @@ fn validate_client(client: &ClientConfig, label: &str, problems: &mut Problems) 
                 "{label}: audience {audience:?} must be a non-empty string without spaces"
             ));
         }
+    }
+    if let Some(lifetimes) = client.refresh_lifetimes {
+        validate_refresh_lifetimes(client, lifetimes, label, problems);
+    }
+}
+
+/// A client's own refresh lifetimes: in range, on a client that gets
+/// refresh tokens, and only on a native app. A token that outlives the
+/// browser session must live on a device that keeps it (the keychain), not
+/// in a browser's storage: a web client never qualifies.
+fn validate_refresh_lifetimes(
+    client: &ClientConfig,
+    lifetimes: RefreshLifetimes,
+    label: &str,
+    problems: &mut Problems,
+) {
+    if lifetimes.idle_days == 0
+        || lifetimes.idle_days > lifetimes.absolute_days
+        || lifetimes.absolute_days > 365
+    {
+        problems.push(format!(
+            "{label}: need 1 <= refresh_idle_days <= refresh_absolute_days <= 365"
+        ));
+    }
+    if !client.allows_grant(GrantType::RefreshToken) {
+        problems.push(format!(
+            "{label}: refresh_idle_days and refresh_absolute_days need the refresh_token grant"
+        ));
+    }
+    let native = client.is_public()
+        && !client.redirect_uris.is_empty()
+        && client
+            .redirect_uris
+            .iter()
+            .all(|uri| is_native_redirect_uri(uri));
+    if !native {
+        problems.push(format!(
+            "{label}: refresh_idle_days and refresh_absolute_days are only for native apps: a public client whose redirect URIs are all custom schemes or http to a loopback address (RFC 8252)"
+        ));
+    }
+}
+
+/// A redirect URI only a native app receives (RFC 8252 7.1 and 7.3): a
+/// custom scheme, or `http` to a loopback address. Assumes the URI passed
+/// [`validate_redirect_uri`].
+fn is_native_redirect_uri(uri: &str) -> bool {
+    let Ok(url) = Url::parse(uri) else {
+        return false;
+    };
+    match url.scheme() {
+        "https" => false,
+        "http" => url.host().is_some_and(|host| is_loopback(&host)),
+        _ => true,
     }
 }
 
@@ -2644,6 +2766,127 @@ audience = ["weldid-admin"]
             Duration::seconds(10),
             "10 seconds by default"
         );
+    }
+
+    /// A public client with the refresh grant, `redirect_uris` and `extra`.
+    fn refreshing_client(redirect_uris: &[&str], extra: &str) -> String {
+        let uris: Vec<String> = redirect_uris
+            .iter()
+            .map(|uri| toml::Value::String((*uri).to_owned()).to_string())
+            .collect();
+        client(&format!(
+            "issuer = \"platform\"\nid = \"app\"\nkind = \"public\"\ngrant_types = [\"authorization_code\", \"refresh_token\"]\nredirect_uris = [{}]\n{extra}",
+            uris.join(", ")
+        ))
+    }
+
+    const NATIVE_LIFETIMES: &str = "refresh_idle_days = 90\nrefresh_absolute_days = 365";
+
+    #[test]
+    fn a_native_app_may_have_its_own_refresh_lifetimes() {
+        for uris in [
+            vec!["weldmail://sso-callback"],
+            vec!["weldmail://sso-callback", "weldpass://sso-callback"],
+            vec!["com.example.app:/callback"],
+            vec!["http://127.0.0.1/callback", "http://[::1]/callback"],
+        ] {
+            let config = parse(&refreshing_client(&uris, NATIVE_LIFETIMES))
+                .unwrap_or_else(|e| panic!("{uris:?} refused: {e:?}"));
+            let app = config.client(Issuer::Platform, "app").unwrap();
+            assert_eq!(
+                app.refresh_lifetimes,
+                Some(RefreshLifetimes {
+                    idle_days: 90,
+                    absolute_days: 365
+                })
+            );
+            assert!(app.refresh_outlives_session());
+            let lifetimes = config.tokens.refresh_for(app);
+            assert_eq!(lifetimes.idle(), Duration::days(90));
+            assert_eq!(lifetimes.absolute(), Duration::days(365));
+            assert_eq!(config.session_keeping_clients(Issuer::Platform), ["app"]);
+            assert_eq!(
+                config.session_keeping_clients(Issuer::Staff),
+                Vec::<&str>::new()
+            );
+        }
+
+        // Without them: [tokens]'s, and the session's expiry ends the tokens.
+        let config = parse(&refreshing_client(&["weldmail://sso-callback"], "")).unwrap();
+        let app = config.client(Issuer::Platform, "app").unwrap();
+        assert_eq!(app.refresh_lifetimes, None);
+        assert!(!app.refresh_outlives_session());
+        let lifetimes = config.tokens.refresh_for(app);
+        assert_eq!(lifetimes.idle(), Duration::days(30));
+        assert_eq!(lifetimes.absolute(), Duration::days(90));
+        assert_eq!(
+            config.session_keeping_clients(Issuer::Platform),
+            Vec::<&str>::new()
+        );
+    }
+
+    #[test]
+    fn own_refresh_lifetimes_are_for_native_apps_only_and_in_range() {
+        let refused = [
+            // A web client: its token would sit in a browser's storage.
+            (
+                refreshing_client(&["https://app.example.com/cb"], NATIVE_LIFETIMES),
+                "only for native apps",
+            ),
+            (
+                refreshing_client(
+                    &["weldmail://sso-callback", "https://app.example.com/cb"],
+                    NATIVE_LIFETIMES,
+                ),
+                "only for native apps",
+            ),
+            (
+                client(&format!(
+                    "issuer = \"platform\"\nid = \"app\"\nkind = \"confidential\"\nauth_method = \"client_secret_basic\"\ngrant_types = [\"authorization_code\", \"refresh_token\"]\nredirect_uris = [\"https://rp.example.com/cb\"]\n{NATIVE_LIFETIMES}"
+                )),
+                "only for native apps",
+            ),
+            // No refresh tokens to give them to.
+            (
+                client(&format!(
+                    "{PUBLIC}\nredirect_uris = [\"weldmail://sso-callback\"]\n{NATIVE_LIFETIMES}"
+                )),
+                "need the refresh_token grant",
+            ),
+            (
+                refreshing_client(&["weldmail://sso-callback"], "refresh_idle_days = 90"),
+                "go together",
+            ),
+            (
+                refreshing_client(&["weldmail://sso-callback"], "refresh_absolute_days = 90"),
+                "go together",
+            ),
+            (
+                refreshing_client(
+                    &["weldmail://sso-callback"],
+                    "refresh_idle_days = 0\nrefresh_absolute_days = 90",
+                ),
+                "refresh_idle_days <= refresh_absolute_days <= 365",
+            ),
+            (
+                refreshing_client(
+                    &["weldmail://sso-callback"],
+                    "refresh_idle_days = 120\nrefresh_absolute_days = 90",
+                ),
+                "refresh_idle_days <= refresh_absolute_days <= 365",
+            ),
+            (
+                refreshing_client(
+                    &["weldmail://sso-callback"],
+                    "refresh_idle_days = 90\nrefresh_absolute_days = 366",
+                ),
+                "refresh_idle_days <= refresh_absolute_days <= 365",
+            ),
+        ];
+        for (text, expected) in refused {
+            let message = error_of(&text);
+            assert!(message.contains(expected), "{expected:?} not in {message}");
+        }
     }
 
     #[test]

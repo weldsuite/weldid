@@ -434,7 +434,10 @@ clients:
     firstParty: true
 
   # The mobile apps: one public native client, PKCE, one redirect per app
-  # (<scheme>://sso-callback, the route the apps already use).
+  # (<scheme>://sso-callback, the route the apps already use). Their own
+  # refresh lifetimes keep a phone signed in for 90 days without use and a
+  # year at most, past the browser session's 7 and 30 days; signing the
+  # session out on the account page still signs the app out.
   - id: weldsuite-mobile
     issuer: platform
     kind: public
@@ -455,6 +458,8 @@ clients:
     scopes: [openid, profile, email, offline_access]
     audience: [weldsuite-api]
     firstParty: true
+    refreshIdleDays: 90
+    refreshAbsoluteDays: 365
 
   # The desktop app: a public native client, PKCE, signing in through the
   # system browser to a loopback redirect (RFC 8252). The registered URI has

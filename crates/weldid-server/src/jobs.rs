@@ -76,10 +76,15 @@ pub async fn check_keys(state: &AppState) {
 
 /// Deletes expired auth requests, flows, codes, assertions (client
 /// assertions and the SAML replay cache), and dead sessions and refresh
-/// tokens.
+/// tokens (a session a native app's refresh token still needs is not dead).
 pub async fn purge(state: &AppState) {
     for issuer in Issuer::ALL {
-        match state.store.purge_expired(issuer, state.now()).await {
+        let kept_by = state.config.session_keeping_clients(issuer);
+        match state
+            .store
+            .purge_expired(issuer, state.now(), &kept_by)
+            .await
+        {
             Ok(report) => tracing::debug!(%issuer, ?report, "purged"),
             Err(error) => tracing::error!(%issuer, error = %error, "purge failed"),
         }

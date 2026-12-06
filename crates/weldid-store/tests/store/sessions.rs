@@ -309,7 +309,7 @@ async fn revoke_user_sessions_keeps_only_the_excepted_one() {
     assert!(!is_revoked(s, &bobs_token.id).await);
 
     let listed = s
-        .list_active_sessions_for_user(P, &ada.id, t0())
+        .list_signed_in_sessions_for_user(P, &ada.id, t0(), &[])
         .await
         .unwrap();
     assert_eq!(

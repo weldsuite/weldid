@@ -77,6 +77,13 @@ Takes (list where jwks).
 {{- if and (has "authorization_code" $grants) (not $c.redirectUris) -}}
 {{- fail (printf "%s: authorization_code needs redirectUris" $where) -}}
 {{- end -}}
+{{- $ownRefresh := or (hasKey $c "refreshIdleDays") (hasKey $c "refreshAbsoluteDays") -}}
+{{- if and $ownRefresh (not (and (hasKey $c "refreshIdleDays") (hasKey $c "refreshAbsoluteDays"))) -}}
+{{- fail (printf "%s: refreshIdleDays and refreshAbsoluteDays go together" $where) -}}
+{{- end -}}
+{{- if and $ownRefresh (ne $kind "public") -}}
+{{- fail (printf "%s: refreshIdleDays and refreshAbsoluteDays are only for native apps: a public client with custom-scheme or loopback redirect URIs" $where) -}}
+{{- end -}}
 {{- range $grants -}}
 {{- $_ := include "weldid.oneOf" (list (printf "%s.grantTypes" $where) . (list "authorization_code" "refresh_token" "client_credentials")) -}}
 {{- end }}
@@ -111,6 +118,10 @@ require_pkce = {{ include "weldid.bool" (list (printf "%s.requirePkce" $where) $
 {{- end }}
 {{- with $c.idTokenAlg }}
 id_token_alg = {{ include "weldid.oneOf" (list (printf "%s.idTokenAlg" $where) . (list "RS256" "ES256")) }}
+{{- end }}
+{{- if $ownRefresh }}
+refresh_idle_days = {{ include "weldid.int" (list (printf "%s.refreshIdleDays" $where) $c.refreshIdleDays) }}
+refresh_absolute_days = {{ include "weldid.int" (list (printf "%s.refreshAbsoluteDays" $where) $c.refreshAbsoluteDays) }}
 {{- end }}
 {{- range $k, $v := $c.extra }}
 {{- if not (kindIs "invalid" $v) }}
