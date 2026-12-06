@@ -39,9 +39,15 @@ async fn sessions_page(
 ) -> Result<Response, AppError> {
     let now = state.now();
     let current = signed_in.session.id();
+    let issuer = signed_in.session.issuer;
     let mut sessions: Vec<SessionItem> = state
         .store
-        .list_active_sessions_for_user(signed_in.session.issuer, &signed_in.user.id, now)
+        .list_signed_in_sessions_for_user(
+            issuer,
+            &signed_in.user.id,
+            now,
+            &state.config.session_keeping_clients(issuer),
+        )
         .await?
         .into_iter()
         .map(|session| {
@@ -111,11 +117,16 @@ pub async fn revoke(
         Some(id) if id != *signed_in.session.id() => Some(id),
         _ => None,
     };
-    // Only one of this user's active sessions.
+    // Only one of this user's signed-in sessions (as listed).
     let target = match target {
         Some(id) => state
             .store
-            .list_active_sessions_for_user(issuer, &signed_in.user.id, now)
+            .list_signed_in_sessions_for_user(
+                issuer,
+                &signed_in.user.id,
+                now,
+                &state.config.session_keeping_clients(issuer),
+            )
             .await?
             .into_iter()
             .find(|session| session.id == id)

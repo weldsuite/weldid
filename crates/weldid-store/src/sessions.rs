@@ -300,24 +300,59 @@ impl Store {
         Ok(revoked)
     }
 
-    /// A user's active sessions, most recently seen first.
-    pub async fn list_active_sessions_for_user(
+    /// A user's signed-in sessions, most recently seen first: the active
+    /// ones, and the expired ones a live refresh token (neither rotated nor
+    /// revoked, before both its expiries) of a client in `kept_by` was
+    /// issued in. Those clients' tokens outlive their session's expiry, so
+    /// such a session is still a place the account is signed in, and
+    /// revoking it is how to sign that app out. The same condition keeps it
+    /// from [`Store::purge_expired`].
+    pub async fn list_signed_in_sessions_for_user(
         &self,
         issuer: Issuer,
         user_id: &UserId,
         now: OffsetDateTime,
+        kept_by: &[&str],
     ) -> Result<Vec<Session>> {
         let sessions = sqlx::query_as::<_, Session>(
-            "select * from sessions where user_id = $1 and issuer = $2
-                 and revoked_at is null and idle_expires_at > $3 and absolute_expires_at > $3
-             order by last_seen_at desc, id",
+            "select * from sessions s where s.user_id = $1 and s.issuer = $2 and s.revoked_at is null
+                 and ((s.idle_expires_at > $3 and s.absolute_expires_at > $3)
+                     or exists (select 1 from refresh_tokens kept
+                         where kept.session_id = s.id and kept.client_id = any($4)
+                             and kept.revoked_at is null and kept.rotated_at is null
+                             and kept.expires_at > $3 and kept.idle_expires_at > $3))
+             order by s.last_seen_at desc, s.id",
         )
         .bind(user_id.as_str())
         .bind(issuer.as_str())
         .bind(now)
+        .bind(kept_by)
         .fetch_all(&self.pool)
         .await?;
         Ok(sessions)
+    }
+
+    /// Records activity of a session that is not revoked, without touching
+    /// its expiries: a refresh of a token that outlives the session's expiry
+    /// (the account page then shows when the app was last used). False when
+    /// the session is revoked (or doesn't exist).
+    pub async fn mark_session_seen<'e>(
+        &self,
+        ex: impl PgExecutor<'e>,
+        issuer: Issuer,
+        id: &SessionId,
+        now: OffsetDateTime,
+    ) -> Result<bool> {
+        let done = sqlx::query(
+            "update sessions set last_seen_at = greatest(last_seen_at, $3)
+             where id = $1 and issuer = $2 and revoked_at is null",
+        )
+        .bind(id.as_str())
+        .bind(issuer.as_str())
+        .bind(now)
+        .execute(ex)
+        .await?;
+        Ok(done.rows_affected() == 1)
     }
 }
 

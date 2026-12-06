@@ -41,6 +41,8 @@ clients:
     scopes: [openid, profile, email, offline_access]
     audience: [weldsuite-api]
     firstParty: true
+    refreshIdleDays: 90
+    refreshAbsoluteDays: 365
   - id: weldsuite-desktop
     issuer: platform
     kind: public

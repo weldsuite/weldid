@@ -124,7 +124,7 @@ async fn staff_rows_are_invisible_to_platform() {
             .is_none()
     );
     assert!(
-        s.list_active_sessions_for_user(P, &ada.id, t0())
+        s.list_signed_in_sessions_for_user(P, &ada.id, t0(), &[])
             .await
             .unwrap()
             .is_empty()
@@ -245,7 +245,7 @@ async fn staff_rows_are_invisible_to_platform() {
         0
     );
     let purged = s
-        .purge_expired(P, t0() + minutes(60 * 24 * 365))
+        .purge_expired(P, t0() + minutes(60 * 24 * 365), &[])
         .await
         .unwrap();
     assert_eq!(purged, weldid_store::maintenance::PurgeReport::default());

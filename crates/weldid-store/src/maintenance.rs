@@ -43,7 +43,18 @@ impl Store {
     /// sessions once expired or revoked; signed-in sessions and refresh
     /// tokens [`DEAD_ROW_RETENTION`] after they died. A purged session's
     /// remaining refresh tokens are revoked first, so none outlives it.
-    pub async fn purge_expired(&self, issuer: Issuer, now: OffsetDateTime) -> Result<PurgeReport> {
+    ///
+    /// An expired (not revoked) session is not dead while a live refresh
+    /// token (neither rotated nor revoked, before both its expiries) of a
+    /// client in `kept_by` was issued in it: those clients' tokens outlive
+    /// their session's expiry (`Config::session_keeping_clients`), and the
+    /// session goes [`DEAD_ROW_RETENTION`] after its last such token died.
+    pub async fn purge_expired(
+        &self,
+        issuer: Issuer,
+        now: OffsetDateTime,
+        kept_by: &[&str],
+    ) -> Result<PurgeReport> {
         let issuer = issuer.as_str();
         let dead_before = now - DEAD_ROW_RETENTION;
         let used_code_before = now - USED_AUTHORIZATION_CODE_RETENTION;
@@ -96,28 +107,41 @@ impl Store {
 
         // Sessions last: deleting one cascades to its auth requests, flows
         // and authorization codes, and detaches its refresh tokens. The two
-        // statements share one condition and one transaction.
+        // statements share one condition and one transaction. "Kept" is the
+        // condition of `list_signed_in_sessions_for_user`.
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "update refresh_tokens set revoked_at = $2
              where issuer = $1 and revoked_at is null and session_id in (
-                 select id from sessions where issuer = $1 and (
-                     (user_id is null and (revoked_at is not null or idle_expires_at <= $2 or absolute_expires_at <= $2))
-                     or revoked_at <= $3 or idle_expires_at <= $3 or absolute_expires_at <= $3))",
+                 select s.id from sessions s where s.issuer = $1 and (
+                     (s.user_id is null and (s.revoked_at is not null or s.idle_expires_at <= $2 or s.absolute_expires_at <= $2))
+                     or s.revoked_at <= $3
+                     or ((s.idle_expires_at <= $3 or s.absolute_expires_at <= $3)
+                         and not exists (select 1 from refresh_tokens kept
+                             where kept.session_id = s.id and kept.client_id = any($4)
+                                 and kept.revoked_at is null and kept.rotated_at is null
+                                 and kept.expires_at > $2 and kept.idle_expires_at > $2))))",
         )
         .bind(issuer)
         .bind(now)
         .bind(dead_before)
+        .bind(kept_by)
         .execute(&mut *tx)
         .await?;
         let sessions = sqlx::query(
-            "delete from sessions where issuer = $1 and (
-                 (user_id is null and (revoked_at is not null or idle_expires_at <= $2 or absolute_expires_at <= $2))
-                 or revoked_at <= $3 or idle_expires_at <= $3 or absolute_expires_at <= $3)",
+            "delete from sessions s where s.issuer = $1 and (
+                 (s.user_id is null and (s.revoked_at is not null or s.idle_expires_at <= $2 or s.absolute_expires_at <= $2))
+                 or s.revoked_at <= $3
+                 or ((s.idle_expires_at <= $3 or s.absolute_expires_at <= $3)
+                     and not exists (select 1 from refresh_tokens kept
+                         where kept.session_id = s.id and kept.client_id = any($4)
+                             and kept.revoked_at is null and kept.rotated_at is null
+                             and kept.expires_at > $2 and kept.idle_expires_at > $2)))",
         )
         .bind(issuer)
         .bind(now)
         .bind(dead_before)
+        .bind(kept_by)
         .execute(&mut *tx)
         .await?
         .rows_affected();

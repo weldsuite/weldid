@@ -7,7 +7,8 @@ use weldid_store::users::User;
 use weldid_store::{Issuer, Store};
 
 use crate::support::{
-    auth_request, flow, hash, minutes, refresh_token, session, signed_in_session, t0, user,
+    auth_request, flow, hash, is_revoked, minutes, new_refresh_token, refresh_token, session,
+    signed_in_session, t0, user,
 };
 
 const P: Issuer = Issuer::Platform;
@@ -110,7 +111,10 @@ async fn purge_deletes_what_can_no_longer_be_used() {
     let (staff_anonymous, _) = session(s, Issuer::Staff).await;
 
     // Two hours on: the short-lived rows are gone, the signed-in state stays.
-    let report = s.purge_expired(P, t0() + Duration::hours(2)).await.unwrap();
+    let report = s
+        .purge_expired(P, t0() + Duration::hours(2), &[])
+        .await
+        .unwrap();
     assert_eq!(report.auth_requests, 1);
     assert_eq!(report.flows, 1);
     assert_eq!(report.authorization_codes, 1);
@@ -146,7 +150,10 @@ async fn purge_deletes_what_can_no_longer_be_used() {
     // Fifteen days on: the session went idle at day 7, more than the
     // retention ago. Its live refresh token is revoked before the session
     // goes; the token rotated at t0 is past retention too.
-    let report = s.purge_expired(P, t0() + Duration::days(15)).await.unwrap();
+    let report = s
+        .purge_expired(P, t0() + Duration::days(15), &[])
+        .await
+        .unwrap();
     assert_eq!(report.sessions, 1);
     assert_eq!(report.authorization_codes, 1);
     assert_eq!(report.refresh_tokens, 1);
@@ -170,4 +177,81 @@ async fn purge_deletes_what_can_no_longer_be_used() {
             .unwrap()
             .is_some()
     );
+}
+
+/// A refresh token of a native app with its own lifetimes (one year, 90
+/// days idle), issued in `session` at t0.
+async fn native_token(
+    s: &Store,
+    ada: &User,
+    session: &weldid_core::ids::SessionId,
+) -> weldid_store::refresh_tokens::RefreshToken {
+    let mut new = new_refresh_token(ada, Some(session), None);
+    new.client_id = String::from(NATIVE);
+    new.expires_at = t0() + Duration::days(365);
+    new.idle_expires_at = t0() + Duration::days(90);
+    s.create_refresh_token(s.pool(), P, &new, t0())
+        .await
+        .unwrap()
+}
+
+const NATIVE: &str = "weldsuite-mobile";
+
+#[tokio::test]
+async fn purge_keeps_a_session_a_native_apps_refresh_token_needs() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let (ada_session, _) = signed_in_session(s, P, &ada).await;
+    let ada_app = native_token(s, &ada, &ada_session.id).await;
+    let bob = user(s, P, "bob@example.com").await;
+    let (bob_session, _) = signed_in_session(s, P, &bob).await;
+    let bob_app = native_token(s, &bob, &bob_session.id).await;
+
+    // Day 15: both sessions went idle at day 7, past the retention, but
+    // the app's live tokens keep them: nothing goes, nothing is revoked.
+    let day = |n: i64| t0() + Duration::days(n);
+    let report = s.purge_expired(P, day(15), &[NATIVE]).await.unwrap();
+    assert_eq!(report.sessions, 0);
+    assert!(!is_revoked(s, &ada_app.id).await);
+    // Still where Ada is signed in, and nowhere for a client that isn't
+    // one keeping its sessions.
+    let listed = s
+        .list_signed_in_sessions_for_user(P, &ada.id, day(15), &[NATIVE])
+        .await
+        .unwrap();
+    assert_eq!(
+        listed.iter().map(|x| x.id.clone()).collect::<Vec<_>>(),
+        vec![ada_session.id.clone()]
+    );
+    assert!(
+        s.list_signed_in_sessions_for_user(P, &ada.id, day(15), &["weldsuite-web"])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Its expiry still counts everywhere else.
+    assert!(
+        s.find_active_session(P, &ada_session.id, day(15))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Ada signs the app out (the family is revoked): her session is no
+    // longer kept and goes; Bob's still is.
+    s.revoke_refresh_family(s.pool(), P, &ada_app.family_id, day(16))
+        .await
+        .unwrap();
+    let report = s.purge_expired(P, day(16), &[NATIVE]).await.unwrap();
+    assert_eq!(report.sessions, 1);
+    assert!(s.find_session(P, &ada_session.id).await.unwrap().is_none());
+    assert!(s.find_session(P, &bob_session.id).await.unwrap().is_some());
+
+    // Bob's app goes unused past its 90-day idle expiry: the session goes
+    // too, and the token is revoked first, as for any purged session.
+    let report = s.purge_expired(P, day(91), &[NATIVE]).await.unwrap();
+    assert_eq!(report.sessions, 1);
+    assert!(s.find_session(P, &bob_session.id).await.unwrap().is_none());
+    assert!(is_revoked(s, &bob_app.id).await);
 }

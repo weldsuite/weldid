@@ -1,5 +1,5 @@
 //! `/admin/v1/users/{id}/sessions` and `/admin/v1/sessions/{id}`: a user's
-//! active sessions, one session in any state (WeldSuite checks a token's
+//! signed-in sessions, one session in any state (WeldSuite checks a token's
 //! `sid` with it), and revoking one. Anonymous sessions (no user) are not
 //! part of the API.
 
@@ -15,8 +15,10 @@ use crate::account::{session_data, session_revoked_event};
 use crate::error::{AdminError, AppError};
 use crate::state::AppState;
 
-/// `GET /admin/v1/users/{id}/sessions`: the user's active sessions, most
-/// recently seen first.
+/// `GET /admin/v1/users/{id}/sessions`: the user's signed-in sessions, most
+/// recently seen first: the active ones, and expired ones a native app's
+/// refresh token still needs (`active: false`; revoking one signs the app
+/// out).
 pub async fn list_for_user(
     State(state): State<AppState>,
     auth: AdminAuth,
@@ -32,7 +34,12 @@ pub async fn list_for_user(
     let now = state.now();
     let sessions: Vec<serde_json::Value> = state
         .store
-        .list_active_sessions_for_user(ADMIN_ISSUER, &user.id, now)
+        .list_signed_in_sessions_for_user(
+            ADMIN_ISSUER,
+            &user.id,
+            now,
+            &state.config.session_keeping_clients(ADMIN_ISSUER),
+        )
         .await?
         .iter()
         .map(|session| session_json(session, now))

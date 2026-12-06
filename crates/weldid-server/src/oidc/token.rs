@@ -22,7 +22,12 @@
 //!   another rotation (audited `refresh.reuse_within_grace`). The user must
 //!   still be active, the session still active, and the assessment must
 //!   still pass on the user's current state; otherwise the family is
-//!   revoked. A refresh counts as activity of the session.
+//!   revoked. A refresh counts as activity of the session. A native app
+//!   with its own refresh lifetimes (`refresh_idle_days`,
+//!   `refresh_absolute_days` on its client) gets refresh tokens of those
+//!   lifetimes, and its session need only not be revoked: the expiry of the
+//!   browser session the app signed in through doesn't end the app's
+//!   sign-in, signing that session out does.
 //! - `client_credentials`: confidential clients only; the scopes asked for
 //!   that the client may have (all of them when none is asked for); `sub`
 //!   is the client id; no refresh token, no ID token.
@@ -186,15 +191,40 @@ fn still_allowed(client: &Client, granted: &str) -> Vec<String> {
     scopes
 }
 
+/// What a grant needs of the session it comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionNeed {
+    /// Not revoked and before both its expiries.
+    Active,
+    /// Not revoked; its expiries don't matter. The refresh of a client
+    /// whose tokens outlive their session's expiry
+    /// ([`ClientConfig::refresh_outlives_session`]): a native app's sign-in
+    /// lasts while the browser's goes idle, and ends when the session is
+    /// signed out.
+    NotRevoked,
+}
+
+impl SessionNeed {
+    fn for_refresh(client: &Client) -> SessionNeed {
+        if client.config.refresh_outlives_session() {
+            SessionNeed::NotRevoked
+        } else {
+            SessionNeed::Active
+        }
+    }
+}
+
 /// What the user, the session and the assessment say now (rules 2 and 16):
-/// the user is active, the session is active and still the user's, and the
-/// assessment passes with `require_mfa` when the grant had `acr=mfa`.
+/// the user is active, the session is still the user's and as `need` says,
+/// and the assessment passes with `require_mfa` when the grant had
+/// `acr=mfa`.
 async fn recheck(
     state: &AppState,
     issuer: Issuer,
     user_id: &weldid_core::ids::UserId,
     session_id: Option<&weldid_core::ids::SessionId>,
     acr: Option<&str>,
+    need: SessionNeed,
 ) -> Result<Option<(User, Session)>, AppError> {
     let now = state.now();
     let Some(user) = state.store.find_user_by_id(issuer, user_id).await? else {
@@ -203,12 +233,20 @@ async fn recheck(
     let Some(session_id) = session_id else {
         return Ok(None);
     };
-    let Some(session) = state
-        .store
-        .find_active_session(issuer, session_id, now)
-        .await?
-        .filter(|session| session.user_id.as_ref() == Some(&user.id))
-    else {
+    let session = match need {
+        SessionNeed::Active => {
+            state
+                .store
+                .find_active_session(issuer, session_id, now)
+                .await?
+        }
+        SessionNeed::NotRevoked => state
+            .store
+            .find_session(issuer, session_id)
+            .await?
+            .filter(|session| session.revoked_at.is_none()),
+    };
+    let Some(session) = session.filter(|session| session.user_id.as_ref() == Some(&user.id)) else {
         return Ok(None);
     };
     let requirement = Requirement {
@@ -384,6 +422,7 @@ async fn redeem_code(
         &row.user_id,
         Some(&row.session_id),
         row.acr.as_deref(),
+        SessionNeed::Active,
     )
     .await?
     else {
@@ -539,6 +578,7 @@ async fn store_code_grant(
     let store = &state.store;
     let refresh =
         scope_has(scope, "offline_access") && client.config.allows_grant(GrantType::RefreshToken);
+    let lifetimes = state.config.tokens.refresh_for(&client.config);
     let mut tx = store.begin().await?;
     let refresh_token = if refresh {
         let token = new_refresh_token();
@@ -558,8 +598,8 @@ async fn store_code_grant(
                     auth_time: row.auth_time,
                     amr: row.amr.clone(),
                     acr: Some(acr.to_owned()),
-                    expires_at: now + state.config.tokens.refresh_absolute(),
-                    idle_expires_at: now + state.config.tokens.refresh_idle(),
+                    expires_at: now + lifetimes.absolute(),
+                    idle_expires_at: now + lifetimes.idle(),
                     tenant_ref: row.tenant_ref.clone(),
                 },
                 now,
@@ -733,7 +773,7 @@ async fn refresh(
     let next = Rotation {
         id: RefreshTokenId::generate(),
         token_hash: next_token.hash.clone(),
-        idle_expires_at: now + state.config.tokens.refresh_idle(),
+        idle_expires_at: now + state.config.tokens.refresh_for(&client.config).idle(),
     };
     let token = rotate(state, issuer, client, &presented_hash, &next, ctx).await?;
 
@@ -744,6 +784,7 @@ async fn refresh(
         &token.user_id,
         token.session_id.as_ref(),
         token.acr.as_deref(),
+        SessionNeed::for_refresh(client),
     )
     .await?
     else {
@@ -755,8 +796,10 @@ async fn refresh(
         return Err(refuse_family(state, issuer, client, &token, ctx).await);
     }
     // A refresh is activity of its session (written at most once a minute).
+    // An expired session stays expired: a native app's refresh only records
+    // when it was last used, for the account page.
     if now - session.last_seen_at >= TOUCH_INTERVAL {
-        store
+        let touched = store
             .touch_session(
                 store.pool(),
                 issuer,
@@ -765,6 +808,11 @@ async fn refresh(
                 now + state.config.sessions.idle(),
             )
             .await?;
+        if !touched && client.config.refresh_outlives_session() {
+            store
+                .mark_session_seen(store.pool(), issuer, &session.id, now)
+                .await?;
+        }
     }
 
     let acr = token.acr.clone().unwrap_or_else(|| "1".to_owned());

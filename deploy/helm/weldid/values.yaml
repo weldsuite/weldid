@@ -116,6 +116,15 @@ issuers:
 #     requirePkce: true
 #     # Optional. RS256 (default, what OIDC requires) or ES256 for ID tokens.
 #     idTokenAlg: RS256
+#     # Optional, both or neither, native apps only (a public client whose
+#     # redirect URIs are all custom schemes or http to a loopback address):
+#     # the client's own refresh lifetimes in days (1 to 365, idle at most
+#     # absolute) instead of tokens.refreshIdleDays and refreshAbsoluteDays.
+#     # Its sign-in then outlives the browser session's expiry, until these
+#     # run out; revoking the session still ends it. WeldSuite's mobile
+#     # apps: 90 and 365.
+#     refreshIdleDays: 90
+#     refreshAbsoluteDays: 365
 #     # private_key_jwt: the client's public keys, a JWKS document, as a map
 #     # or a JSON string. Quote an EC key's "y": YAML reads a bare y as true.
 #     jwks: { keys: [] }

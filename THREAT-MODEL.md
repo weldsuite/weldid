@@ -145,6 +145,7 @@ ARCHITECTURE § OIDC. Includes userinfo, revoke, discovery and JWKS.
 |---|---|---|
 | S | Code injection: a stolen or leaked code is redeemed by another client or with another redirect URI | Code bound to client, redirect URI, PKCE verifier (S256, required for every client) and session; 60 seconds; reuse revokes what it issued (rule 8) |
 | S | A refresh token stolen from one client is used by another | Refresh tokens bound to their client and session, rotated, reuse revokes the family (rule 8) |
+| S | A refresh token taken from a phone keeps working for months: a native app with its own refresh lifetimes outlives the browser session's expiry (up to `refresh_absolute_days`, at most 365) | Only a client the operator configures, and only a native one (public, redirect URIs all custom schemes or loopback; never a web app or a registered client); rotated at every use, so once both the thief and the app have used it, reuse revokes the family; the assessment runs at every refresh (a deleted or disabled user, enforced SSO, a new second factor stop it); the session stays on the account page and in the admin API, and revoking it (there, by a password reset or a sign-out) ends the app's sign-in (rule 8) |
 | I | A foreign website reads token, userinfo or revocation responses from a victim's browser | CORS only for the exact origins of the issuer's public clients' redirect URIs, never `*`, never with credentials, never on HTML routes; the token endpoint needs a code with its PKCE verifier or a refresh token anyway |
 | S | A client authenticates with a replayed `private_key_jwt` assertion, or one signed with a removed key | `jti` replay cache, `exp` and audience checked, keys only from the current config, or for a metadata-document client from its document's `jwks_uri` as cached at most 10 minutes ago (rule 8) |
 | T | A token is truncated or edited and still accepted | Opaque tokens looked up by the SHA-256 of the whole value; JWTs verified with ES256 against keys inside their validity window; no encrypted-but-unsigned tokens (rule 8) |
@@ -366,6 +367,14 @@ ARCHITECTURE § Signing keys, § Configuration.
   who replays a stolen token inside that window gets tokens too, and the
   theft goes unnoticed. The window is audited (`refresh.reuse_within_grace`),
   capped at 60 seconds, and `0` turns it off.
+- **Native apps stay signed in for months.** A native app the config gives
+  its own refresh lifetimes (WeldSuite's mobile apps: 90 days idle, 365
+  at most) keeps its sign-in after the browser session it was made in
+  expires. A refresh token copied off the device works until the app and
+  the copy have both used it (reuse then revokes the family), the person
+  signs the session out, or the idle expiry passes. Phones keep the token
+  in the platform keychain or keystore; the web app keeps the session's
+  lifetimes.
 - **Access tokens can't be revoked.** They are self-contained JWTs. A deleted
   user, revoked session or rotated refresh family keeps a valid access token
   for at most 10 minutes. Resource servers that need faster revocation must
