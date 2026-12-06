@@ -118,7 +118,7 @@ impl Store {
                      or s.revoked_at <= $3
                      or ((s.idle_expires_at <= $3 or s.absolute_expires_at <= $3)
                          and not exists (select 1 from refresh_tokens kept
-                             where kept.session_id = s.id and kept.client_id = any($4)
+                             where kept.session_id = s.id and kept.issuer = s.issuer and kept.client_id = any($4)
                                  and kept.revoked_at is null and kept.rotated_at is null
                                  and kept.expires_at > $2 and kept.idle_expires_at > $2))))",
         )
@@ -134,7 +134,7 @@ impl Store {
                  or s.revoked_at <= $3
                  or ((s.idle_expires_at <= $3 or s.absolute_expires_at <= $3)
                      and not exists (select 1 from refresh_tokens kept
-                         where kept.session_id = s.id and kept.client_id = any($4)
+                         where kept.session_id = s.id and kept.issuer = s.issuer and kept.client_id = any($4)
                              and kept.revoked_at is null and kept.rotated_at is null
                              and kept.expires_at > $2 and kept.idle_expires_at > $2)))",
         )

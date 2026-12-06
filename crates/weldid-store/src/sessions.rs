@@ -318,7 +318,7 @@ impl Store {
             "select * from sessions s where s.user_id = $1 and s.issuer = $2 and s.revoked_at is null
                  and ((s.idle_expires_at > $3 and s.absolute_expires_at > $3)
                      or exists (select 1 from refresh_tokens kept
-                         where kept.session_id = s.id and kept.client_id = any($4)
+                         where kept.session_id = s.id and kept.issuer = s.issuer and kept.client_id = any($4)
                              and kept.revoked_at is null and kept.rotated_at is null
                              and kept.expires_at > $3 and kept.idle_expires_at > $3))
              order by s.last_seen_at desc, s.id",
