@@ -62,6 +62,34 @@ changes the rule here in the same PR and says why.
 | 18 | Known-vulnerable dependencies | Every PR runs cargo-deny: RustSec advisories, licences, crates.io as the only source, and no second TLS or crypto stack (`openssl`, `native-tls` banned). cargo-audit runs daily on `main`. Renovate proposes updates weekly and security updates at once. A vulnerability is fixed, not ignored. | `deny.toml`, `.github/workflows/ci.yml`, `.github/workflows/audit.yml`, `renovate.json` | CI job "Licences, advisories, bans and sources"<br>workflow `audit.yml` | GHSA-qc6v-5g5m-8cw2 |
 | 19 | Internal details in responses | An error response carries a fixed code and message from `weldid-core::error`, never the text of an underlying error (database, I/O, TLS, parser). An internal failure answers `server_error`, or a generic page, with a request id; the details go to the log, without secrets. `/readyz` and `/metrics` are served on the ops listener only. A refused SSO callback shows one page whatever the reason (the reason is audited), and an SSO connection's client secret is never returned. | `weldid-core::error`, `weldid-server::error`, `weldid-server::ops` | `server::sso_admin::the_client_secret_is_never_returned`<br>`server::advisories::c19_errors::database_down_gives_a_generic_error`<br>`server::advisories::c19_errors::error_bodies_contain_only_public_codes`<br>`server::errors_and_pages::internal_errors_show_a_reference_and_nothing_else` | GHSA-q5qj-x2h5-3945 |
 
+## Planned changes (SEC-024, not built)
+
+WeldSuite's SEC-024 (managed accounts) changes three rules. The table above
+describes what is enforced today; these sentences move into it, with their
+tests, when the code lands.
+
+- **Rule 3.** "No API issues enrolment links for another user" becomes: no
+  API returns an enrolment or reset link or code. On a tenant's request
+  WeldID emails one to the address of an account that tenant manages (an
+  account it created, or a password reset), with the properties of every
+  other code. "Adding or removing a factor … needs an explicit action by the
+  user" gains one exception: the tenant that manages an account may remove
+  (never add) all its factors, only once the account has signed in since its
+  claim; the next sign-in proves the address with an email code as well as
+  the password before forced enrolment. "Where the issuer requires MFA, the
+  last app or passkey can't be removed" also holds for a managed account.
+- **Rule 13.** Managed accounts belong to one workspace: every tenant-scoped
+  account route names the workspace (`tenantRef`) and filters on
+  `users.managed_by`, so another workspace's account, or one nobody manages,
+  is a 404. Only a verified domain of the tenant sets `managed_by`; no route
+  takes it from the request. Domains belong to the tenant, no longer to an
+  SSO connection.
+- **Rule 14.** The tenant-scoped PATCH of a managed account accepts names and
+  may start an address change on one of the tenant's verified domains, which
+  applies only once a code sent to the new address is checked. Nothing else
+  sets `email_verified`; an account a tenant creates is verified by its
+  enrolment link, a code check on that address.
+
 ## Appendix: every published Zitadel advisory
 
 Every advisory published in `zitadel/zitadel`, `zitadel/oidc` and
