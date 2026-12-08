@@ -81,6 +81,7 @@ flowchart LR
 | Operator | Run the cluster: read and write the database, read the master key, change the config and the image | Trusted. The threats here are mistakes (a wrong RP ID, a lost master key, an exposed ops port) and the audit trail as evidence |
 | Outside identity provider (phase 3 and 5) | Return any token or SAML response to the callback; a customer IdP is configured by a workspace admin and may be hostile, and controls the claims (`email`, `email_verified`, names) of everyone it signs in | Sign in as a user of another connection, provider or domain; take over accounts of another company by asserting their addresses; reach WeldID's internal network through discovery URLs |
 | Workspace admin (phase 5, through WeldSuite) | Create SSO connections for their workspace with any issuer, client and display name, add any domain, ask for verification, enable and enforce | Route another company's people to their IdP (claim a domain they don't own), lock people out by enforcing a broken IdP, phish with a display name |
+| Workspace admin managing accounts (SEC-024, proposed, through WeldSuite) | Prove domains, switch managed accounts on, and through the backend's `weldid:accounts` routes create, suspend, sign out, rename, reset the factors of, send reset links to and delete the accounts their workspace manages | Take control of accounts at a domain they don't own, or no longer own: a lapsed domain re-registered to reach its former users' accounts; act on another workspace's accounts or on accounts nobody manages; read a person's credentials or links; lock people out |
 | Attacker with a foothold on a sibling host | Run script on another subdomain of the install's domain (an XSS in some app) | Set or read WeldID cookies, fix a session, ask for a passkey assertion for the shared RP ID |
 
 ## Trust boundaries
@@ -224,6 +225,13 @@ id, SAML entity id, a signing certificate it didn't list) has its domains
 proven again by new DNS records before anyone signs in through it. Rotate
 the key in the config to cut it off.
 
+With managed accounts (SEC-024, proposed) the same credential can also
+suspend, sign out and reset the factors of the accounts a workspace manages,
+and have WeldID email them reset links. That stays short of a takeover: the
+links go only to the account's own address, an address change applies only
+once a code sent to the new address is checked, and factors are only ever
+removed, never set.
+
 ### Federation (phase 3 social, phase 5 enterprise SSO)
 
 ARCHITECTURE § Federation, § Enterprise SSO. Social sign-in (Google,
@@ -318,6 +326,29 @@ API (`weldid:tenants`), and the grant's access tokens carry the tenant as
 | T | The continuation (`P/tenant?ar=`) is used to finish another session's request, or to skip consent | It acts only for the session that owns the auth request (else the expired page, never a redirect to the client) and goes through `finish` (the assessment again). A chosen tenant stands in only for `prompt=consent`, because the step follows a passed consent check of the same request; a grant that no longer covers the scopes is asked again |
 | T | The selection page is used to send people elsewhere | The URL comes from the config only (https, no fragment); WeldID adds only `challenge=`, and the continuation it hands back is built from `public_url` |
 | R | Who chose which tenant for which app | `tenant_selected` (with the tenant) and `tenant_selection_denied`, in the decision's transaction; `code_issued` names the tenant |
+
+### Managed accounts (SEC-024, proposed, not built)
+
+WeldSuite's SEC-024. A workspace (an opaque `tenant_ref`) that has switched
+managed accounts on manages every account whose address is on one of its
+verified domains: WeldID sets `users.managed_by`. A managed account must have
+a second factor (a sign-in through that workspace's SSO connection counts),
+can't change its address or names or link a social sign-in, and the
+workspace acts on it through tenant-scoped admin routes (`weldid:accounts`).
+
+| | Threat | Counter |
+|---|---|---|
+| E | A workspace marks an account it has no right to as managed | No route takes `managed_by` from a request. WeldID sets it only for an account whose address is on a domain of that tenant, verified by its TXT record (the existing proof, re-checked hourly), with the tenant's switch on; a domain is verified for one tenant at a time |
+| E | One workspace acts on another workspace's account, or on one nobody manages (Zitadel GHSA-cpf4-pmr4-w6cx, GHSA-wr6r-59xg-4pj2) | Every route names the tenant and every query filters on `managed_by = tenantRef` as well as the id: such an account is a 404, as an unknown one is (rule 13) |
+| S | Someone re-registers a lapsed domain, proves it, and resets the factors of its former users' accounts to take them over (the notice email reaches the new owner's mailbox) | Factors are reset, and an address changed, only for an account that has signed in since its claim with its own factors (`managed_signed_in_at`); a dormant account keeps the factors that protect it. A password reset link is no more than the public "forgot password" already gives the mailbox's owner |
+| S | After a factor reset, a phished password alone sets up the attacker's factor | The reset revokes every session; the next sign-in proves the address with an email code as well as the password before forced enrolment |
+| T | The workspace sets a password, a factor or a verified address | Routes only remove factors and send links; links and codes go to the account's own address and never into a response; an address change applies only once the code sent to the new address is checked (rules 3 and 14) |
+| T | A managed account removes its last factor, changes its address or names, or links a personal Google account | Refused by the account handlers for a managed account, not only hidden; a social first factor is refused at sign-in, and claiming unlinks existing social identities |
+| E | Claiming an account whose address was never proven hands its password or factors to whoever registered it | Claiming resets such an account (password removed, sessions revoked), as linking an SSO identity does |
+| D | A lapsed domain or ended subscription switches the requirements off, or locks everyone out | A suspended domain claims nothing new and releases nothing; only removing the domain or switching the feature off releases accounts, and released accounts keep working |
+| D | A workspace suspends or deletes the accounts it manages, including dormant ones from a re-registered domain | Within the workspace's own domains only; every action is in the audit trail with the tenant and the admin client; WeldSuite asks its admin for a fresh second factor and refuses acting on oneself |
+| R | Who suspended, reset or signed out an account | `audit_events` with the tenant and client; `user.managed`, `user.released` and the action events on the outbox; WeldSuite's own audit log names the person |
+| I | The tenant reads more about an account than it manages | Only the tenant's accounts, paged, no totals; the activity route returns the account's own audit events (90 days) and nothing about other tenants |
 
 ### Key management
 
