@@ -17,11 +17,10 @@
     {{ ui.field("given_name", t("field.given_name"), value=page.given_name, autocomplete="given-name") }}
     {{ ui.field("family_name", t("field.family_name"), value=page.family_name, autocomplete="family-name", required=false, optional=true) }}
   </div>
-  {{ ui.field("email", t("field.email"), type="email", value=page.email, autocomplete="email", icon_name="mail", placeholder=t("field.email_placeholder")) }}
-  {{ ui.field("password", t("field.password"), type="password", autocomplete="new-password", icon_name="lock", toggle=true, min_length=page.password_min_length) }}
+  {{ ui.field("email", t("field.email"), type="email", value=page.email, autocomplete="email", placeholder=t("field.email_placeholder")) }}
+  {{ ui.field("password", t("field.password"), type="password", autocomplete="new-password", toggle=true, min_length=page.password_min_length) }}
   {{ ui.submit(t("signup.submit")) }}
 </form>
-{{ ui.social_buttons() }}
 {% endblock %}
 {% block card_foot %}
 <div class="card-foot">

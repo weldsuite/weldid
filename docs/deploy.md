@@ -627,9 +627,8 @@ selection").
 
 ## Social sign-in
 
-"Continue with Google", "Sign in with Microsoft" and "Continue with Apple" on
-an issuer's sign-in and sign-up pages, and its Linked accounts page
-(`P/account/linked`). Each provider is a `social` entry in the values (a
+Google, Microsoft and Apple on an issuer's Linked accounts page
+(`P/account/linked`). The sign-in and sign-up pages have no provider buttons. Each provider is a `social` entry in the values (a
 `[[social]]` table in `weldid.toml`). **A provider listed is enabled** on its
 issuer; a provider left out is off, and removing one turns it off at once,
 sign-ins already under way included (their callbacks are refused). None are

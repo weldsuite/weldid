@@ -42,8 +42,9 @@
 //! | `consent` | allow / deny | `P/consent` | `ar`, `consent`, `decision` (`allow` or `deny`) |
 //! | `account_apps` | disconnect | `P/account/apps/revoke` | `grant` |
 //!
-//! The provider buttons show for the providers [`Ui::with_social`] enabled
-//! on the page's issuer.
+//! The Linked accounts page shows for the providers [`Ui::with_social`]
+//! enabled on the page's issuer. The sign-in and sign-up pages have no
+//! provider buttons.
 //!
 //! Two-step verification (`two_step`):
 //!
@@ -392,10 +393,9 @@ impl Ui {
         })
     }
 
-    /// Shows "Continue with …" buttons (sign-in, sign-up) and the linked
-    /// accounts page for `providers` on the issuer with path prefix
-    /// `issuer_prefix` (`""` or `"/staff"`), in that order. Replaces what
-    /// was set for that prefix.
+    /// Shows the linked accounts page for `providers` on the issuer with path
+    /// prefix `issuer_prefix` (`""` or `"/staff"`), in that order. Replaces
+    /// what was set for that prefix.
     pub fn with_social(
         mut self,
         issuer_prefix: &str,

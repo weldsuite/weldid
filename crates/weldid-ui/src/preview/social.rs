@@ -175,36 +175,18 @@ mod tests {
     }
 
     #[test]
-    fn provider_buttons_start_a_sign_in_with_csrf_and_the_auth_request() {
-        let ui = ui(&[SocialProvider::Google, SocialProvider::Apple]);
+    fn sign_in_and_sign_up_have_no_provider_buttons() {
+        let ui = ui(&SocialProvider::ALL);
         for page in [
             Page::LoginEmail(LoginEmail::default()),
             Page::Signup(Signup::default()),
         ] {
-            let html = ui
-                .render(page, Locale::En, &sign_in("/login"))
-                .unwrap()
-                .replace("&#x2f;", "/");
-            for provider in ["google", "apple"] {
-                let action = format!("action=\"/federation/{provider}/start\"");
-                let at = html.find(&action).unwrap_or_else(|| panic!("{provider}"));
-                let form = &html[at..at + html[at..].find("</form>").unwrap()];
-                assert!(form.contains("name=\"csrf\" value=\"preview-csrf-token\""));
-                assert!(form.contains("name=\"ar\" value=\"ar_01JD7Q4V9Z8K3M2N6P5R4S3T2W\""));
+            for locale in [Locale::En, Locale::Nl] {
+                let html = ui.render(page.clone(), locale, &sign_in("/login")).unwrap();
+                assert!(!html.contains("federation"), "{html}");
+                assert!(!html.contains("brand-icon"), "{html}");
             }
-            assert!(html.contains("Continue with Google") && html.contains("Continue with Apple"));
-            assert!(!html.contains("/federation/microsoft/start"));
-            // The marks are drawn with attributes, never a style.
-            assert!(html.contains("fill=\"#4285F4\"") && !html.contains("style="));
         }
-        let nl = ui
-            .render(
-                Page::LoginEmail(LoginEmail::default()),
-                Locale::Nl,
-                &sign_in("/login"),
-            )
-            .unwrap();
-        assert!(nl.contains("Doorgaan met Google") && nl.contains("Ga verder met Apple"));
     }
 
     #[test]
@@ -229,25 +211,26 @@ mod tests {
             )
             .unwrap();
         assert!(!account.contains("Linked accounts</span>"));
+        let linked = || Page::AccountLinked(AccountLinked::default());
         let html = ui
             .render(
-                Page::LoginEmail(LoginEmail::default()),
+                linked(),
                 Locale::En,
-                &sign_in("/login"),
+                &super::super::account("/account/linked"),
             )
             .unwrap();
-        assert!(html.contains("Sign in with Microsoft"));
+        assert!(html.contains("Linked accounts</span>"));
         // Turned off again.
         let html = ui
             .with_social("", &[])
             .unwrap()
             .render(
-                Page::LoginEmail(LoginEmail::default()),
+                linked(),
                 Locale::En,
-                &sign_in("/login"),
+                &super::super::account("/account/linked"),
             )
             .unwrap();
-        assert!(!html.contains("federation"));
+        assert!(!html.contains("Linked accounts</span>"));
         assert!(
             Ui::new(Branding::default())
                 .unwrap()

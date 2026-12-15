@@ -14,7 +14,7 @@
 <form method="post" action="{{ prefix }}/login/password" class="stack">
   {{ ui.hidden(flow=page.flow) }}
   {{ ui.username(page.email) }}
-  {{ ui.field("password", t("field.password"), type="password", autocomplete="current-password", icon_name="lock", toggle=true, aside_href=href("/forgot"), aside_label=t("methods.forgot")) }}
+  {{ ui.field("password", t("field.password"), type="password", autocomplete="current-password", toggle=true, aside_href=href("/forgot"), aside_label=t("methods.forgot")) }}
   {{ ui.submit(t("connect.submit", provider=page.provider_name)) }}
 </form>
 <div class="divider"><span>{{ t("common.or") }}</span></div>

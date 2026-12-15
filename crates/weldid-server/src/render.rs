@@ -201,11 +201,9 @@ pub fn render_page(state: &AppState, ctx: PageCtx<'_>, page: Page) -> Response {
         user_email: ctx.user_email,
     };
     // A form that starts a social sign-in ends in a redirect to the
-    // provider, which `form-action` must allow.
-    let starts_social = matches!(
-        page,
-        Page::LoginEmail(_) | Page::Signup(_) | Page::AccountLinked(_)
-    );
+    // provider, which `form-action` must allow. Only the Linked accounts
+    // page has one: the sign-in and sign-up pages have no provider buttons.
+    let starts_social = matches!(page, Page::AccountLinked(_));
     match state.ui.render(page, ctx.request.locale.locale, &common) {
         Ok(html) => {
             let mut response = (ctx.status, Html(html)).into_response();

@@ -12,7 +12,7 @@
   {{ ui.hidden(flow=page.flow) }}
   {{ ui.username(page.email) }}
   {{ ui.code_field(t("field.code"), autosubmit=false) }}
-  {{ ui.field("password", t("field.new_password"), type="password", autocomplete="new-password", icon_name="lock", toggle=true, min_length=page.password_min_length) }}
+  {{ ui.field("password", t("field.new_password"), type="password", autocomplete="new-password", toggle=true, min_length=page.password_min_length) }}
   {{ ui.submit(t("reset.submit")) }}
   <p class="fine-print">{{ t("reset.signs_out_others") }}</p>
 </form>
