@@ -26,7 +26,6 @@
 
   /* Light: the platform's auth screens (Tailwind grays on white). */
   --page: oklch(0.985 0.002 247.839);
-  --page-glow: oklch(0.623 0.214 259.815 / 0.07);
   --surface: oklch(1 0 0);
   --surface-muted: oklch(0.985 0.002 247.839);
   --text: oklch(0.21 0.034 264.665);
@@ -63,7 +62,6 @@
   :root {
     /* Dark: the platform's .dark tokens. */
     --page: oklch(0.191 0.003 271);
-    --page-glow: oklch(0.546 0.192 262 / 0.1);
     --surface: oklch(0.222 0.006 271);
     --surface-muted: oklch(0.205 0.004 271);
     --text: oklch(0.882 0.004 271);
@@ -232,10 +230,53 @@ input {
 
 /* —— Sign-in layout ——————————————————————————————————————————————— */
 
+/*
+ * The shadcn login block (login-03) in the platform's shadcn theme
+ * (@weldsuite/ui globals.css), without the card: the form straight on the
+ * page, its header centred, 36px fields and buttons, the switch to the
+ * other page as a line of text under the form. The sign-in pages only: the
+ * account pages keep the tokens above.
+ */
 .layout-auth {
-  background:
-    radial-gradient(900px 480px at 50% -160px, var(--page-glow), transparent 70%),
-    var(--page);
+  --page: oklch(1 0 0);
+  --surface: oklch(1 0 0);
+  --surface-muted: oklch(0.97 0 0);
+  --text: oklch(0.145 0 0);
+  --text-muted: oklch(0.556 0 0);
+  --text-subtle: oklch(0.556 0 0);
+  --icon: oklch(0.556 0 0);
+  --border: oklch(0.922 0 0);
+  --border-strong: oklch(0.922 0 0);
+  --input-bg: transparent;
+  --input-border: oklch(0.922 0 0);
+  --input-border-focus: oklch(0.708 0 0);
+  --ring: oklch(0.708 0 0 / 0.5);
+  --hover: oklch(0.97 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-fg: oklch(0.985 0 0);
+  --shadow-card: 0 1px 3px 0 oklch(0 0 0 / 0.1), 0 1px 2px -1px oklch(0 0 0 / 0.1);
+  --shadow-xs: 0 1px 2px 0 oklch(0 0 0 / 0.05);
+}
+
+@media (prefers-color-scheme: dark) {
+  .layout-auth {
+    --page: oklch(0.191 0.003 271);
+    --surface: oklch(0.222 0.006 271);
+    --surface-muted: oklch(0.244 0.006 271);
+    --text: oklch(0.882 0.004 271);
+    --text-muted: oklch(0.649 0.015 262);
+    --text-subtle: oklch(0.649 0.015 262);
+    --icon: oklch(0.649 0.015 262);
+    --border: oklch(0.29 0.007 275);
+    --border-strong: oklch(0.367 0.01 261);
+    --input-bg: oklch(0.367 0.01 261 / 0.3);
+    --input-border: oklch(0.367 0.01 261);
+    --input-border-focus: oklch(0.693 0.161 262);
+    --ring: oklch(0.693 0.161 262 / 0.5);
+    --hover: oklch(0.367 0.01 261 / 0.5);
+    --primary: oklch(0.546 0.192 262);
+    --primary-fg: oklch(0.985 0 0);
+  }
 }
 
 .shell {
@@ -244,16 +285,21 @@ input {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 40px 16px 20px;
+  padding: 24px;
 }
 
+/* The logo at the top centre of the page; the form is centred in the
+ * space below it. */
 .shell-head {
   display: flex;
   justify-content: center;
-  margin-bottom: 28px;
+  margin-bottom: 32px;
 }
 
-/* The logo and the card sit together, a little above the middle. */
+.layout-auth .logo {
+  height: 24px;
+}
+
 .shell-main {
   flex: 1 0 auto;
   width: 100%;
@@ -261,24 +307,17 @@ input {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding-bottom: 5vh;
 }
 
+/* No card: the form sits on the page, as wide as shadcn's card. */
 .card {
   width: 100%;
-  max-width: 420px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  box-shadow: var(--shadow-card);
-}
-
-.card-body {
-  padding: 36px 40px 36px;
+  max-width: 384px;
 }
 
 .card-head {
-  margin-bottom: 28px;
+  margin-bottom: 24px;
+  text-align: center;
 }
 
 .card-body > :last-child {
@@ -287,15 +326,15 @@ input {
 
 .card-head h1 {
   font-size: 24px;
-  line-height: 1.25;
+  line-height: 32px;
   font-weight: 600;
-  letter-spacing: -0.018em;
+  letter-spacing: -0.015em;
 }
 
 .lead {
   margin-top: 8px;
   color: var(--text-muted);
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .lead strong,
@@ -320,13 +359,27 @@ input {
   display: flex;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 16px 24px;
-  border-top: 1px solid var(--border);
-  border-radius: 0 0 16px 16px;
-  background: var(--surface-muted);
+  gap: 4px;
   color: var(--text-muted);
   font-size: 14px;
+}
+
+.card-foot .link {
+  color: inherit;
+  font-weight: 400;
+  text-decoration: underline;
+}
+
+.card-foot .link:hover {
+  color: var(--brand, var(--primary));
+}
+
+/* The sign-in pages' bottom line ("New here? Create an account"), where the
+ * site footer used to be. It keeps its height when a page has none. */
+.shell-foot {
+  min-height: 53px;
+  padding-top: 32px;
+  line-height: 21px;
 }
 
 .site-foot {
@@ -454,19 +507,11 @@ code {
 .stack {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 28px;
 }
 
 .stack-tight {
-  gap: 10px;
-}
-
-.stack > .btn-block {
-  margin-top: 4px;
-}
-
-.stack-tight > .btn-block {
-  margin-top: 0;
+  gap: 12px;
 }
 
 .grid-2 {
@@ -799,16 +844,6 @@ label {
   margin-top: -2px;
 }
 
-.social {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.btn-social {
-  gap: 10px;
-}
-
 @keyframes spin {
   to {
     transform: rotate(360deg);
@@ -820,12 +855,14 @@ label {
 .divider {
   display: flex;
   align-items: center;
-  gap: 14px;
-  margin: 22px 0;
-  color: var(--text-subtle);
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0.06em;
+  gap: 8px;
+  margin: 20px 0;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+/* "or" reads "Or", like "Or continue with". */
+.divider span::first-letter {
   text-transform: uppercase;
 }
 
@@ -906,7 +943,7 @@ label {
   place-items: center;
   width: 48px;
   height: 48px;
-  margin-bottom: 20px;
+  margin: 0 auto 20px;
   border-radius: 14px;
   background: var(--brand-soft, var(--avatar-bg));
   color: var(--brand, var(--avatar-fg));
@@ -1499,7 +1536,7 @@ label {
 }
 
 .passkey-sign-in {
-  margin-top: 10px;
+  margin-top: 12px;
 }
 
 .input-recovery {
@@ -1941,7 +1978,103 @@ label {
   font-family: var(--mono);
 }
 
+/* —— Sign-in pages: shadcn fields, buttons and alerts —————————————— */
+
+/* Field, Label, Input and Button as @weldsuite/ui draws them. The account
+   pages keep their own sizes. */
+.layout-auth .field {
+  gap: 12px;
+}
+
+.layout-auth label {
+  line-height: 1.375;
+}
+
+.layout-auth .label-row {
+  align-items: center;
+}
+
+.layout-auth .label-link {
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.layout-auth .input {
+  height: 36px;
+  padding: 4px 12px;
+  border-radius: calc(var(--radius) - 2px);
+  font-size: 14px;
+  transition:
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.layout-auth .input:hover {
+  border-color: var(--input-border);
+}
+
+.layout-auth .input:focus {
+  border-color: var(--brand, var(--input-border-focus));
+}
+
+.layout-auth .input-code {
+  height: 48px;
+  font-size: 22px;
+}
+
+.layout-auth .input.has-reveal,
+.layout-auth .has-toggle .input {
+  padding-right: 40px;
+}
+
+.layout-auth .toggle {
+  right: 4px;
+  width: 28px;
+  height: 28px;
+  border-radius: calc(var(--radius) - 4px);
+}
+
+.layout-auth .toggle .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.layout-auth .hint,
+.layout-auth .field-error {
+  font-size: 14px;
+}
+
+.layout-auth .btn {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: calc(var(--radius) - 2px);
+}
+
+.layout-auth .btn-primary:hover {
+  background: color-mix(in oklab, var(--brand, var(--primary)) 90%, transparent);
+}
+
+.layout-auth .btn-outline {
+  background: var(--input-bg);
+}
+
+.layout-auth .btn-outline:hover {
+  background: var(--hover);
+}
+
+.layout-auth .alert {
+  margin-bottom: 24px;
+  padding: 12px 16px;
+  border-radius: var(--radius);
+}
+
 /* —— Small screens ———————————————————————————————————————————————— */
+
+@media (min-width: 768px) {
+  .shell {
+    padding: 40px;
+  }
+}
 
 @media (max-width: 800px) {
   .account {
@@ -1970,14 +2103,6 @@ label {
 }
 
 @media (max-width: 520px) {
-  .shell {
-    padding: 28px 12px 16px;
-  }
-
-  .card-body {
-    padding: 28px 22px 28px;
-  }
-
   .grid-2 {
     grid-template-columns: minmax(0, 1fr);
   }

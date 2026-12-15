@@ -12,7 +12,8 @@ use weldid_core::locale::Locale;
 use crate::i18n::{Catalogs, placeholders};
 use crate::preview::{samples, try_all_pages};
 use crate::{
-    Branding, Common, Error, Errors, LoginCode, LoginEmail, LoginMethods, Page, TEMPLATES, Ui,
+    AccountOverview, Branding, Common, Error, Errors, LoginCode, LoginEmail, LoginMethods, Page,
+    TEMPLATES, Ui,
 };
 
 fn ui() -> Ui {
@@ -413,7 +414,7 @@ fn unsafe_links_are_dropped() {
     };
     let html = ui()
         .render(
-            Page::LoginEmail(LoginEmail::default()),
+            Page::AccountOverview(AccountOverview::default()),
             Locale::En,
             &hostile,
         )
@@ -438,6 +439,21 @@ fn issuer_prefix_is_checked() {
 
 #[test]
 fn language_links_keep_the_query() {
+    let account = ui()
+        .render(
+            Page::AccountOverview(AccountOverview::default()),
+            Locale::En,
+            &common(),
+        )
+        .unwrap()
+        .replace("&amp;", "&")
+        .replace("&#x2f;", "/");
+    assert!(
+        account.contains("href=\"/login?ar=ar_1&lang=nl\""),
+        "{account}"
+    );
+    // The sign-in pages have no language links; their own links keep the
+    // auth request.
     let html = ui()
         .render(
             Page::LoginEmail(LoginEmail::default()),
@@ -446,10 +462,7 @@ fn language_links_keep_the_query() {
         )
         .unwrap();
     let unescaped = html.replace("&amp;", "&").replace("&#x2f;", "/");
-    assert!(
-        unescaped.contains("href=\"/login?ar=ar_1&lang=nl\""),
-        "{unescaped}"
-    );
+    assert!(!unescaped.contains("lang=nl"), "{unescaped}");
     assert!(unescaped.contains("href=\"/signup?ar=ar_1\""));
     assert!(unescaped.contains("<input type=\"hidden\" name=\"ar\" value=\"ar_1\">"));
 }

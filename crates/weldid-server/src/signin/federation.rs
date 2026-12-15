@@ -1,5 +1,6 @@
-//! Social sign-in: "Continue with Google / Microsoft / Apple", on the
-//! `weldid-federation` crate. See ARCHITECTURE.md ("Federation"), rules 6, 7
+//! Social sign-in with Google, Microsoft and Apple, on the
+//! `weldid-federation` crate. The sign-in and sign-up pages have no provider
+//! buttons; the Linked accounts page starts a link. See ARCHITECTURE.md ("Federation"), rules 6, 7
 //! and 11, and the contract in `weldid_federation`'s crate documentation,
 //! which this module follows step by step.
 //!

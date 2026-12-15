@@ -18,15 +18,15 @@ use crate::signin_support::{P, browser, code_for, flow_of, mails_to, settle};
 async fn new_user_via_google_is_signed_in_and_gets_tokens() {
     let (idp, app) = social_app().await;
     let mut client = browser(&app);
-    // An app sends the person to WeldID; the sign-in page offers Google.
+    // An app sends the person to WeldID; the sign-in page has no provider
+    // buttons, so the sign-in starts at the provider's start route.
     let (verifier, challenge) = pkce_pair();
     let request = AuthorizeRequest::new(P, TestApp::PUBLIC_CLIENT, TestApp::PUBLIC_REDIRECT)
         .challenge(&challenge);
     let to_login = authorize(&mut client, &request).await;
     let ar = to_login.location_param("ar").unwrap();
     let login = client.get(to_login.location().unwrap()).await;
-    assert!(login.text().contains("/federation/google/start"));
-    assert!(login.text().contains("Continue with Google"));
+    assert!(!login.text().contains("/federation/"));
 
     let (_, started) = start(&mut client, "", "google", &[("ar", &ar)]).await;
     let started = started.unwrap();
@@ -139,11 +139,9 @@ async fn microsoft_unverified_email_must_be_verified_by_code() {
     assert_eq!(verify.status, StatusCode::OK, "{}", verify.text());
     assert!(verify.text().contains("/federation/verify"));
     assert!(verify.text().contains("grace@example.com"));
-    // The page never repeats the callback's code or state (its language
-    // links go to the sign-in page).
+    // The page never repeats the callback's code or state.
     assert!(!verify.text().contains(&started.state));
     assert!(!verify.text().contains(&code));
-    assert!(verify.text().contains("href=\"/login?lang=nl\""));
     // No account and no link until the address is proven.
     assert!(
         app.store()
@@ -531,20 +529,15 @@ async fn no_email_from_the_provider_creates_nothing() {
 }
 
 #[tokio::test]
-async fn provider_buttons_show_only_enabled_providers() {
+async fn only_enabled_providers_start_and_sign_in_pages_have_no_buttons() {
     let idp = MockIdp::start().await;
     let app = app_with(&idp, &social_toml(&["microsoft"])).await;
     let mut client = browser(&app);
-    let login = client.get("/login").await.text();
-    assert!(login.contains("/federation/microsoft/start"));
-    assert!(login.contains("Sign in with Microsoft"));
-    assert!(!login.contains("/federation/google/start"));
-    assert!(!login.contains("/federation/apple/start"));
-    let signup = client.get("/signup").await.text();
-    assert!(signup.contains("/federation/microsoft/start"));
-    // The staff issuer has none.
-    let staff = client.get("/staff/login").await.text();
-    assert!(!staff.contains("/federation/"));
+    // No provider buttons on the sign-in and sign-up pages, on either issuer.
+    for path in ["/login", "/signup", "/staff/login"] {
+        let page = client.get(path).await.text();
+        assert!(!page.contains("/federation/"), "{path}");
+    }
     // A provider that isn't enabled can't be started.
     client.get("/login").await;
     let (refused, started) = start(&mut client, "", "google", &[]).await;
@@ -552,14 +545,15 @@ async fn provider_buttons_show_only_enabled_providers() {
     assert!(started.is_none());
     let (refused, _) = start(&mut client, "/staff", "microsoft", &[]).await;
     assert_ne!(refused.status, StatusCode::SEE_OTHER);
-    // The sign-in page's CSP lets its forms go to the provider.
+    // With no provider buttons, the sign-in page's CSP doesn't let its forms
+    // go to the provider.
     let csp = client
         .get("/login")
         .await
         .header("content-security-policy")
         .unwrap()
         .to_owned();
-    assert!(csp.contains(&idp.base), "{csp}");
+    assert!(!csp.contains(&idp.base), "{csp}");
 }
 
 /// Rule 6: Google vouches only for addresses it hosts. A consumer Google

@@ -10,7 +10,7 @@
 {{ ui.errors(page.errors) }}
 <form method="post" action="{{ prefix }}/forgot" class="stack">
   {{ ui.hidden(with_ar=true) }}
-  {{ ui.field("email", t("field.email"), type="email", value=page.email, autocomplete="email", icon_name="mail", placeholder=t("field.email_placeholder")) }}
+  {{ ui.field("email", t("field.email"), type="email", value=page.email, autocomplete="email", placeholder=t("field.email_placeholder")) }}
   {{ ui.submit(t("forgot.submit")) }}
 </form>
 {% endblock %}
