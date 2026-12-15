@@ -507,11 +507,19 @@ code {
 .stack {
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: 20px;
 }
 
 .stack-tight {
-  gap: 12px;
+  gap: 10px;
+}
+
+.stack > .btn-block {
+  margin-top: 4px;
+}
+
+.stack-tight > .btn-block {
+  margin-top: 0;
 }
 
 .grid-2 {
@@ -1982,6 +1990,18 @@ label {
 
 /* Field, Label, Input and Button as @weldsuite/ui draws them. The account
    pages keep their own sizes. */
+.layout-auth .stack {
+  gap: 28px;
+}
+
+.layout-auth .stack-tight {
+  gap: 12px;
+}
+
+.layout-auth .stack > .btn-block {
+  margin-top: 0;
+}
+
 .layout-auth .field {
   gap: 12px;
 }
