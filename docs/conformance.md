@@ -122,7 +122,7 @@ doesn't support them; those tests are expected skips.
   `/oauth/logout`) is clicked.
 - `override` handles the tests that end in the suite's REVIEW state because
   certification wants a screenshot: `oidcc-prompt-login` and
-  `oidcc-max-age-1` (the sign-in page, "Welcome"), the redirect URI tests
+  `oidcc-max-age-1` (the sign-in page, "Sign in"), the redirect URI tests
   (WeldID's error page, "…return address doesn't match…"), the bad
   `post_logout_redirect_uri` and `id_token_hint` logout tests (the error
   pages), and the logout tests without `post_logout_redirect_uri` (confirm,

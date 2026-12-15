@@ -439,7 +439,7 @@ fn issuer_prefix_is_checked() {
 
 #[test]
 fn language_links_keep_the_query() {
-    let account = ui()
+    let overview = ui()
         .render(
             Page::AccountOverview(AccountOverview::default()),
             Locale::En,
@@ -449,8 +449,8 @@ fn language_links_keep_the_query() {
         .replace("&amp;", "&")
         .replace("&#x2f;", "/");
     assert!(
-        account.contains("href=\"/login?ar=ar_1&lang=nl\""),
-        "{account}"
+        overview.contains("href=\"/login?ar=ar_1&lang=nl\""),
+        "{overview}"
     );
     // The sign-in pages have no language links; their own links keep the
     // auth request.
