@@ -8,7 +8,9 @@ use crate::{Result, Store};
 
 /// How long a dead signed-in session or refresh token (expired, revoked or
 /// rotated) is kept: rotated tokens stay long enough for a replay to be
-/// recognised as reuse, sessions for the account page's history.
+/// recognised as reuse, sessions for the account page's history. A refresh
+/// token that a retry after a lost reply superseded stays until its family's
+/// absolute expiry: using it is the sign that the retry was a thief's.
 pub const DEAD_ROW_RETENTION: Duration = Duration::days(7);
 
 /// How long a used authorization code is kept, so a replay is recognised
@@ -97,7 +99,8 @@ impl Store {
                 .rows_affected();
         let refresh_tokens = sqlx::query(
             "delete from refresh_tokens where issuer = $1
-                 and (expires_at <= $2 or idle_expires_at <= $2 or revoked_at <= $2 or rotated_at <= $2)",
+                 and (expires_at <= $2 or (superseded_at is null
+                     and (idle_expires_at <= $2 or revoked_at <= $2 or rotated_at <= $2)))",
         )
         .bind(issuer)
         .bind(dead_before)

@@ -119,6 +119,14 @@ pub struct TokensConfig {
     /// not sign the person out. 0 turns the grace off; at most
     /// [`TokensConfig::MAX_REFRESH_REUSE_GRACE_SECONDS`].
     pub refresh_reuse_grace_seconds: u32,
+    /// How long after a refresh token was rotated the same client may
+    /// present it again while no token issued for it was ever used: the
+    /// reply to the refresh got lost, and the old token is all the app has.
+    /// It gets a new token, the unused ones are superseded. Longer than the
+    /// grace, because an app first waits for its own timeout and a phone
+    /// for its network. 0 turns it off; at most
+    /// [`TokensConfig::MAX_REFRESH_LOST_REPLY_MINUTES`].
+    pub refresh_lost_reply_minutes: u32,
 }
 
 impl Default for TokensConfig {
@@ -128,6 +136,7 @@ impl Default for TokensConfig {
             refresh_idle_days: 30,
             refresh_absolute_days: 90,
             refresh_reuse_grace_seconds: 10,
+            refresh_lost_reply_minutes: 10,
         }
     }
 }
@@ -137,6 +146,10 @@ impl TokensConfig {
     /// window gets a fresh token instead of revoking the family, so it stays
     /// short.
     pub const MAX_REFRESH_REUSE_GRACE_SECONDS: u32 = 60;
+
+    /// The longest retry after a lost reply: until the app refreshes again,
+    /// a copy of its previous refresh token works this long.
+    pub const MAX_REFRESH_LOST_REPLY_MINUTES: u32 = 60;
 
     pub fn access_token(&self) -> Duration {
         Duration::minutes(i64::from(self.access_token_minutes))
@@ -162,6 +175,11 @@ impl TokensConfig {
     /// The refresh reuse grace window (zero when off).
     pub fn refresh_reuse_grace(&self) -> Duration {
         Duration::seconds(i64::from(self.refresh_reuse_grace_seconds))
+    }
+
+    /// The window for a retry after a lost reply (zero when off).
+    pub fn refresh_lost_reply(&self) -> Duration {
+        Duration::minutes(i64::from(self.refresh_lost_reply_minutes))
     }
 }
 
@@ -1162,6 +1180,12 @@ fn validate_lifetimes(sessions: SessionsConfig, tokens: TokensConfig, problems: 
             TokensConfig::MAX_REFRESH_REUSE_GRACE_SECONDS
         ));
     }
+    if tokens.refresh_lost_reply_minutes > TokensConfig::MAX_REFRESH_LOST_REPLY_MINUTES {
+        problems.push(format!(
+            "tokens.refresh_lost_reply_minutes must be 0 to {}",
+            TokensConfig::MAX_REFRESH_LOST_REPLY_MINUTES
+        ));
+    }
 }
 
 fn resolve_issuers(raw: RawIssuers, problems: &mut Problems) -> IssuersConfig {
@@ -1963,6 +1987,7 @@ access_token_minutes = 10
 refresh_idle_days = 30
 refresh_absolute_days = 90
 refresh_reuse_grace_seconds = 10
+refresh_lost_reply_minutes = 10
 
 [issuers.platform]
 self_registration = true
@@ -2026,6 +2051,7 @@ audience = ["weldid-admin"]
         assert_eq!(config.tokens.access_token(), Duration::minutes(10));
         assert_eq!(config.tokens.refresh_absolute(), Duration::days(90));
         assert_eq!(config.tokens.refresh_reuse_grace(), Duration::seconds(10));
+        assert_eq!(config.tokens.refresh_lost_reply(), Duration::minutes(10));
         assert_eq!(config.issuer_policy(Issuer::Staff).mfa, MfaPolicy::Required);
         assert!(
             config
@@ -2118,6 +2144,7 @@ audience = ["weldid-admin"]
                 refresh_idle_days: 30,
                 refresh_absolute_days: 90,
                 refresh_reuse_grace_seconds: 10,
+                refresh_lost_reply_minutes: 10,
             }
         );
         assert_eq!(
@@ -2765,6 +2792,34 @@ audience = ["weldid-admin"]
             parse(MINIMAL).unwrap().tokens.refresh_reuse_grace(),
             Duration::seconds(10),
             "10 seconds by default"
+        );
+    }
+
+    #[test]
+    fn refresh_lost_reply_window() {
+        let window = |minutes: u32| {
+            parse(&format!(
+                "{MINIMAL}\n[tokens]\nrefresh_lost_reply_minutes = {minutes}\n"
+            ))
+        };
+        assert_eq!(
+            window(0).unwrap().tokens.refresh_lost_reply(),
+            Duration::ZERO
+        );
+        assert_eq!(
+            window(60).unwrap().tokens.refresh_lost_reply(),
+            Duration::minutes(60)
+        );
+        match window(61) {
+            Err(Error::Config(message)) => {
+                assert!(message.contains("refresh_lost_reply_minutes"), "{message}");
+            }
+            other => panic!("accepted 61: {other:?}"),
+        }
+        assert_eq!(
+            parse(MINIMAL).unwrap().tokens.refresh_lost_reply(),
+            Duration::minutes(10),
+            "10 minutes by default"
         );
     }
 

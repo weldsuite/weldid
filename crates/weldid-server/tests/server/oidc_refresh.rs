@@ -1,5 +1,5 @@
 //! The `refresh_token` grant (rules 2, 8 and 16): rotation, reuse and its
-//! grace window, scopes, the user and session checked again, and a native
+//! grace window, a retry after a lost reply, scopes, the user and session checked again, and a native
 //! app whose own refresh lifetimes outlive the browser session's expiry.
 
 use http::StatusCode;
@@ -45,6 +45,23 @@ async fn refresh(browser: &mut TestClient, token: &str) -> crate::oidc_support::
     crate::oidc_support::RefreshOutcome::from(response)
 }
 
+/// How many audit events of `kind` the user has.
+async fn audited(app: &TestApp, email: &str, kind: &str) -> usize {
+    let user = app
+        .store()
+        .find_user_by_email(P, email)
+        .await
+        .unwrap()
+        .unwrap();
+    app.store()
+        .list_audit_events_for_user(P, &user.id, 50)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|event| event.kind == kind)
+        .count()
+}
+
 #[tokio::test]
 async fn refresh_rotates_and_keeps_the_sign_in() {
     let app = app().await;
@@ -67,7 +84,8 @@ async fn refresh_rotates_and_keeps_the_sign_in() {
     assert_eq!(access["auth_time"], original.unix_timestamp());
 
     // The successor works; the rotated token, after the grace window, is
-    // reuse: the whole family goes, the successor included.
+    // reuse: the whole family goes, the successor's successor included.
+    let third = refresh(&mut browser, second).await.token();
     app.advance(Duration::seconds(11));
     assert!(
         refresh(&mut browser, &first)
@@ -75,7 +93,7 @@ async fn refresh_rotates_and_keeps_the_sign_in() {
             .is_error("invalid_grant")
     );
     assert!(
-        refresh(&mut browser, second)
+        refresh(&mut browser, &third)
             .await
             .is_error("invalid_grant")
     );
@@ -95,29 +113,20 @@ async fn refresh_reused_within_the_grace_window_rotates_again() {
     let _ = refresh(&mut browser, &tab_b).await.token();
     let _ = refresh(&mut browser, &tab_a).await.token();
 
-    let events = app
-        .store()
-        .find_user_by_email(P, "ada@example.com")
-        .await
-        .unwrap()
-        .unwrap();
-    let events = app
-        .store()
-        .list_audit_events_for_user(P, &events.id, 50)
-        .await
-        .unwrap();
     assert_eq!(
-        events
-            .iter()
-            .filter(|event| event.kind == "refresh.reuse_within_grace")
-            .count(),
+        audited(&app, "ada@example.com", "refresh.reuse_within_grace").await,
         1
     );
 }
 
 #[tokio::test]
 async fn refresh_reused_outside_the_grace_window_revokes_the_family() {
-    let app = app().await;
+    // Without the retry after a lost reply, the grace window is all there is.
+    let toml = crate::oidc_support::toml().replace(
+        "[mail]",
+        "[tokens]\nrefresh_lost_reply_minutes = 0\n\n[mail]",
+    );
+    let app = TestApp::with_toml(&toml).await;
     let (mut browser, first) = signed_in_with_refresh(&app, "ada@example.com").await;
     let second = refresh(&mut browser, &first).await.token();
     app.advance(Duration::seconds(10));
@@ -132,10 +141,10 @@ async fn refresh_reused_outside_the_grace_window_revokes_the_family() {
             .is_error("invalid_grant")
     );
 
-    // With the grace window off, even an immediate replay is reuse.
-    let toml = crate::oidc_support::toml().replace(
-        "[mail]",
-        "[tokens]\nrefresh_reuse_grace_seconds = 0\n\n[mail]",
+    // With the grace window off too, even an immediate replay is reuse.
+    let toml = toml.replace(
+        "refresh_lost_reply_minutes = 0",
+        "refresh_lost_reply_minutes = 0\nrefresh_reuse_grace_seconds = 0",
     );
     let app = TestApp::with_toml(&toml).await;
     let (mut browser, first) = signed_in_with_refresh(&app, "bob@example.com").await;
@@ -150,6 +159,187 @@ async fn refresh_reused_outside_the_grace_window_revokes_the_family() {
             .await
             .is_error("invalid_grant")
     );
+}
+
+#[tokio::test]
+async fn a_retry_after_a_lost_reply_keeps_the_sign_in() {
+    let app = app().await;
+    let (mut browser, first) = signed_in_with_refresh(&app, "ada@example.com").await;
+    // The token is rotated, but the reply never reaches the app: it gives
+    // up after its own timeout and tries again with the only token it has.
+    let _lost = refresh(&mut browser, &first).await.token();
+    app.advance(Duration::seconds(30));
+    let retried = refresh(&mut browser, &first).await.token();
+    // The app carries on with what the retry gave it.
+    app.advance(Duration::minutes(10));
+    let next = refresh(&mut browser, &retried).await.token();
+    app.advance(Duration::minutes(10));
+    let next = refresh(&mut browser, &next).await.token();
+    assert_eq!(
+        audited(&app, "ada@example.com", "refresh.lost_reply_retry").await,
+        1
+    );
+
+    // A bad connection loses two replies in a row, and the family keeps its
+    // grace window for two tabs afterwards.
+    let _lost = refresh(&mut browser, &next).await.token();
+    app.advance(Duration::seconds(30));
+    let _lost = refresh(&mut browser, &next).await.token();
+    app.advance(Duration::seconds(30));
+    let retried = refresh(&mut browser, &next).await.token();
+    let tab_a = refresh(&mut browser, &retried).await.token();
+    let tab_b = refresh(&mut browser, &retried).await.token();
+    let _ = refresh(&mut browser, &tab_a).await.token();
+    let _ = refresh(&mut browser, &tab_b).await.token();
+    assert_eq!(audited(&app, "ada@example.com", "refresh_reused").await, 0);
+}
+
+#[tokio::test]
+async fn reuse_after_the_successor_was_used_revokes_the_family() {
+    let app = app().await;
+    let (mut browser, first) = signed_in_with_refresh(&app, "ada@example.com").await;
+    let second = refresh(&mut browser, &first).await.token();
+    // The app has the reply: it uses the successor. A copy of the old token
+    // is a copy, well within the time a lost reply gets.
+    app.advance(Duration::seconds(15));
+    let third = refresh(&mut browser, &second).await.token();
+    app.advance(Duration::seconds(15));
+    assert!(
+        refresh(&mut browser, &first)
+            .await
+            .is_error("invalid_grant")
+    );
+    assert!(
+        refresh(&mut browser, &third)
+            .await
+            .is_error("invalid_grant")
+    );
+    assert_eq!(
+        audited(&app, "ada@example.com", "refresh.lost_reply_retry").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_superseded_token_is_reuse_and_ends_the_retry_too() {
+    let app = app().await;
+    let (mut browser, first) = signed_in_with_refresh(&app, "ada@example.com").await;
+    // The reply did arrive, and the app keeps the successor for its next
+    // refresh. Meanwhile a thief presents a copy of the old token, and even
+    // refreshes once more with what it gets.
+    let second = refresh(&mut browser, &first).await.token();
+    app.advance(Duration::seconds(30));
+    let stolen = refresh(&mut browser, &first).await.token();
+    let stolen = refresh(&mut browser, &stolen).await.token();
+    // The app's next refresh shows it: both are out.
+    app.advance(Duration::minutes(10));
+    assert!(
+        refresh(&mut browser, &second)
+            .await
+            .is_error("invalid_grant")
+    );
+    assert_eq!(audited(&app, "ada@example.com", "refresh_reused").await, 1);
+    assert!(
+        refresh(&mut browser, &stolen)
+            .await
+            .is_error("invalid_grant")
+    );
+}
+
+#[tokio::test]
+async fn a_lost_reply_retry_has_a_time_limit() {
+    let app = app().await;
+    let (mut browser, first) = signed_in_with_refresh(&app, "ada@example.com").await;
+    let _lost = refresh(&mut browser, &first).await.token();
+    app.advance(Duration::seconds(10 * 60 - 1));
+    let retried = refresh(&mut browser, &first).await.token();
+    // Ten minutes after the first rotation; the retry in between did not
+    // extend it.
+    app.advance(Duration::seconds(1));
+    assert!(
+        refresh(&mut browser, &first)
+            .await
+            .is_error("invalid_grant")
+    );
+    assert!(
+        refresh(&mut browser, &retried)
+            .await
+            .is_error("invalid_grant")
+    );
+}
+
+#[tokio::test]
+async fn a_lost_reply_retry_is_for_the_same_client_only() {
+    let app = app().await;
+    let (mut browser, first) = signed_in_with_refresh(&app, "ada@example.com").await;
+    let _lost = refresh(&mut browser, &first).await.token();
+    app.advance(Duration::seconds(30));
+    let response = refresh_public(&mut browser, P, ES_CLIENT, &first, None).await;
+    assert_oauth_error(&response, 400, "invalid_grant");
+    let response = crate::oidc_support::token_request(
+        &mut browser,
+        P,
+        &[("grant_type", "refresh_token"), ("refresh_token", &first)],
+        &[(
+            "authorization",
+            &TestApp::basic_auth(TestApp::SECRET_CLIENT, TestApp::SECRET_CLIENT_SECRET),
+        )],
+    )
+    .await;
+    assert_oauth_error(&response, 400, "invalid_grant");
+    // Neither changed anything: the token's own client still can.
+    assert!(refresh(&mut browser, &first).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_lost_reply_retry_needs_the_sign_in_still() {
+    let app = TestApp::with_toml(&native_toml()).await;
+    let NativeSignIn {
+        mut browser,
+        session,
+        native,
+        spa,
+    } = native_sign_in(&app, "ada@example.com").await;
+    let _lost = refresh_native(&mut browser, &native).await.token();
+    let _lost = refresh(&mut browser, &spa).await.token();
+    // Signed out before the retry: neither app gets back in.
+    assert!(
+        app.store()
+            .revoke_session(app.store().pool(), P, &session.id, app.now())
+            .await
+            .unwrap()
+    );
+    app.advance(Duration::seconds(30));
+    assert!(
+        refresh_native(&mut browser, &native)
+            .await
+            .is_error("invalid_grant")
+    );
+    assert!(refresh(&mut browser, &spa).await.is_error("invalid_grant"));
+
+    // Disabled before the retry: the assessment runs on it like on any
+    // refresh, and ends the family for good.
+    let (mut browser, first) = signed_in_with_refresh(&app, "bob@example.com").await;
+    let bob = app
+        .store()
+        .find_user_by_email(P, "bob@example.com")
+        .await
+        .unwrap()
+        .unwrap();
+    let _lost = refresh(&mut browser, &first).await.token();
+    app.advance(Duration::seconds(30));
+    for status in [UserStatus::Disabled, UserStatus::Active] {
+        app.store()
+            .set_user_status(app.store().pool(), P, &bob.id, status, app.now())
+            .await
+            .unwrap();
+        assert!(
+            refresh(&mut browser, &first)
+                .await
+                .is_error("invalid_grant")
+        );
+    }
+    assert_eq!(audited(&app, "bob@example.com", "refresh_refused").await, 1);
 }
 
 #[tokio::test]
