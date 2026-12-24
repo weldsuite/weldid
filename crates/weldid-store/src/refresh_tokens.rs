@@ -2,8 +2,9 @@
 //! A family starts with one authorization code; every refresh rotates the
 //! token (the old one is marked rotated, a new one joins the family with the
 //! same absolute expiry). Presenting a rotated or revoked token again is
-//! reuse: the whole family is revoked, except inside the grace window of
-//! [`Store::rotate_refresh_token_with_grace`] (two tabs refreshing at once).
+//! reuse: the whole family is revoked, except inside the [`RetryWindows`] of
+//! [`Store::rotate_refresh_token_with_grace`] (two tabs refreshing at once,
+//! and a retry after the reply to a refresh got lost).
 
 use sqlx::{Acquire, PgConnection, PgExecutor, Postgres};
 use time::{Duration, OffsetDateTime};
@@ -41,6 +42,9 @@ pub struct RefreshToken {
     pub idle_expires_at: OffsetDateTime,
     pub rotated_at: Option<OffsetDateTime>,
     pub revoked_at: Option<OffsetDateTime>,
+    /// A retry after a lost reply replaced this token before anyone used
+    /// it. Always with `revoked_at`: using it is reuse.
+    pub superseded_at: Option<OffsetDateTime>,
     /// The tenant of the grant (the tenant selection step), the same for
     /// the whole family: the `tenant` claim of every access token it gives.
     pub tenant_ref: Option<String>,
@@ -60,6 +64,7 @@ impl std::fmt::Debug for RefreshToken {
             .field("idle_expires_at", &self.idle_expires_at)
             .field("rotated_at", &self.rotated_at)
             .field("revoked_at", &self.revoked_at)
+            .field("superseded_at", &self.superseded_at)
             .field("tenant_ref", &self.tenant_ref)
             .finish_non_exhaustive()
     }
@@ -93,6 +98,29 @@ pub struct Rotation {
     pub idle_expires_at: OffsetDateTime,
 }
 
+/// How long after its **first** rotation a token may be presented again by
+/// its client without that being reuse. Presenting it again never extends
+/// either window; zero turns one off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryWindows {
+    /// Two tabs that refresh at the same moment: the token gets one more
+    /// successor, whether or not an earlier one was used, and they all work.
+    pub grace: Duration,
+    /// The reply to the refresh got lost: only while no successor was ever
+    /// used. The token gets a new successor and the unused ones are
+    /// superseded, so there is still one live token, and whoever holds a
+    /// superseded one after all gives the family away as reused.
+    pub lost_reply: Duration,
+}
+
+impl RetryWindows {
+    /// Every repeat is reuse.
+    pub const NONE: RetryWindows = RetryWindows {
+        grace: Duration::ZERO,
+        lost_reply: Duration::ZERO,
+    };
+}
+
 /// The outcome of [`Store::rotate_refresh_token`] and
 /// [`Store::rotate_refresh_token_with_grace`].
 #[derive(Debug, Clone)]
@@ -103,6 +131,10 @@ pub enum RotateResult {
     /// presented again by its client: this is one more successor in the
     /// same family. The caller audits it.
     RotatedWithinGrace(Box<RefreshToken>),
+    /// The token was rotated a while ago, and nobody ever used what it was
+    /// replaced with: the reply got lost. This is its new successor; the
+    /// unused ones are superseded. The caller audits it.
+    RotatedAfterLostReply(Box<RefreshToken>),
     /// The token was already rotated or revoked: the whole family is now
     /// revoked.
     ReuseDetected {
@@ -126,10 +158,10 @@ async fn insert_successor(
     let token = sqlx::query_as::<_, RefreshToken>(
         "insert into refresh_tokens (id, token_hash, family_id, issuer, client_id, user_id, session_id,
              authorization_code_hash, scope, auth_time, amr, acr, created_at, expires_at, idle_expires_at,
-             tenant_ref)
+             tenant_ref, predecessor_id)
          select $1, $2, family_id, issuer, client_id, user_id, session_id,
              authorization_code_hash, scope, auth_time, amr, acr, $5, expires_at, least($6, expires_at),
-             tenant_ref
+             tenant_ref, id
          from refresh_tokens where id = $3 and issuer = $4
          returning *",
     )
@@ -142,6 +174,63 @@ async fn insert_successor(
     .fetch_one(tx)
     .await?;
     Ok(token)
+}
+
+/// Whether a token of the family was revoked other than by a retry after a
+/// lost reply: the sign-in was ended, so no window brings it back.
+async fn family_ended(
+    tx: &mut PgConnection,
+    issuer: Issuer,
+    family_id: &RefreshFamilyId,
+) -> Result<bool> {
+    let ended = sqlx::query_scalar(
+        "select exists (select 1 from refresh_tokens
+             where family_id = $1 and issuer = $2 and revoked_at is not null and superseded_at is null)",
+    )
+    .bind(family_id.as_str())
+    .bind(issuer.as_str())
+    .fetch_one(tx)
+    .await?;
+    Ok(ended)
+}
+
+/// Supersedes every token issued for `old`, if there is one and none of them
+/// was ever used. Returns whether it did; otherwise nothing changed.
+///
+/// The successors are locked before they are judged: if another request is
+/// rotating one right now, this waits for it and then sees it as used; one
+/// superseded here is refused there.
+async fn supersede_unused_successors(
+    tx: &mut PgConnection,
+    issuer: Issuer,
+    old: &Presented,
+    now: OffsetDateTime,
+) -> Result<bool> {
+    let used: Vec<bool> = sqlx::query_scalar(
+        "select rotated_at is not null from refresh_tokens
+         where family_id = $1 and issuer = $2 and predecessor_id = $3
+         order by id
+         for update",
+    )
+    .bind(old.family_id.as_str())
+    .bind(issuer.as_str())
+    .bind(old.id.as_str())
+    .fetch_all(&mut *tx)
+    .await?;
+    if used.is_empty() || used.contains(&true) {
+        return Ok(false);
+    }
+    sqlx::query(
+        "update refresh_tokens set revoked_at = $4, superseded_at = $4
+         where family_id = $1 and issuer = $2 and predecessor_id = $3 and revoked_at is null",
+    )
+    .bind(old.family_id.as_str())
+    .bind(issuer.as_str())
+    .bind(old.id.as_str())
+    .bind(now)
+    .execute(tx)
+    .await?;
+    Ok(true)
 }
 
 #[derive(sqlx::FromRow)]
@@ -157,6 +246,19 @@ struct Presented {
     idle_expires_at: OffsetDateTime,
     rotated_at: Option<OffsetDateTime>,
     revoked_at: Option<OffsetDateTime>,
+}
+
+impl Presented {
+    /// Rotated less than `window` ago, and otherwise still good.
+    fn rotated_within(&self, window: Duration, now: OffsetDateTime) -> bool {
+        self.revoked_at.is_none()
+            && window > Duration::ZERO
+            && self
+                .rotated_at
+                .is_some_and(|rotated| now - rotated < window)
+            && self.expires_at > now
+            && self.idle_expires_at > now
+    }
 }
 
 #[allow(
@@ -225,20 +327,25 @@ impl Store {
             old_token_hash,
             client_id,
             next,
-            Duration::ZERO,
+            RetryWindows::NONE,
             now,
         )
         .await
     }
 
-    /// [`Store::rotate_refresh_token`] with a reuse grace window: a token
-    /// rotated less than `grace` ago (measured from its **first** rotation,
-    /// so presenting it again never extends the window), not revoked, of a
-    /// family none of whose tokens is revoked, and not expired, gets another
-    /// successor ([`RotateResult::RotatedWithinGrace`]) instead of revoking
-    /// the family: two tabs that refresh at the same moment must not sign
-    /// the person out. Outside the window it is reuse, as always. A zero
-    /// `grace` turns the window off.
+    /// [`Store::rotate_refresh_token`] with [`RetryWindows`]: a rotated
+    /// token that is not revoked or expired, of a family nobody ended, gets
+    /// another successor instead of revoking the family
+    ///
+    /// - less than `windows.grace` after its first rotation: two tabs that
+    ///   refresh at the same moment must not sign the person out
+    ///   ([`RotateResult::RotatedWithinGrace`]);
+    /// - less than `windows.lost_reply` after it, while no successor was
+    ///   ever used: a lost reply must not either
+    ///   ([`RotateResult::RotatedAfterLostReply`]). The unused successors are
+    ///   superseded.
+    ///
+    /// Anything else is reuse, as always.
     #[allow(
         clippy::too_many_arguments,
         reason = "one argument per part of the rotation; a struct would only rename them"
@@ -250,7 +357,7 @@ impl Store {
         old_token_hash: &[u8],
         client_id: &str,
         next: &Rotation,
-        grace: Duration,
+        windows: RetryWindows,
         now: OffsetDateTime,
     ) -> Result<RotateResult> {
         let mut tx = db.begin().await?;
@@ -269,24 +376,19 @@ impl Store {
         if old.client_id != client_id {
             return Ok(RotateResult::NotFound);
         }
-        let in_grace_window = old.revoked_at.is_none()
-            && grace > Duration::ZERO
-            && old.rotated_at.is_some_and(|rotated| now - rotated < grace)
-            && old.expires_at > now
-            && old.idle_expires_at > now;
-        if in_grace_window {
-            let family_revoked: bool = sqlx::query_scalar(
-                "select exists (select 1 from refresh_tokens
-                     where family_id = $1 and issuer = $2 and revoked_at is not null)",
-            )
-            .bind(old.family_id.as_str())
-            .bind(issuer.as_str())
-            .fetch_one(&mut *tx)
-            .await?;
-            if !family_revoked {
+        let in_grace = old.rotated_within(windows.grace, now);
+        if (in_grace || old.rotated_within(windows.lost_reply, now))
+            && !family_ended(&mut tx, issuer, &old.family_id).await?
+        {
+            if in_grace {
                 let token = insert_successor(&mut tx, issuer, &old.id, next, now).await?;
                 tx.commit().await?;
                 return Ok(RotateResult::RotatedWithinGrace(Box::new(token)));
+            }
+            if supersede_unused_successors(&mut tx, issuer, &old, now).await? {
+                let token = insert_successor(&mut tx, issuer, &old.id, next, now).await?;
+                tx.commit().await?;
+                return Ok(RotateResult::RotatedAfterLostReply(Box::new(token)));
             }
         }
         if old.rotated_at.is_some() || old.revoked_at.is_some() {

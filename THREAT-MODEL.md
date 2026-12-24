@@ -367,6 +367,22 @@ ARCHITECTURE § Signing keys, § Configuration.
   who replays a stolen token inside that window gets tokens too, and the
   theft goes unnoticed. The window is audited (`refresh.reuse_within_grace`),
   capped at 60 seconds, and `0` turns it off.
+- **A retry after a lost reply.** When the reply to a refresh never reaches
+  the app, the old refresh token is all it has. Its client may present that
+  token again within `tokens.refresh_lost_reply_minutes` (10 minutes by
+  default) of its first rotation, only while none of the tokens issued for it
+  was ever used. It gets a new token and the unused ones are superseded.
+  WeldID can't tell a reply that got lost from one that arrived and whose
+  token is waiting for its first use, so a thief with a copy of the previous
+  token can get tokens in that window, where reuse would otherwise have
+  revoked the family at once. Unlike in the grace window, that doesn't go
+  unnoticed: the app is left with a superseded token, and its next refresh
+  revokes the family, the thief's token included. For an app in use that is
+  within `access_token_minutes`; for one nobody opens, the thief keeps access
+  until it is opened or the family's absolute expiry. Once a successor was
+  used, the old token is reuse, as always. A retry is audited
+  (`refresh.lost_reply_retry`), the window is capped at 60 minutes, and `0`
+  turns it off.
 - **Native apps stay signed in for months.** A native app the config gives
   its own refresh lifetimes (WeldSuite's mobile apps: 90 days idle, 365
   at most) keeps its sign-in after the browser session it was made in

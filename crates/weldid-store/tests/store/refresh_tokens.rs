@@ -1,8 +1,8 @@
 use time::Duration;
-use weldid_core::ids::RefreshTokenId;
-use weldid_store::Issuer;
-use weldid_store::refresh_tokens::{RotateResult, Rotation};
+use weldid_core::ids::{RefreshFamilyId, RefreshTokenId};
+use weldid_store::refresh_tokens::{RetryWindows, RotateResult, Rotation};
 use weldid_store::testing::TestDb;
+use weldid_store::{Issuer, Store};
 
 use crate::support::{
     hash, is_revoked, minutes, new_refresh_token, refresh_token, signed_in_session, t0, user,
@@ -10,6 +10,17 @@ use crate::support::{
 
 const P: Issuer = Issuer::Platform;
 const CLIENT: &str = "weldsuite-web";
+
+/// The grace window for two tabs, without the retry after a lost reply.
+const GRACE: RetryWindows = RetryWindows {
+    grace: Duration::seconds(10),
+    lost_reply: Duration::ZERO,
+};
+/// Both windows, as by default.
+const BOTH: RetryWindows = RetryWindows {
+    grace: Duration::seconds(10),
+    lost_reply: Duration::minutes(10),
+};
 
 fn rotation(idle_expires_at: time::OffsetDateTime) -> Rotation {
     Rotation {
@@ -245,7 +256,9 @@ async fn concurrent_rotations_of_one_token_rotate_it_once() {
             RotateResult::Rotated(_) => rotated += 1,
             RotateResult::ReuseDetected { .. } => {}
             RotateResult::NotFound => panic!("the token exists"),
-            RotateResult::RotatedWithinGrace(_) => panic!("no grace window here"),
+            RotateResult::RotatedWithinGrace(_) | RotateResult::RotatedAfterLostReply(_) => {
+                panic!("no windows here")
+            }
         }
     }
     assert_eq!(rotated, 1);
@@ -309,7 +322,7 @@ async fn a_token_rotated_within_the_grace_window_rotates_again() {
     let s = &db.store;
     let ada = user(s, P, "ada@example.com").await;
     let old = refresh_token(s, P, &ada, None).await;
-    let grace = Duration::seconds(10);
+    let grace = GRACE;
     let RotateResult::Rotated(first) = s
         .rotate_refresh_token_with_grace(
             s.pool(),
@@ -368,7 +381,7 @@ async fn a_token_rotated_within_the_grace_window_rotates_again() {
             CLIENT,
             &rotation(t0() + minutes(60)),
             grace,
-            t0() + grace,
+            t0() + grace.grace,
         )
         .await
         .unwrap();
@@ -386,7 +399,7 @@ async fn the_grace_window_never_revives_a_revoked_family() {
     let s = &db.store;
     let ada = user(s, P, "ada@example.com").await;
     let old = refresh_token(s, P, &ada, None).await;
-    let grace = Duration::seconds(10);
+    let grace = GRACE;
     let RotateResult::Rotated(new) = s
         .rotate_refresh_token_with_grace(
             s.pool(),
@@ -462,7 +475,7 @@ async fn the_grace_window_never_revives_a_revoked_family() {
             &other.token_hash,
             CLIENT,
             &rotation(t0() + minutes(60)),
-            Duration::ZERO,
+            RetryWindows::NONE,
             t0(),
         )
         .await
@@ -471,6 +484,159 @@ async fn the_grace_window_never_revives_a_revoked_family() {
         matches!(zero, RotateResult::ReuseDetected { .. }),
         "{zero:?}"
     );
+}
+
+/// Presents a token `seconds` after t0 with [`BOTH`] windows.
+async fn present(s: &Store, token_hash: &[u8], seconds: i64) -> RotateResult {
+    let at = t0() + Duration::seconds(seconds);
+    let next = rotation(at + Duration::days(30));
+    s.rotate_refresh_token_with_grace(s.pool(), P, token_hash, CLIENT, &next, BOTH, at)
+        .await
+        .unwrap()
+}
+
+/// The tokens of a family that still work.
+async fn live(s: &Store, family: &RefreshFamilyId) -> i64 {
+    sqlx::query_scalar(
+        "select count(*) from refresh_tokens
+         where family_id = $1 and revoked_at is null and rotated_at is null",
+    )
+    .bind(family.as_str())
+    .fetch_one(s.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_lost_reply_retry_supersedes_the_unused_successors() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let old = refresh_token(s, P, &ada, None).await;
+    // Two replies lost, one of them to a retry inside the grace window.
+    let RotateResult::Rotated(first) = present(s, &old.token_hash, 0).await else {
+        panic!("rotation");
+    };
+    let RotateResult::RotatedWithinGrace(second) = present(s, &old.token_hash, 9).await else {
+        panic!("rotation within the grace window");
+    };
+    assert_eq!(live(s, &old.family_id).await, 2);
+    let RotateResult::RotatedAfterLostReply(third) = present(s, &old.token_hash, 30).await else {
+        panic!("retry after a lost reply");
+    };
+    assert_eq!(third.family_id, old.family_id);
+    assert_eq!(third.expires_at, old.expires_at);
+    assert_eq!(third.scope, old.scope);
+    assert_eq!(live(s, &old.family_id).await, 1, "one token, not three");
+    for unused in [&first, &second] {
+        let unused = s
+            .find_refresh_token(P, &unused.token_hash)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(unused.superseded_at.is_some() && unused.revoked_at.is_some());
+    }
+
+    // Whoever has a superseded token after all: the family goes, at once
+    // and for good.
+    let reused = present(s, &first.token_hash, 31).await;
+    assert!(
+        matches!(reused, RotateResult::ReuseDetected { .. }),
+        "{reused:?}"
+    );
+    assert_eq!(live(s, &old.family_id).await, 0);
+    let retried = present(s, &old.token_hash, 32).await;
+    assert!(
+        matches!(retried, RotateResult::ReuseDetected { .. }),
+        "{retried:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_lost_reply_retry_never_revives_a_family() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+
+    // The unused successor was revoked (RFC 7009): the app had it.
+    let old = refresh_token(s, P, &ada, None).await;
+    let RotateResult::Rotated(new) = present(s, &old.token_hash, 0).await else {
+        panic!("rotation");
+    };
+    s.revoke_refresh_token(s.pool(), P, &new.token_hash, CLIENT, t0())
+        .await
+        .unwrap();
+    let replay = present(s, &old.token_hash, 30).await;
+    assert!(
+        matches!(replay, RotateResult::ReuseDetected { .. }),
+        "{replay:?}"
+    );
+
+    // One successor of the two was used.
+    let old = refresh_token(s, P, &ada, None).await;
+    let RotateResult::Rotated(_) = present(s, &old.token_hash, 0).await else {
+        panic!("rotation");
+    };
+    let RotateResult::RotatedWithinGrace(second) = present(s, &old.token_hash, 5).await else {
+        panic!("rotation within the grace window");
+    };
+    let RotateResult::Rotated(_) = present(s, &second.token_hash, 6).await else {
+        panic!("rotation");
+    };
+    let replay = present(s, &old.token_hash, 30).await;
+    assert!(
+        matches!(replay, RotateResult::ReuseDetected { .. }),
+        "{replay:?}"
+    );
+    assert_eq!(live(s, &old.family_id).await, 0);
+
+    // Rotated before WeldID recorded what a token was issued for: nothing
+    // says the successor is unused.
+    let old = refresh_token(s, P, &ada, None).await;
+    let RotateResult::Rotated(new) = present(s, &old.token_hash, 0).await else {
+        panic!("rotation");
+    };
+    sqlx::query("update refresh_tokens set predecessor_id = null where id = $1")
+        .bind(new.id.as_str())
+        .execute(s.pool())
+        .await
+        .unwrap();
+    let replay = present(s, &old.token_hash, 30).await;
+    assert!(
+        matches!(replay, RotateResult::ReuseDetected { .. }),
+        "{replay:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_reply_retry_races_its_successor_safely() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    // The old token and its successor are presented at the same moment:
+    // whichever comes first, the other is reuse, and never do both go on.
+    for _ in 0..20 {
+        let old = refresh_token(s, P, &ada, None).await;
+        let RotateResult::Rotated(new) = present(s, &old.token_hash, 0).await else {
+            panic!("rotation");
+        };
+        let [retry, next] = [old.token_hash.clone(), new.token_hash.clone()].map(|presented| {
+            let s = s.clone();
+            tokio::spawn(async move { present(&s, &presented, 30).await })
+        });
+        let outcomes = (retry.await.unwrap(), next.await.unwrap());
+        assert!(
+            matches!(
+                outcomes,
+                (
+                    RotateResult::RotatedAfterLostReply(_),
+                    RotateResult::ReuseDetected { .. }
+                ) | (RotateResult::ReuseDetected { .. }, RotateResult::Rotated(_))
+            ),
+            "{outcomes:?}"
+        );
+        assert_eq!(live(s, &old.family_id).await, 0);
+    }
 }
 
 #[tokio::test]

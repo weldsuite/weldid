@@ -1,7 +1,7 @@
 use time::Duration;
 use weldid_store::authorization_codes::{ConsumeResult, NewAuthorizationCode};
 use weldid_store::flows::FlowKind;
-use weldid_store::refresh_tokens::{RotateResult, Rotation};
+use weldid_store::refresh_tokens::{RetryWindows, RotateResult, Rotation};
 use weldid_store::testing::TestDb;
 use weldid_store::users::User;
 use weldid_store::{Issuer, Store};
@@ -254,4 +254,68 @@ async fn purge_keeps_a_session_a_native_apps_refresh_token_needs() {
     assert_eq!(report.sessions, 1);
     assert!(s.find_session(P, &bob_session.id).await.unwrap().is_none());
     assert!(is_revoked(s, &bob_app.id).await);
+}
+
+#[tokio::test]
+async fn purge_keeps_a_superseded_token_until_its_family_expires() {
+    let db = TestDb::new().await;
+    let s = &db.store;
+    let ada = user(s, P, "ada@example.com").await;
+    let mut new = new_refresh_token(&ada, None, None);
+    new.expires_at = t0() + Duration::days(365);
+    new.idle_expires_at = t0() + Duration::days(90);
+    let old = s
+        .create_refresh_token(s.pool(), P, &new, t0())
+        .await
+        .unwrap();
+    let windows = RetryWindows {
+        grace: Duration::ZERO,
+        lost_reply: minutes(10),
+    };
+    let present = async |token_hash: &[u8], at: time::OffsetDateTime| {
+        let next = Rotation {
+            id: weldid_core::ids::RefreshTokenId::generate(),
+            token_hash: hash(),
+            idle_expires_at: at + Duration::days(90),
+        };
+        s.rotate_refresh_token_with_grace(
+            s.pool(),
+            P,
+            token_hash,
+            &old.client_id,
+            &next,
+            windows,
+            at,
+        )
+        .await
+        .unwrap()
+    };
+    // The app keeps the successor and isn't opened again for months; a
+    // thief retries with the old token and goes on refreshing.
+    let RotateResult::Rotated(kept) = present(&old.token_hash, t0()).await else {
+        panic!("rotation");
+    };
+    let RotateResult::RotatedAfterLostReply(stolen) =
+        present(&old.token_hash, t0() + minutes(1)).await
+    else {
+        panic!("retry after a lost reply");
+    };
+    let day = |n: i64| t0() + Duration::days(n);
+    let RotateResult::Rotated(stolen) = present(&stolen.token_hash, day(80)).await else {
+        panic!("rotation");
+    };
+
+    // Past the retention and past the superseded token's own idle expiry,
+    // it is still there to be recognised.
+    s.purge_expired(P, day(150), &[]).await.unwrap();
+    let opened = present(&kept.token_hash, day(150)).await;
+    assert!(
+        matches!(opened, RotateResult::ReuseDetected { .. }),
+        "{opened:?}"
+    );
+    assert!(is_revoked(s, &stolen.id).await);
+
+    // The family's absolute expiry ends it, after the usual retention.
+    s.purge_expired(P, day(373), &[]).await.unwrap();
+    assert_eq!(count(s, "refresh_tokens").await, 0);
 }

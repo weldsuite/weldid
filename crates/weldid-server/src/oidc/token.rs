@@ -19,7 +19,11 @@
 //!   narrow, never widen. Rotation; reuse of a rotated token revokes the
 //!   family, except within the reuse grace window
 //!   (`tokens.refresh_reuse_grace_seconds`), where the same client gets
-//!   another rotation (audited `refresh.reuse_within_grace`). The user must
+//!   another rotation (audited `refresh.reuse_within_grace`), and except
+//!   after a lost reply: within `tokens.refresh_lost_reply_minutes`, while
+//!   nobody ever used a token issued for it, the same client gets a new one
+//!   and the unused ones are superseded (audited
+//!   `refresh.lost_reply_retry`). The user must
 //!   still be active, the session still active, and the assessment must
 //!   still pass on the user's current state; otherwise the family is
 //!   revoked. A refresh counts as activity of the session. A native app
@@ -59,7 +63,9 @@ use weldid_core::crypto::verify_pkce_s256;
 use weldid_core::ids::{RefreshFamilyId, RefreshTokenId, RegisteredClientId};
 use weldid_store::StoreError;
 use weldid_store::authorization_codes::{AuthorizationCode, ConsumeResult};
-use weldid_store::refresh_tokens::{NewRefreshToken, RefreshToken, RotateResult, Rotation};
+use weldid_store::refresh_tokens::{
+    NewRefreshToken, RefreshToken, RetryWindows, RotateResult, Rotation,
+};
 use weldid_store::sessions::Session;
 use weldid_store::users::User;
 
@@ -660,9 +666,9 @@ fn refresh_scope(
     Ok(scopes.join(" "))
 }
 
-/// Rotates the presented refresh token (with the reuse grace window). Reuse
-/// outside the window revoked the family in the store; it is audited here,
-/// and so is a rotation inside the window.
+/// Rotates the presented refresh token (with the reuse grace window and the
+/// retry after a lost reply). Any other reuse revoked the family in the
+/// store; it is audited here, and so are the two exceptions.
 async fn rotate(
     state: &AppState,
     issuer: Issuer,
@@ -673,7 +679,10 @@ async fn rotate(
 ) -> Result<Box<RefreshToken>, AppError> {
     let store = &state.store;
     let now = state.now();
-    let grace = state.config.tokens.refresh_reuse_grace();
+    let windows = RetryWindows {
+        grace: state.config.tokens.refresh_reuse_grace(),
+        lost_reply: state.config.tokens.refresh_lost_reply(),
+    };
     match store
         .rotate_refresh_token_with_grace(
             store.pool(),
@@ -681,7 +690,7 @@ async fn rotate(
             presented_hash,
             client.id(),
             next,
-            grace,
+            windows,
             now,
         )
         .await?
@@ -689,6 +698,15 @@ async fn rotate(
         RotateResult::Rotated(token) => Ok(token),
         RotateResult::RotatedWithinGrace(token) => {
             Audit::new("refresh.reuse_within_grace", now, Some(ctx))
+                .user(&token.user_id)
+                .client(client.id())
+                .data(json!({ "family": token.family_id.as_str() }))
+                .record(state, issuer)
+                .await?;
+            Ok(token)
+        }
+        RotateResult::RotatedAfterLostReply(token) => {
+            Audit::new("refresh.lost_reply_retry", now, Some(ctx))
                 .user(&token.user_id)
                 .client(client.id())
                 .data(json!({ "family": token.family_id.as_str() }))

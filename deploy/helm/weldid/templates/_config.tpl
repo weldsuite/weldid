@@ -236,6 +236,9 @@ absolute_days = {{ include "weldid.int" (list "sessions.absoluteDays" $v.session
 access_token_minutes = {{ include "weldid.int" (list "tokens.accessTokenMinutes" $v.tokens.accessTokenMinutes) }}
 refresh_idle_days = {{ include "weldid.int" (list "tokens.refreshIdleDays" $v.tokens.refreshIdleDays) }}
 refresh_absolute_days = {{ include "weldid.int" (list "tokens.refreshAbsoluteDays" $v.tokens.refreshAbsoluteDays) }}
+{{- if not (kindIs "invalid" $v.tokens.refreshLostReplyMinutes) }}
+refresh_lost_reply_minutes = {{ include "weldid.int" (list "tokens.refreshLostReplyMinutes" $v.tokens.refreshLostReplyMinutes) }}
+{{- end }}
 {{- range $name := list "platform" "staff" }}
 {{- $i := index $v.issuers $name | default dict }}
 

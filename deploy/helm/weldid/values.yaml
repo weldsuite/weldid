@@ -83,6 +83,11 @@ tokens:
   accessTokenMinutes: 10
   refreshIdleDays: 30
   refreshAbsoluteDays: 90
+  # Optional. Minutes after a refresh in which the same client may present the
+  # old refresh token again when the reply got lost, only while the new one was
+  # never used: 0 (off) to 60. Unset: the server's default, 10.
+  # THREAT-MODEL.md ("A retry after a lost reply").
+  # refreshLostReplyMinutes: 10
 
 # The two issuers (separate users, sessions, keys and clients). The defaults
 # are WeldID's own: anyone may sign up on platform, MFA is required on staff.
