@@ -43,6 +43,7 @@ clients:
     firstParty: true
     refreshIdleDays: 90
     refreshAbsoluteDays: 365
+    signUpLink: false
   - id: weldsuite-desktop
     issuer: platform
     kind: public

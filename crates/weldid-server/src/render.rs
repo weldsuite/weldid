@@ -190,7 +190,10 @@ pub fn render_page(state: &AppState, ctx: PageCtx<'_>, page: Page) -> Response {
         issuer_prefix: issuer.path_prefix(),
         csrf: ctx.session.map_or("", BrowserSession::csrf_token),
         nonce: &ctx.request.nonce,
-        can_sign_up: state.policy(issuer).self_registration,
+        can_sign_up: state.policy(issuer).self_registration
+            && auth_request_client
+                .as_ref()
+                .is_none_or(|client| client.config.sign_up_link),
         current_path_and_query: &ctx.request.path_and_query,
         auth_request: ctx.auth_request.map(|ar| ar.id.as_str()),
         client_name: ctx.client_name.or_else(|| {

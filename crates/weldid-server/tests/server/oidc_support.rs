@@ -22,7 +22,7 @@ use weldid_store::users::User;
 pub const P: Issuer = Issuer::Platform;
 pub const S: Issuer = Issuer::Staff;
 
-/// Public, ID tokens signed with ES256.
+/// Public, ID tokens signed with ES256, no sign-up link on its sign-in page.
 pub const ES_CLIENT: &str = "test-es-app";
 pub const ES_REDIRECT: &str = "https://es.example.com/cb";
 /// Public, not first-party (asks for consent).
@@ -63,6 +63,7 @@ grant_types = ["authorization_code", "refresh_token"]
 scopes = ["openid", "profile", "email", "offline_access"]
 first_party = true
 id_token_alg = "ES256"
+sign_up_link = false
 
 [[clients]]
 issuer = "platform"

@@ -118,6 +118,7 @@ fn runtime_config(
         // A registered client's refresh tokens end with their session: only
         // an operator gives a client its own lifetimes.
         refresh_lifetimes: None,
+        sign_up_link: true,
     }
 }
 

@@ -130,6 +130,10 @@ issuers:
 #     # apps: 90 and 365.
 #     refreshIdleDays: 90
 #     refreshAbsoluteDays: 365
+#     # Optional. false hides "Create an account" on the sign-in page in this
+#     # client's sign-ins (App Store guideline 3.1.1). prompt=create and the
+#     # sign-up page keep working.
+#     signUpLink: true
 #     # private_key_jwt: the client's public keys, a JWKS document, as a map
 #     # or a JSON string. Quote an EC key's "y": YAML reads a bare y as true.
 #     jwks: { keys: [] }

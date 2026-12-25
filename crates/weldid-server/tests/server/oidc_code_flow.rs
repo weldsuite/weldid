@@ -937,3 +937,28 @@ async fn removed_client_cannot_redeem_or_refresh() {
     let response = refresh_public(&mut after, P, ES_CLIENT, refresh, None).await;
     assert_oauth_error(&response, 401, "invalid_client");
 }
+
+#[tokio::test]
+async fn a_client_may_hide_the_sign_up_link() {
+    let app = app().await;
+    let (_, challenge) = pkce_pair();
+    let mut browser = app.client();
+
+    let request = AuthorizeRequest::new(P, TestApp::PUBLIC_CLIENT, TestApp::PUBLIC_REDIRECT)
+        .challenge(&challenge);
+    let login = authorize(&mut browser, &request).await;
+    let page = browser.get(login.location().unwrap()).await;
+    assert!(page.text().contains("/signup?ar="), "{}", page.text());
+
+    let request = AuthorizeRequest::new(P, ES_CLIENT, ES_REDIRECT).challenge(&challenge);
+    let login = authorize(&mut browser, &request).await;
+    let page = browser.get(login.location().unwrap()).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(!page.text().contains("/signup"), "{}", page.text());
+
+    // Only the link goes: prompt=create still opens the sign-up page.
+    let create = authorize(&mut browser, &request.with("prompt", "create")).await;
+    let location = create.location().unwrap();
+    assert!(location.starts_with("/signup?ar=ar_"), "{location}");
+    assert_eq!(browser.get(location).await.status, StatusCode::OK);
+}

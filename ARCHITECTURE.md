@@ -111,6 +111,8 @@ audience = ["weldsuite-api"]
 first_party = true
 refresh_idle_days = 90                      # optional, native apps only, both or neither (at most 365):
 refresh_absolute_days = 365                 # its own refresh lifetimes, which outlive the session's expiry
+# sign_up_link = true                       # false: no "Create an account" link on the sign-in page in this
+                                            # client's sign-ins; prompt=create and the sign-up page still work
 
 [[clients]]
 issuer = "platform"
