@@ -109,6 +109,9 @@ flowchart LR
    too: it is bound to the browser and session that started the sign-in by a
    single-use state row and a binding cookie (rule 6, ARCHITECTURE §
    Federation).
+   The address API of `[new_addresses]` is called through the same client, at
+   one URL from the config, with a token WeldID signs; its answers are
+   trusted for addresses on its own domain only (see "New addresses").
 7. **Browser to WeldID.** Cookies are `__Host-` prefixed, every POST carries a
    CSRF token, every page sends a strict CSP (ARCHITECTURE § Sign-in UI).
 8. **Relying parties to WeldID.** Plain OAuth 2.0 and OpenID Connect, with
@@ -318,6 +321,27 @@ API (`weldid:tenants`), and the grant's access tokens carry the tenant as
 | T | The continuation (`P/tenant?ar=`) is used to finish another session's request, or to skip consent | It acts only for the session that owns the auth request (else the expired page, never a redirect to the client) and goes through `finish` (the assessment again). A chosen tenant stands in only for `prompt=consent`, because the step follows a passed consent check of the same request; a grant that no longer covers the scopes is asked again |
 | T | The selection page is used to send people elsewhere | The URL comes from the config only (https, no fragment); WeldID adds only `challenge=`, and the continuation it hands back is built from `public_url` |
 | R | Who chose which tenant for which app | `tenant_selected` (with the tenant) and `tenant_selection_denied`, in the decision's transaction; `code_issued` names the tenant |
+
+### New addresses
+
+ARCHITECTURE § New addresses. Platform issuer only, off until
+`[new_addresses]` is set. A person without an email address chooses one on
+the install's own mail domain at sign-up. The mail service hands it out over
+an API WeldID calls, and a recovery code takes the place of emailed codes.
+
+| | Threat | Counter |
+|---|---|---|
+| S | Someone else calls the address API as WeldID, to claim addresses or to read or replace a recovery code | Every call carries a token the platform issuer signs for that API alone (`aud` `weldid-new-addresses`, `sub` `weldid`, one minute). No client can be configured with that audience or id, and such a token opens nothing at WeldID. The service checks it against the published keys, so there is no shared secret to leak |
+| S | The mail service (or someone who took it over) names an account to recover | It decides only about addresses on its domain: WeldID resets the account that signs in with that very address and whose id the service named, and no other. Whoever runs that mail service can read those mailboxes anyway, and so could reset their passwords with an emailed code. The account's second factor is still asked for |
+| S | An account squats on an address of the domain before it is handed out | `P/signup` refuses the domain, so an account with such an address comes from the address API only (or from the admin API or an import, both the operator's) |
+| T | The service answers an address on another domain, which would count as verified | Only an address on the configured domain is accepted; anything else is a failed call |
+| I | Looking up names tells which addresses exist | True of every mail provider. 60 look-ups per IP per 10 minutes; `P/recover` answers a wrong code, an unknown address and an address elsewhere the same |
+| D | Bots take up addresses | 5 accounts per IP per day, counted closed; the service can stop handing them out at once |
+| E | A recovery code is guessed or used twice | 125 bits in WeldSuite's service, stored as a hash there; checks count against the sign-in limits per account and IP before the call; the code is replaced once used |
+| R | Who recovered an account | `password_reset` and `sign_in` in the audit trail, a failed code as `sign_in_failed`; "password changed" is emailed to the mailbox |
+
+Residual: whoever loses both the password and the recovery code can't get
+back in by themselves.
 
 ### Key management
 

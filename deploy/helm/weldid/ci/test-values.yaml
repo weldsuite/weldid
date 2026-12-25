@@ -119,6 +119,9 @@ registration:
   unusedDays: 30
   resources: [https://mcp.example.org/]
   tenantSelectionUrl: https://app.example.org/auth/mcp-workspace
+newAddresses:
+  domain: mail.example.org
+  url: https://app.example.org/api/weldid/new-addresses
 extraConfig: |
   [future_table]
   enabled = true

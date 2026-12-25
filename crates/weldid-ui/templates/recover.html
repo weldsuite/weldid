@@ -1,0 +1,19 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("recover.title") }}{% endblock %}
+{% block card %}
+<a class="back" href="{{ href("/login") }}">{{ ui.icon("chevron-left") }}<span>{{ t("common.back_to_sign_in") }}</span></a>
+<div class="card-head">
+  <h1>{{ t("recover.title") }}</h1>
+  <p class="lead">{{ t("recover.lead") }}</p>
+</div>
+{{ ui.errors(page.errors) }}
+<form method="post" action="{{ prefix }}/recover" class="stack">
+  {{ ui.hidden(with_ar=true) }}
+  {{ ui.field("email", t("field.email"), type="email", value=page.email, autocomplete="username") }}
+  {{ ui.field("code", t("address_code.label"), autocomplete="off", placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX") }}
+  {{ ui.field("password", t("field.new_password"), type="password", autocomplete="new-password", toggle=true, min_length=page.password_min_length) }}
+  {{ ui.submit(t("reset.submit")) }}
+  <p class="fine-print">{{ t("reset.signs_out_others") }}</p>
+</form>
+{% endblock %}

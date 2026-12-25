@@ -50,6 +50,9 @@ pub struct Config {
     pub registration: RegistrationConfig,
     /// `[security_txt]`: what `/.well-known/security.txt` (RFC 9116) says.
     pub security_txt: SecurityTxtConfig,
+    /// `[new_addresses]`: people without an email address can choose one at
+    /// sign-up. The platform issuer's only.
+    pub new_addresses: Option<NewAddressesConfig>,
     pub secrets: Secrets,
     /// `host[:port]` of `public_url`, as it appears in a `Host` header.
     public_host: String,
@@ -268,6 +271,33 @@ impl Default for SecurityTxtConfig {
             contacts: vec![Self::WELDID_REPORTING.to_owned()],
             policy: Self::WELDID_POLICY.to_owned(),
         }
+    }
+}
+
+/// `[new_addresses]`: somebody without an email address chooses a new one on
+/// the install's own mail domain at sign-up, and gets a recovery code in place
+/// of emailed ones. The mail service behind the domain keeps the addresses and
+/// the codes' hashes: WeldID asks it, with a token it signs, which names are
+/// free and whether a code is right. Off without the section. See
+/// ARCHITECTURE.md ("New addresses").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAddressesConfig {
+    /// The mail domain (`example.com`), lower case.
+    pub domain: String,
+    /// The mail service's address API, without a trailing slash.
+    pub url: String,
+}
+
+impl NewAddressesConfig {
+    /// `aud` of the tokens WeldID signs for the address API. No client may
+    /// ask for access tokens with it.
+    pub const AUDIENCE: &'static str = "weldid-new-addresses";
+
+    /// Whether `email_normalized` is on the domain.
+    pub fn covers(&self, email_normalized: &str) -> bool {
+        email_normalized
+            .rsplit_once('@')
+            .is_some_and(|(_, domain)| domain == self.domain)
     }
 }
 
@@ -678,6 +708,18 @@ impl Config {
         let clients = validate_clients(raw.clients, &mut problems);
         let registration = resolve_registration(raw.registration, &mut problems);
         let security_txt = validate_security_txt(raw.security_txt, &mut problems);
+        let new_addresses = validate_new_addresses(raw.new_addresses, &mut problems);
+        if clients
+            .iter()
+            .flat_map(|client| client.audience.iter().chain([&client.id]))
+            .chain(&registration.audience)
+            .any(|audience| audience == NewAddressesConfig::AUDIENCE)
+        {
+            problems.push(format!(
+                "{:?} is for WeldID's own calls to the address API: no client's id or audience",
+                NewAddressesConfig::AUDIENCE
+            ));
+        }
         let secrets = load_secrets(&clients, env, &mut problems);
         let (social, social_problems) = crate::social::resolve(raw.social, env);
         for problem in social_problems {
@@ -702,6 +744,7 @@ impl Config {
             social,
             registration,
             security_txt,
+            new_addresses,
             secrets,
             public_host,
         })
@@ -795,6 +838,14 @@ struct RawConfig {
     registration: RawRegistration,
     #[serde(default)]
     security_txt: RawSecurityTxt,
+    new_addresses: Option<RawNewAddresses>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawNewAddresses {
+    domain: String,
+    url: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -1055,6 +1106,41 @@ fn validate_branding(raw: &RawBranding, problems: &mut Problems) -> BrandingConf
         accent,
         logo_path,
     }
+}
+
+/// `[new_addresses]`.
+fn validate_new_addresses(
+    raw: Option<RawNewAddresses>,
+    problems: &mut Problems,
+) -> Option<NewAddressesConfig> {
+    let raw = raw?;
+    // The domain as people's addresses are normalised.
+    let domain = crate::email::NormalizedEmail::parse(&format!("name@{}", raw.domain))
+        .ok()
+        .and_then(|email| {
+            email
+                .normalized
+                .rsplit_once('@')
+                .map(|(_, domain)| domain.to_owned())
+        })
+        .filter(|domain| *domain == raw.domain);
+    if domain.is_none() {
+        problems.push(format!(
+            "new_addresses.domain: {:?} must be a mail domain in lower case, like example.com",
+            raw.domain
+        ));
+    }
+    let url_ok = is_relying_party_url(&raw.url) && !raw.url.contains('?');
+    if !url_ok {
+        problems.push(format!(
+            "new_addresses.url: {:?} must be an absolute https URL (http only to localhost) without credentials, a query or a fragment",
+            raw.url
+        ));
+    }
+    domain.filter(|_| url_ok).map(|domain| NewAddressesConfig {
+        domain,
+        url: raw.url.trim_end_matches('/').to_owned(),
+    })
 }
 
 /// `[security_txt]`. Each value becomes one line of a text file, so no
@@ -1475,7 +1561,7 @@ fn resolve_registration(raw: RawRegistration, problems: &mut Problems) -> Regist
     }
     let tenant_selection_url = match raw.tenant_selection_url.as_str() {
         "" => None,
-        url if is_tenant_selection_url(url) => Some(url.to_owned()),
+        url if is_relying_party_url(url) => Some(url.to_owned()),
         url => {
             problems.push(format!(
                 "registration.platform.tenant_selection_url: {url:?} must be an absolute https URL (http only to localhost) without credentials or a fragment"
@@ -1500,11 +1586,12 @@ fn resolve_registration(raw: RawRegistration, problems: &mut Problems) -> Regist
     }
 }
 
-/// A tenant selection page WeldID may send browsers to: an absolute
+/// A page or API of the relying party (the tenant selection page WeldID
+/// sends browsers to, the address API it calls): an absolute
 /// `https` URL (`http` only to a loopback host, for development) with a
 /// host, without credentials, a fragment, whitespace or control characters,
 /// at most 2000 bytes. A query is kept (`challenge=` is added to it).
-fn is_tenant_selection_url(raw: &str) -> bool {
+fn is_relying_party_url(raw: &str) -> bool {
     if raw.len() > 2_000
         || raw
             .chars()
@@ -3459,6 +3546,57 @@ audience = ["weldid-admin"]
             "",
         ] {
             assert!(check_dynamic_redirect_uri(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn new_addresses_are_off_by_default_and_checked() {
+        assert_eq!(parse(MINIMAL).unwrap().new_addresses, None);
+        let table = |domain: &str, url: &str| {
+            format!("{MINIMAL}\n[new_addresses]\ndomain = \"{domain}\"\nurl = \"{url}\"\n")
+        };
+        let config = parse(&table(
+            "mail.example.com",
+            "https://app.example.com/addresses/",
+        ))
+        .unwrap()
+        .new_addresses
+        .unwrap();
+        assert_eq!(config.url, "https://app.example.com/addresses");
+        assert!(config.covers("ada@mail.example.com"));
+        assert!(!config.covers("ada@example.com"));
+        assert!(!config.covers("ada@x.mail.example.com"));
+        for (domain, url) in [
+            ("", "https://app.example.com/a"),
+            ("Example.com", "https://app.example.com/a"),
+            ("a@example.com", "https://app.example.com/a"),
+            ("example.com", "http://app.example.com/a"),
+            ("example.com", "https://user:pass@app.example.com/a"),
+            ("example.com", "https://app.example.com/a?b=c"),
+            ("example.com", ""),
+        ] {
+            let message = parse(&table(domain, url)).unwrap_err().to_string();
+            assert!(
+                message.contains("new_addresses."),
+                "{domain} {url}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_client_gets_the_address_apis_audience() {
+        // An ID token's `aud` is the client's id, so that is refused as well.
+        for text in [
+            format!("{MINIMAL}\n[registration.platform]\naudience = [\"weldid-new-addresses\"]\n"),
+            format!(
+                "{MINIMAL}\n[[clients]]\nissuer = \"platform\"\nid = \"weldid-new-addresses\"\nkind = \"public\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"https://a.example.com/cb\"]\n"
+            ),
+        ] {
+            let message = parse(&text).unwrap_err().to_string();
+            assert!(
+                message.contains("own calls to the address API"),
+                "{message}"
+            );
         }
     }
 }

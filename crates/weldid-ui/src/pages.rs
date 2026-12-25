@@ -127,6 +127,54 @@ pub struct Signup {
     pub family_name: String,
     pub email: String,
     pub password_min_length: u32,
+    /// Somebody without an email address can choose one (`[new_addresses]`):
+    /// links to `P/signup/new-address`.
+    pub new_address: bool,
+    pub errors: Errors,
+}
+
+/// `P/signup/new-address`: the name and the new address, for somebody
+/// without an email address.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct NewAddress {
+    pub given_name: String,
+    pub family_name: String,
+    /// The part before the `@`.
+    pub address: String,
+    pub domain: String,
+    pub errors: Errors,
+}
+
+/// The second step of `P/signup/new-address`: a password for the address,
+/// which was free a moment ago. The names and the address travel along in
+/// the form and are checked again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct NewAddressPassword {
+    pub given_name: String,
+    pub family_name: String,
+    pub address: String,
+    pub email: String,
+    pub password_min_length: u32,
+    pub errors: Errors,
+}
+
+/// The recovery code of an account with such an address, shown once: after
+/// sign-up, and after it was used (`replaced`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AddressCode {
+    pub email: String,
+    pub code: String,
+    pub replaced: bool,
+    /// Set by the renderer: the code as a text file.
+    pub download: String,
+}
+
+/// `P/recover`: a new password with the recovery code. Worded so it doesn't
+/// say whether the address has an account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Recover {
+    pub email: String,
+    pub password_min_length: u32,
     pub errors: Errors,
 }
 
@@ -143,6 +191,9 @@ pub struct VerifyEmail {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Forgot {
     pub email: String,
+    /// Some accounts have a recovery code (`[new_addresses]`): links to
+    /// `P/recover`.
+    pub recovery: bool,
     pub errors: Errors,
 }
 
@@ -386,6 +437,10 @@ pub enum Page {
     LoginSso(LoginSso),
     LoginCode(LoginCode),
     Signup(Signup),
+    NewAddress(NewAddress),
+    NewAddressPassword(NewAddressPassword),
+    AddressCode(AddressCode),
+    Recover(Recover),
     VerifyEmail(VerifyEmail),
     Forgot(Forgot),
     Reset(Reset),
@@ -419,6 +474,10 @@ impl Page {
             Page::LoginSso(_) => "login_sso",
             Page::LoginCode(_) => "login_code",
             Page::Signup(_) => "signup",
+            Page::NewAddress(_) => "new_address",
+            Page::NewAddressPassword(_) => "new_address_password",
+            Page::AddressCode(_) => "address_code",
+            Page::Recover(_) => "recover",
             Page::VerifyEmail(_) => "verify_email",
             Page::Forgot(_) => "forgot",
             Page::Reset(_) => "reset",
@@ -482,6 +541,9 @@ impl Page {
             Page::LoginSso(page) => Some(&page.errors),
             Page::LoginCode(page) => Some(&page.errors),
             Page::Signup(page) => Some(&page.errors),
+            Page::NewAddress(page) => Some(&page.errors),
+            Page::NewAddressPassword(page) => Some(&page.errors),
+            Page::Recover(page) => Some(&page.errors),
             Page::VerifyEmail(page) => Some(&page.errors),
             Page::Forgot(page) => Some(&page.errors),
             Page::Reset(page) => Some(&page.errors),
@@ -503,6 +565,7 @@ impl Page {
             | Page::Error(_)
             | Page::AccountSecurity(_)
             | Page::FederationError(_)
+            | Page::AddressCode(_)
             | Page::RecoveryCodes(_) => None,
         }
     }
@@ -516,14 +579,18 @@ impl Page {
         }
         let first = match self {
             Page::LoginEmail(_) | Page::Forgot(_) => "email",
-            Page::LoginMethods(_) | Page::FederationConnect(_) => "password",
+            Page::Recover(page) if page.email.is_empty() => "email",
+            Page::LoginMethods(_) | Page::FederationConnect(_) | Page::NewAddressPassword(_) => {
+                "password"
+            }
             Page::LoginCode(_)
             | Page::FederationVerify(_)
             | Page::VerifyEmail(_)
             | Page::Reset(_)
+            | Page::Recover(_)
             | Page::AccountEmailVerify(_)
             | Page::TotpSetup(_) => "code",
-            Page::Signup(_) => "given_name",
+            Page::Signup(_) | Page::NewAddress(_) => "given_name",
             Page::AccountPassword(page) if page.has_password => "current_password",
             Page::AccountPassword(_) => "new_password",
             Page::MfaChallenge(page) if page.method != "passkey" => "code",
@@ -634,6 +701,10 @@ impl Page {
                 }
             }
             // Always the codes as a text file, never a URL from elsewhere.
+            Page::AddressCode(page) => {
+                page.download =
+                    crate::two_step::RecoveryCodes::download_href(std::slice::from_ref(&page.code));
+            }
             Page::RecoveryCodes(page) => {
                 page.download = crate::two_step::RecoveryCodes::download_href(&page.codes);
             }

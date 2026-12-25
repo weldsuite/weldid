@@ -91,9 +91,9 @@ pub use assets::Asset;
 pub use links::LANG_PARAM;
 pub use pages::{
     AccountEmailVerify, AccountOverview, AccountPassword, AccountSecurity, AccountSessions,
-    CheckEmail, ErrorAction, ErrorPage, Errors, FieldError, Forgot, HiddenField, LoginCode,
-    LoginEmail, LoginMethods, LoginSso, LogoutConfirm, Page, Reset, SecurityEvent, SessionItem,
-    Signup, VerifyEmail,
+    AddressCode, CheckEmail, ErrorAction, ErrorPage, Errors, FieldError, Forgot, HiddenField,
+    LoginCode, LoginEmail, LoginMethods, LoginSso, LogoutConfirm, NewAddress, NewAddressPassword,
+    Page, Recover, Reset, SecurityEvent, SessionItem, Signup, VerifyEmail,
 };
 pub use pages::{
     AccountLinked, FederationConnect, FederationError, FederationVerify, LinkedIdentityItem,
@@ -221,6 +221,19 @@ pub(crate) const TEMPLATES: &[(&str, &str)] = &[
         include_str!("../templates/login_sso.html"),
     ),
     ("signup.html", include_str!("../templates/signup.html")),
+    (
+        "new_address.html",
+        include_str!("../templates/new_address.html"),
+    ),
+    (
+        "new_address_password.html",
+        include_str!("../templates/new_address_password.html"),
+    ),
+    (
+        "address_code.html",
+        include_str!("../templates/address_code.html"),
+    ),
+    ("recover.html", include_str!("../templates/recover.html")),
     (
         "verify_email.html",
         include_str!("../templates/verify_email.html"),

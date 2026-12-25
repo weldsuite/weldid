@@ -107,6 +107,8 @@ jobs:
           refuses "no publicUrl" "publicUrl is required"
           refuses "an http publicUrl" "must be an https URL" "${base[@]}" --set publicUrl=http://auth.example.org
           refuses "a publicUrl with a trailing slash" "bare origin" "${base[@]}" --set publicUrl=https://auth.example.org/
+          refuses "newAddresses without a url" "set both domain and url" "${base[@]}" --set newAddresses.domain=mail.example.org
+          refuses "newAddresses without internet egress" "networkPolicy.egress.internet.enabled" "${base[@]}" --set newAddresses.domain=mail.example.org --set newAddresses.url=https://app.example.org/api/weldid/new-addresses --set networkPolicy.enabled=true --set networkPolicy.egress.internet.enabled=false
           refuses "no passkeys.rpId" "passkeys.rpId is required" --set publicUrl=https://auth.example.org --set mail.from=a@example.org
           refuses "an rpId that isn't the host or a parent" "or a parent domain" "${base[@]}" --set passkeys.rpId=example.com
           refuses "an unknown mfa policy" "must be one of optional, required" "${base[@]}" --set issuers.staff.mfa=sometimes

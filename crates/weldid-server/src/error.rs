@@ -364,6 +364,16 @@ impl AppError {
         error
     }
 
+    /// 503: a service WeldID needs for this page can't answer now.
+    pub fn unavailable() -> AppError {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "unavailable",
+            "This can't be done right now. Try again in a moment.",
+            ErrorPageKind::Server,
+        )
+    }
+
     /// 501: a route whose handler isn't built yet.
     pub fn not_implemented() -> AppError {
         AppError::new(

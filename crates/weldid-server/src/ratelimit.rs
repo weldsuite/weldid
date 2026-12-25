@@ -52,6 +52,12 @@ pub enum Rule {
     CodeSendPerEmail,
     /// Sign-ups per client IP: 10 per hour.
     SignUpPerIp,
+    /// Accounts with a new address of the install's own (`[new_addresses]`)
+    /// per client IP: 5 per day. No email proves these sign-ups.
+    NewAddressPerIp,
+    /// Look-ups of whether a new address is free per client IP: 60 per 10
+    /// minutes.
+    AddressCheckPerIp,
     /// Token and revocation requests per confidential client once it has
     /// authenticated (a runaway job), and admin API requests per client: 600
     /// per minute. Never counted for a client id nobody has proven: anyone
@@ -78,12 +84,14 @@ pub enum Rule {
 }
 
 impl Rule {
-    pub const ALL: [Rule; 11] = [
+    pub const ALL: [Rule; 13] = [
         Rule::SignInPerAccount,
         Rule::SignInPerIp,
         Rule::SecondFactorPerAccount,
         Rule::CodeSendPerEmail,
         Rule::SignUpPerIp,
+        Rule::NewAddressPerIp,
+        Rule::AddressCheckPerIp,
         Rule::TokenPerClient,
         Rule::TokenPerIp,
         Rule::AnonymousSessionPerIp,
@@ -100,6 +108,8 @@ impl Rule {
             Rule::SecondFactorPerAccount => "second_factor_account",
             Rule::CodeSendPerEmail => "code_send_email",
             Rule::SignUpPerIp => "sign_up_ip",
+            Rule::NewAddressPerIp => "new_address_ip",
+            Rule::AddressCheckPerIp => "address_check_ip",
             Rule::TokenPerClient => "token_client",
             Rule::TokenPerIp => "token_ip",
             Rule::AnonymousSessionPerIp => "anonymous_session_ip",
@@ -114,7 +124,8 @@ impl Rule {
         match self {
             Rule::SignInPerAccount | Rule::SignUpPerIp => 10,
             Rule::SignInPerIp | Rule::SecondFactorPerAccount => 50,
-            Rule::CodeSendPerEmail => 5,
+            Rule::CodeSendPerEmail | Rule::NewAddressPerIp => 5,
+            Rule::AddressCheckPerIp => 60,
             Rule::TokenPerClient | Rule::TokenPerIp | Rule::AnonymousSessionPerIp => 600,
             Rule::AuthorizePerIp => 300,
             Rule::RegisterPerIp => 20,
@@ -131,7 +142,8 @@ impl Rule {
             | Rule::RegisterPerIp => Duration::hours(1),
             Rule::TokenPerClient | Rule::TokenPerIp => Duration::minutes(1),
             Rule::AuthorizePerIp | Rule::MetadataFetchPerIp => Duration::minutes(5),
-            Rule::SecondFactorPerAccount => Duration::days(1),
+            Rule::AddressCheckPerIp => Duration::minutes(10),
+            Rule::SecondFactorPerAccount | Rule::NewAddressPerIp => Duration::days(1),
         }
     }
 
@@ -149,6 +161,8 @@ impl Rule {
             | Rule::SecondFactorPerAccount
             | Rule::CodeSendPerEmail
             | Rule::SignUpPerIp
+            | Rule::NewAddressPerIp
+            | Rule::AddressCheckPerIp
             | Rule::RegisterPerIp => FailMode::Closed,
             Rule::TokenPerClient
             | Rule::TokenPerIp
@@ -451,6 +465,8 @@ mod tests {
         assert_eq!(Rule::CodeSendPerEmail.limit(), 5);
         assert_eq!(Rule::CodeSendPerEmail.window(), Duration::hours(1));
         assert_eq!(Rule::SignUpPerIp.limit(), 10);
+        assert_eq!(Rule::NewAddressPerIp.limit(), 5);
+        assert_eq!(Rule::NewAddressPerIp.window(), Duration::days(1));
         assert_eq!(Rule::TokenPerClient.limit(), 600);
         assert_eq!(Rule::TokenPerClient.window(), Duration::minutes(1));
         assert_eq!(Rule::TokenPerIp.limit(), 600);
@@ -462,6 +478,8 @@ mod tests {
             Rule::SecondFactorPerAccount,
             Rule::CodeSendPerEmail,
             Rule::SignUpPerIp,
+            Rule::NewAddressPerIp,
+            Rule::AddressCheckPerIp,
         ] {
             assert_eq!(rule.fail_mode(), FailMode::Closed, "{rule:?}");
         }

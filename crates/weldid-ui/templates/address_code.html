@@ -1,0 +1,25 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("address_code.title") }}{% endblock %}
+{% block card %}
+<div class="card-head">
+  <h1>{{ t("address_code.title") }}</h1>
+  <p class="lead">{{ tb("address_code.replaced" if page.replaced else "address_code.lead", email=page.email) }}</p>
+</div>
+<div class="codes-box">
+  <p class="address-code" id="recovery-code" aria-label="{{ t("address_code.label") }}"><code>{{ page.code }}</code></p>
+  <div class="codes-actions">
+    <button type="button" class="btn btn-outline btn-sm" data-copy="recovery-code" data-copied="{{ t("copy.done") }}" hidden>{{ ui.icon("copy") }}<span>{{ t("codes.copy") }}</span></button>
+    <a class="btn btn-outline btn-sm" href="{{ page.download }}" download="{{ t("address_code.filename") }}">{{ ui.icon("download") }}<span>{{ t("codes.download") }}</span></a>
+  </div>
+</div>
+<ul class="tips">
+  <li>{{ ui.icon("check") }}<span>{{ t("address_code.tip_only_way") }}</span></li>
+  <li>{{ ui.icon("check") }}<span>{{ t("address_code.tip_store") }}</span></li>
+  <li>{{ ui.icon("check") }}<span>{{ t("address_code.tip_shown_once") }}</span></li>
+</ul>
+<form method="post" action="{{ prefix }}/mfa/continue">
+  {{ ui.hidden(with_ar=true) }}
+  {{ ui.submit(t("address_code.saved")) }}
+</form>
+{% endblock %}

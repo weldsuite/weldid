@@ -5,7 +5,9 @@
 //! metadata documents (an MCP client's `https://` client id, fetched with
 //! [`SafeHttpClient::get_document`] and a smaller size limit) and the key
 //! set of a document that declares `private_key_jwt` (its `jwks_uri`, on
-//! the document's own origin; the same method). Every one goes through
+//! the document's own origin; the same method), and to the address API the
+//! operator configured (`[new_addresses]`,
+//! [`SafeHttpClient::post_json`]). Every one goes through
 //! [`SafeHttpClient`], which:
 //!
 //! - allows `https` only, and refuses URLs with credentials;
@@ -208,6 +210,31 @@ impl SafeHttpClient {
             ACCEPT,
             "application/samlmetadata+xml, application/xml;q=0.9, text/xml;q=0.8",
         );
+        let (status, _, body) = read(request, max_bytes.min(MAX_RESPONSE_BYTES)).await?;
+        Ok(HttpResponse { status, body })
+    }
+
+    /// `POST url` with a JSON body and a bearer token, reading at most
+    /// `max_bytes` (and never more than [`MAX_RESPONSE_BYTES`]).
+    pub async fn post_json(
+        &self,
+        url: &Url,
+        body: Vec<u8>,
+        bearer: &str,
+        max_bytes: usize,
+    ) -> Result<HttpResponse> {
+        self.check_url(url)?;
+        let header = zeroize::Zeroizing::new(format!("Bearer {bearer}"));
+        let mut authorization = HeaderValue::from_str(&header)
+            .map_err(|_| FederationError::InvalidConfig("the token can't be sent in a header"))?;
+        authorization.set_sensitive(true);
+        let request = self
+            .client
+            .post(url.clone())
+            .header(CONTENT_TYPE, "application/json")
+            .header(ACCEPT, "application/json")
+            .header(AUTHORIZATION, authorization)
+            .body(body);
         let (status, _, body) = read(request, max_bytes.min(MAX_RESPONSE_BYTES)).await?;
         Ok(HttpResponse { status, body })
     }

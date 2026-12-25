@@ -24,6 +24,7 @@ use weldid_store::outbox::NewOutboxEvent;
 use weldid_store::users::{NewUser, User};
 use weldid_ui::{Errors, Page, Signup, VerifyEmail};
 
+use super::new_address;
 use super::{
     FlowSpec, clean_name, code_minutes, create_flow, email_error, email_locale, full_name, ip_key,
     is_rate_limited, limit_code_send, load_auth_request, password_error, purpose, send_email, show,
@@ -90,6 +91,7 @@ pub async fn page(
         StatusCode::OK,
         Page::Signup(Signup {
             password_min_length: min_length(&state, issuer),
+            new_address: new_address::offered(&state, issuer).is_some(),
             ..Signup::default()
         }),
     ))
@@ -120,6 +122,7 @@ pub async fn submit(
                 family_name: form.family_name.trim().chars().take(200).collect(),
                 email: form.email.trim().chars().take(254).collect(),
                 password_min_length: min_length(&state, issuer),
+                new_address: new_address::offered(&state, issuer).is_some(),
                 errors,
             }),
         )
@@ -128,6 +131,14 @@ pub async fn submit(
         Ok(valid) => valid,
         Err(errors) => return Ok(form_page(StatusCode::BAD_REQUEST, errors)),
     };
+    // Nobody proves an address of the install's own with a code: it is
+    // chosen on its own page.
+    if new_address::offered(&state, issuer).is_some_and(|api| api.covers(&valid.email.normalized)) {
+        return Ok(form_page(
+            StatusCode::BAD_REQUEST,
+            Errors::field("email", "err.email_new_address"),
+        ));
+    }
     // An address that must sign in through SSO gets its account there.
     if let Some(sso) = crate::sso::signin::route_page(
         &state,
