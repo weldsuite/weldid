@@ -711,12 +711,12 @@ impl Config {
         let new_addresses = validate_new_addresses(raw.new_addresses, &mut problems);
         if clients
             .iter()
-            .flat_map(|client| &client.audience)
+            .flat_map(|client| client.audience.iter().chain([&client.id]))
             .chain(&registration.audience)
             .any(|audience| audience == NewAddressesConfig::AUDIENCE)
         {
             problems.push(format!(
-                "audience {:?} is for WeldID's own calls to the address API; no client gets it",
+                "{:?} is for WeldID's own calls to the address API: no client's id or audience",
                 NewAddressesConfig::AUDIENCE
             ));
         }
@@ -3585,11 +3585,18 @@ audience = ["weldid-admin"]
 
     #[test]
     fn no_client_gets_the_address_apis_audience() {
-        let message = parse(&format!(
-            "{MINIMAL}\n[registration.platform]\naudience = [\"weldid-new-addresses\"]\n"
-        ))
-        .unwrap_err()
-        .to_string();
-        assert!(message.contains("weldid-new-addresses"), "{message}");
+        // An ID token's `aud` is the client's id, so that is refused as well.
+        for text in [
+            format!("{MINIMAL}\n[registration.platform]\naudience = [\"weldid-new-addresses\"]\n"),
+            format!(
+                "{MINIMAL}\n[[clients]]\nissuer = \"platform\"\nid = \"weldid-new-addresses\"\nkind = \"public\"\ngrant_types = [\"authorization_code\"]\nredirect_uris = [\"https://a.example.com/cb\"]\n"
+            ),
+        ] {
+            let message = parse(&text).unwrap_err().to_string();
+            assert!(
+                message.contains("own calls to the address API"),
+                "{message}"
+            );
+        }
     }
 }
