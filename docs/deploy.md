@@ -438,6 +438,9 @@ clients:
   # refresh lifetimes keep a phone signed in for 90 days without use and a
   # year at most, past the browser session's 7 and 30 days; signing the
   # session out on the account page still signs the app out.
+  # No "Create an account" on their sign-in page: Apple refuses an app that
+  # registers businesses (App Store guideline 3.1.1). An app with a button
+  # for it (Android) asks for prompt=create, which still works.
   - id: weldsuite-mobile
     issuer: platform
     kind: public
@@ -460,6 +463,7 @@ clients:
     firstParty: true
     refreshIdleDays: 90
     refreshAbsoluteDays: 365
+    signUpLink: false
 
   # The desktop app: a public native client, PKCE, signing in through the
   # system browser to a loopback redirect (RFC 8252). The registered URI has

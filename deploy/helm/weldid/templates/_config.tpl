@@ -123,6 +123,9 @@ id_token_alg = {{ include "weldid.oneOf" (list (printf "%s.idTokenAlg" $where) .
 refresh_idle_days = {{ include "weldid.int" (list (printf "%s.refreshIdleDays" $where) $c.refreshIdleDays) }}
 refresh_absolute_days = {{ include "weldid.int" (list (printf "%s.refreshAbsoluteDays" $where) $c.refreshAbsoluteDays) }}
 {{- end }}
+{{- if hasKey $c "signUpLink" }}
+sign_up_link = {{ include "weldid.bool" (list (printf "%s.signUpLink" $where) $c.signUpLink) }}
+{{- end }}
 {{- range $k, $v := $c.extra }}
 {{- if not (kindIs "invalid" $v) }}
 {{ include "weldid.tomlKey" $k }} = {{ include "weldid.tomlValue" $v }}

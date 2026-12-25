@@ -533,6 +533,11 @@ pub struct ClientConfig {
     /// everywhere") still ends them. Only for public clients whose redirect
     /// URIs are all custom schemes or loopback `http` (RFC 8252).
     pub refresh_lifetimes: Option<RefreshLifetimes>,
+    /// Whether the sign-in page links to sign-up in this client's sign-ins,
+    /// where the issuer has self-registration. Off for an app that may not
+    /// offer accounts (App Store guideline 3.1.1). It hides the link only:
+    /// `prompt=create` and the sign-up page keep working.
+    pub sign_up_link: bool,
 }
 
 /// Refresh token lifetimes, in whole days.
@@ -965,10 +970,16 @@ struct RawClient {
     first_party: bool,
     #[serde(default = "default_require_pkce")]
     require_pkce: bool,
+    #[serde(default = "default_sign_up_link")]
+    sign_up_link: bool,
     #[serde(default)]
     id_token_alg: IdTokenAlg,
     refresh_idle_days: Option<u32>,
     refresh_absolute_days: Option<u32>,
+}
+
+fn default_sign_up_link() -> bool {
+    true
 }
 
 fn default_require_pkce() -> bool {
@@ -1367,6 +1378,7 @@ fn validate_clients(raw: Vec<RawClient>, problems: &mut Problems) -> Vec<ClientC
             require_pkce: raw.require_pkce,
             id_token_alg: raw.id_token_alg,
             refresh_lifetimes,
+            sign_up_link: raw.sign_up_link,
         };
         validate_client(&client, &label, problems);
         clients.push(client);
@@ -2159,6 +2171,7 @@ audience = ["weldid-admin"]
         assert!(web.is_public());
         assert!(web.first_party);
         assert!(web.require_pkce, "PKCE is on by default");
+        assert!(web.sign_up_link, "the sign-up link is on by default");
         assert_eq!(web.id_token_alg, IdTokenAlg::RS256, "RS256 by default");
         assert!(web.has_redirect_uri("https://app.example.com/auth/sso-callback"));
         assert!(!web.has_redirect_uri("https://app.example.com/auth/sso-callback/"));
