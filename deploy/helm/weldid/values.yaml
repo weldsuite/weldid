@@ -210,6 +210,16 @@ registration:
   # (scope weldid:tenants). Empty: no such step.
   tenantSelectionUrl: ""
 
+# People without an email address choose one at sign-up, on the install's own
+# mail domain; the mail service hands them out through its address API. Set
+# both or neither. Needs networkPolicy.egress.internet. docs/deploy.md ("New
+# addresses").
+newAddresses:
+  # The mail domain, lower case (mail.example.com).
+  domain: ""
+  # The address API (https://app.example.com/api/weldid/new-addresses).
+  url: ""
+
 # /.well-known/security.txt (RFC 9116): where people report a weakness in
 # this install. Empty: WeldID's own private vulnerability reporting and its
 # SECURITY.md. An operator lists their own security contact, so reports about

@@ -158,6 +158,13 @@ tenant_selection_url = ""                   # the relying party's tenant selecti
                                             # to localhost; no fragment): a request with a resource goes
                                             # there after consent (see "Tenant selection"); "" = no such step
 
+# People without an email address choose one at sign-up (see "New addresses").
+# Optional: without the section there is no such page. Platform issuer only.
+[new_addresses]
+domain = "mail.example.com"                 # the install's own mail domain, lower case
+url = "https://app.example.com/api/weldid/new-addresses"   # the mail service's address API (https; http
+                                            # only to localhost; no query)
+
 # /.well-known/security.txt (RFC 9116). Optional: without it, WeldID's own
 # private reporting page and SECURITY.md.
 [security_txt]
@@ -960,6 +967,47 @@ the tenant: `tenantRef` is opaque, 1 to 64 of `[A-Za-z0-9_-]` (WeldSuite's
    relying party checks the user's membership of `tenant` on every use.
    `code_issued` records the tenant.
 
+## New addresses
+
+Somebody without an email address can sign up where `[new_addresses]` is
+set (platform issuer only): they choose an address on the install's own mail
+domain, which becomes their login. The mail service behind the domain hands
+addresses out and keeps them; WeldID keeps every credential and decision.
+
+1. **Choosing.** `P/signup` links to `P/signup/new-address`: the name and the
+   address, looked up through the address API; once it is free, the password
+   on a second page, whose form carries the first one's fields. Everything is
+   checked again there.
+2. **The account.** WeldID claims the address, inserts the user (address
+   verified: nobody had it before), and has the API write down whose it is
+   (`attach`) inside the same transaction, so no account exists without its
+   recovery code. If anything fails, the claim is released. The session is
+   bound (`pwd`), the recovery code shown once, and `P/mfa/continue` goes on.
+3. **Recovering.** The mailbox opens with the same password, so a code sent
+   there helps nobody who forgot it. `P/forgot` answers an address on the
+   domain with `P/recover`: the address, the recovery code and a new
+   password. The API says whose code it is; WeldID resets that account only
+   if it is active and signs in with that address still, exactly as `P/reset`
+   does. The API then gives a new code for the used one, shown once. If that
+   fails, the old code still works, and none is shown.
+
+The API (`weldid-server::address_api`): `POST {url}/{call}`, JSON,
+`{ "data": … }` with `200`; anything else is a failed call and shows "try
+again in a moment". Each call carries `Authorization: Bearer` a JWT (ES256,
+the platform issuer's key) with `iss`, `sub` `weldid`, `aud`
+`weldid-new-addresses`, `iat`, `exp` (60 seconds) and `jti`; the service
+verifies it with the issuer's JWKS.
+
+| Call | Body | `data` |
+|---|---|---|
+| `offer` | | `available`: whether addresses are handed out now |
+| `check` | `name` | `email`, or `reason`: `invalid`, `reserved` or `taken` |
+| `claim` | `name` | as `check`; holds the address for a while |
+| `release` | `email` | lets go of a claimed address without an account |
+| `attach` | `email`, `userId` | `recoveryCode` |
+| `recover` | `email`, `code` | `userId`, or null |
+| `replace-code` | `userId`, `code` | `recoveryCode`, or null when it was replaced already |
+
 ## HTTP surface
 
 Public listener. Requests whose `Host` isn't `public_url`'s host are answered
@@ -1108,9 +1156,12 @@ only (RFC 8252 7.3).
 | POST | `P/login/code/send` | `flow` | 5 per address per hour; a code to an active account, a decoy code otherwise; the same code page either way |
 | POST | `P/login/code` | `flow`, `code` | Rate-limited like passwords; success verifies the address, binds the session (`email`), `finish` |
 | GET, POST | `P/signup` | `given_name`, `family_name`, `email`, `password`, `ar` | Only with `self_registration` (page and handler). New address: unverified user + `sign_up` flow + code. Existing address: "someone tried to sign up" email to it and a flow with a decoy code. The same verify page either way; 10 per IP per hour |
+| GET, POST | `P/signup/new-address` | `given_name`, `family_name`, `address`, `ar` | Only with `[new_addresses]` and `self_registration` (else 404 / sign-up closed). Free → the password page; else the reason at the field. Changes nothing; 60 look-ups per IP per 10 minutes |
+| POST | `P/signup/new-address/password` | the same, `password` | Creates the account (see "New addresses"), 5 per IP per day; binds the session (`pwd`) and shows the recovery code; then `P/mfa/continue` |
+| GET, POST | `P/recover` | `email`, `code`, `password`, `ar` | Only with `[new_addresses]`. The password first, then the code, rate-limited like passwords. Success as `P/reset`, the session bound with `pwd`, and a new recovery code |
 | GET | `P/verify` | `?ar=` | For a signed-in unverified account (where `finish` sends it): a `verify_email` flow, code to its address (a reload reuses it) |
 | POST | `P/verify`, `P/verify/resend` | `flow`, `code` | The code marks the address verified, then binds the session (`email`; a signed-in session adds the factor) and `finish` |
-| GET, POST | `P/forgot` | `email`, `ar` | `reset_password` flow; code to an active account, a decoy otherwise; the reset page either way |
+| GET, POST | `P/forgot` | `email`, `ar` | `reset_password` flow; code to an active account, a decoy otherwise; the reset page either way. An address on the `[new_addresses]` domain → the recovery page (by domain only) |
 | GET | `P/reset` | `?flow=` | The reset page of a flow of this session |
 | POST | `P/reset`, `P/reset/resend` | `flow`, `code`, `password` | The password is checked first (a refused one costs no attempt), then the code. Success: new password, every session and refresh token of the user revoked, `password_reset` audit, "password changed" email, a fresh session bound (`email`), `finish` |
 | POST | `P/passkey/login/options`, `P/passkey/login` | JSON; `credential`, `ar` | Sign in with a passkey (discoverable; the button and the email field's autofill). Options rate-limited per IP like authorization requests; the answer per IP, then per account once the credential names one. Success binds the session (`Passkey`: possession and user verification, so MFA), "new sign-in" email, `finish`. A failure shows the email step with a message |
@@ -1280,7 +1331,8 @@ and given back when the check succeeds (`Limiter::release`), so they cap
 failed guesses (a code check counts only when its flow holds a usable code:
 a guess at a flow without one can't succeed), code sends
 per email (5 per hour), code checks per flow (the code's own 5 attempts),
-sign-ups per IP (10 per hour), client registrations per IP (20 per hour),
+sign-ups per IP (10 per hour), accounts with a new address per IP (5 per
+day) and look-ups of such addresses per IP (60 per 10 minutes), client registrations per IP (20 per hour),
 client ID metadata documents and the key sets of their `private_key_jwt`
 clients fetched per IP (30 per 5 minutes, counted on a cache miss or a
 refetch for an unknown `kid`), token and revocation requests per IP (600 per minute, counted
@@ -1340,11 +1392,12 @@ src/
   signin/         complete (finish, next_step, requirement_for); consent (P/consent, ConsentKey, needs_consent);
                   tenant (P/tenant, back from the tenant selection page); mod (flow steps, codes and decoy codes,
                   rate limits, background emails, sign_in = consume flow + bind_user + finish); login,
-                  signup, verify, mfa (the second step and forced enrolment), passkey (passkey
+                  signup, new_address (P/signup/new-address, P/recover), verify, mfa (the second step and forced enrolment), passkey (passkey
                   sign-in, the passkey second step and enrolment), reset, logout; federation (social
                   sign-in: SocialRuntime, the providers per issuer and the one Federation client; start,
                   callbacks, Apple's finish step, the code for an unvouched email, link_pending, which
                   finish calls)
+  address_api.rs  the mail service's address API (`[new_addresses]`): the calls and their signed token
   factors.rs      second factors shared by signin and account: may_enroll, TOTP setups and checks,
                   recovery codes, removal (the last factor rule), WebAuthn (the relying party, sealed
                   ceremonies, registration, assertions, counter checks), CsrfJson (the script's JSON POSTs)

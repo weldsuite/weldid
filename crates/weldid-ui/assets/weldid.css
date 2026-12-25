@@ -528,6 +528,35 @@ code {
   gap: 20px 14px;
 }
 
+/* A new address: the name typed, the domain after it. */
+.address {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.address .input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.address-domain {
+  flex: none;
+  max-width: 60%;
+  color: var(--text-muted);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.address-code {
+  padding: 14px;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+}
+
 .field {
   display: flex;
   flex-direction: column;

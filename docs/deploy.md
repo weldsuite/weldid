@@ -625,6 +625,29 @@ is the relying party's (WeldID only sends the browser there and back), so
 WeldID never learns a workspace's name; see ARCHITECTURE.md ("Tenant
 selection").
 
+## New addresses
+
+People without an email address can choose one at sign-up, on a mail domain of
+the install's own. WeldSuite's server hands the addresses out; WeldID shows
+the pages and asks it (ARCHITECTURE.md, "New addresses"). Off by default, on
+the platform issuer only.
+
+```yaml
+newAddresses:
+  domain: mail.${DOMAIN}
+  # WeldSuite's address API. Called over https at a public address, so it
+  # needs networkPolicy.egress.internet when NetworkPolicies are on.
+  url: https://app.${DOMAIN}/api/weldid/new-addresses
+```
+
+There is no secret to share: WeldID signs each call with the platform
+issuer's key and WeldSuite checks it as it checks sessions. Turn it on in
+WeldSuite first (`WELDMAIL_PERSONAL_DOMAIN`, the same domain), and only once
+the domain receives and sends mail. Turning it off here closes `/recover`
+too, so the people who chose an address can't use their recovery code; to
+only stop handing out new ones, take the plans they are for off sale in
+WeldSuite.
+
 ## Social sign-in
 
 Google, Microsoft and Apple on an issuer's Linked accounts page

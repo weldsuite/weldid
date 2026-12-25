@@ -34,6 +34,7 @@ pub mod federation;
 pub mod login;
 pub mod logout;
 pub mod mfa;
+pub mod new_address;
 pub mod passkey;
 pub mod reset;
 pub mod signup;
@@ -94,6 +95,11 @@ pub fn routes() -> Router<AppState> {
         .route("/login/code/send", post(login::send_code))
         .route("/login/code", post(login::check_code))
         .route("/signup", get(signup::page).post(signup::submit))
+        .route(
+            "/signup/new-address",
+            get(new_address::page).post(new_address::choose),
+        )
+        .route("/signup/new-address/password", post(new_address::submit))
         .route("/verify", get(verify::page).post(verify::submit))
         .route("/verify/resend", post(verify::resend))
         .route("/mfa", get(mfa::page).post(mfa::submit))
@@ -111,6 +117,10 @@ pub fn routes() -> Router<AppState> {
         .route("/forgot", get(reset::forgot_page).post(reset::forgot))
         .route("/reset", get(reset::page).post(reset::submit))
         .route("/reset/resend", post(reset::resend))
+        .route(
+            "/recover",
+            get(new_address::recover_page).post(new_address::recover),
+        )
         .route("/logout", get(logout::page).post(logout::submit))
         .route(
             consent::CONSENT_PATH,
@@ -734,19 +744,31 @@ pub async fn after_bind(
     auth_request: Option<&AuthRequestId>,
 ) -> Result<Response, AppError> {
     let issuer = bound.issuer;
-    let method = factor_name(factor);
-    Audit::new("sign_in", state.now(), Some(ctx))
-        .user(&user.id)
-        .session(bound.id())
-        .data(json!({ "method": method }))
-        .record(state, issuer)
-        .await?;
-    crate::ops::count_sign_in(issuer, method);
+    record_sign_in(state, ctx, bound, user, factor).await?;
     let auth_request = match auth_request {
         Some(id) => Some(reload_auth_request(state, bound, id).await?),
         None => None,
     };
     Ok(complete::finish(state, issuer, bound, auth_request.as_ref()).await)
+}
+
+/// The audit event and the count of a sign-in.
+pub async fn record_sign_in(
+    state: &AppState,
+    ctx: &RequestCtx,
+    bound: &BrowserSession,
+    user: &User,
+    factor: FactorKind,
+) -> Result<(), AppError> {
+    let method = factor_name(factor);
+    Audit::new("sign_in", state.now(), Some(ctx))
+        .user(&user.id)
+        .session(bound.id())
+        .data(json!({ "method": method }))
+        .record(state, bound.issuer)
+        .await?;
+    crate::ops::count_sign_in(bound.issuer, method);
+    Ok(())
 }
 
 /// The audit and metrics name of a factor.

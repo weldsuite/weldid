@@ -1,0 +1,38 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("new_address.title") }}{% endblock %}
+{% block card %}
+<a class="back" href="{{ href("/signup") }}">{{ ui.icon("chevron-left") }}<span>{{ t("new_address.have_email") }}</span></a>
+<div class="card-head">
+  <h1>{{ t("new_address.title") }}</h1>
+  <p class="lead">{{ t("new_address.lead") }}</p>
+</div>
+{{ ui.errors(page.errors) }}
+<form method="post" action="{{ prefix }}/signup/new-address" class="stack">
+  {{ ui.hidden(with_ar=true) }}
+  <div class="grid-2">
+    {{ ui.field("given_name", t("field.given_name"), value=page.given_name, autocomplete="given-name") }}
+    {{ ui.field("family_name", t("field.family_name"), value=page.family_name, autocomplete="family-name", required=false, optional=true) }}
+  </div>
+  {%- set err = field_error("address") %}
+  <div class="field{% if err %} has-error{% endif %}">
+    <label for="f-address">{{ t("new_address.field") }}</label>
+    <div class="address">
+      <input class="input" id="f-address" name="address" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" required
+        {%- if page.address %} value="{{ page.address }}"{% endif %}
+        {%- if focus == "address" %} autofocus{% endif %}
+        {%- if err %} aria-invalid="true"{% endif %} aria-describedby="f-address-domain f-address-hint{% if err %} f-address-error{% endif %}">
+      <span class="address-domain" id="f-address-domain">@{{ page.domain }}</span>
+    </div>
+    <p class="hint" id="f-address-hint">{{ t("new_address.hint") }}</p>
+    {% if err %}<p class="field-error" id="f-address-error">{{ ui.icon("circle-alert") }}<span>{{ t(err) }}</span></p>{% endif %}
+  </div>
+  {{ ui.submit(t("new_address.next")) }}
+</form>
+{% endblock %}
+{% block card_foot %}
+<div class="card-foot">
+  <span>{{ t("signup.have_account") }}</span>
+  <a class="link" href="{{ href("/login") }}">{{ t("action.sign_in") }}</a>
+</div>
+{% endblock %}

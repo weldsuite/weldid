@@ -33,6 +33,7 @@ mod mfa_federation;
 mod mfa_policy;
 mod mfa_support;
 mod mfa_totp;
+mod new_addresses;
 mod oidc_client_credentials;
 mod oidc_code_flow;
 mod oidc_endpoints;

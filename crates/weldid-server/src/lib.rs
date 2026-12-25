@@ -10,6 +10,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod account;
+pub mod address_api;
 pub mod admin;
 pub mod audit;
 pub mod avatar;

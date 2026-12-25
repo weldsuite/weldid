@@ -182,6 +182,14 @@ key_id = {{ include "weldid.tomlString" $s.keyId }}
 {{- if and $v.registration $v.registration.metadataDocuments $v.networkPolicy.enabled (not $v.networkPolicy.egress.internet.enabled) -}}
 {{- fail "registration.metadataDocuments fetches each MCP client's https:// metadata document: set networkPolicy.egress.internet.enabled, or turn it off" -}}
 {{- end -}}
+{{- with $v.newAddresses -}}
+{{- if ne (empty .domain) (empty .url) -}}
+{{- fail "newAddresses: set both domain and url, or neither" -}}
+{{- end -}}
+{{- if and .url $v.networkPolicy.enabled (not $v.networkPolicy.egress.internet.enabled) -}}
+{{- fail "newAddresses calls the mail service's address API over https: set networkPolicy.egress.internet.enabled, or leave newAddresses empty" -}}
+{{- end -}}
+{{- end -}}
 {{- /* One client per issuer and id; one secret variable per client_secret_basic client. */ -}}
 {{- $seen := dict -}}
 {{- $envs := dict -}}
@@ -268,6 +276,14 @@ resources = {{ include "weldid.strings" (list "registration.resources" .) }}
 {{- end }}
 {{- with .tenantSelectionUrl }}
 tenant_selection_url = {{ include "weldid.tomlString" . }}
+{{- end }}
+{{- end }}
+{{- with $v.newAddresses }}
+{{- if .domain }}
+
+[new_addresses]
+domain = {{ include "weldid.tomlString" .domain }}
+url = {{ include "weldid.tomlString" .url }}
 {{- end }}
 {{- end }}
 {{- with $v.securityTxt }}

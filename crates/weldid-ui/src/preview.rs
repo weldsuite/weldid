@@ -12,9 +12,9 @@ use weldid_core::locale::Locale;
 
 use crate::{
     AccountEmailVerify, AccountOverview, AccountPassword, AccountSecurity, AccountSessions,
-    Branding, CheckEmail, Common, ErrorAction, ErrorPage, Errors, Forgot, HiddenField, LoginCode,
-    LoginEmail, LoginMethods, LogoutConfirm, Page, Reset, Result, SecurityEvent, SessionItem,
-    Signup, Ui, VerifyEmail,
+    AddressCode, Branding, CheckEmail, Common, ErrorAction, ErrorPage, Errors, Forgot, HiddenField,
+    LoginCode, LoginEmail, LoginMethods, LogoutConfirm, NewAddress, NewAddressPassword, Page,
+    Recover, Reset, Result, SecurityEvent, SessionItem, Signup, Ui, VerifyEmail,
 };
 
 /// 2026-11-16 13:20 UTC; relative times are measured from here.
@@ -248,11 +248,79 @@ fn base_samples() -> Vec<Sample> {
                 family_name: "de Vries".to_owned(),
                 email: "sanne@acme".to_owned(),
                 password_min_length: 10,
+                new_address: true,
                 errors: Errors::field("given_name", "err.given_name_required")
                     .and_field("email", "err.email_invalid")
                     .and_field("password", "err.password_too_short"),
             }),
             sign_in("/signup"),
+        ),
+        sample(
+            "new_address",
+            Page::NewAddress(NewAddress {
+                domain: "mail.example.com".to_owned(),
+                ..NewAddress::default()
+            }),
+            sign_in("/signup/new-address"),
+        ),
+        sample(
+            "new_address-errors",
+            Page::NewAddress(NewAddress {
+                given_name: "Sanne".to_owned(),
+                family_name: "de Vries".to_owned(),
+                address: "sanne".to_owned(),
+                domain: "mail.example.com".to_owned(),
+                errors: Errors::field("address", "err.address_taken"),
+            }),
+            sign_in("/signup/new-address"),
+        ),
+        sample(
+            "new_address_password",
+            Page::NewAddressPassword(NewAddressPassword {
+                given_name: "Sanne".to_owned(),
+                family_name: "de Vries".to_owned(),
+                address: "sanne.devries".to_owned(),
+                email: "sanne.devries@mail.example.com".to_owned(),
+                password_min_length: 10,
+                errors: Errors::none(),
+            }),
+            sign_in("/signup/new-address"),
+        ),
+        sample(
+            "address_code",
+            Page::AddressCode(AddressCode {
+                email: "sanne.devries@mail.example.com".to_owned(),
+                code: "7K2QM-X9D4T-PB3WJ-H6RVN-C8E5Z".to_owned(),
+                ..AddressCode::default()
+            }),
+            sign_in("/signup/new-address"),
+        ),
+        sample(
+            "address_code-replaced",
+            Page::AddressCode(AddressCode {
+                email: "sanne.devries@mail.example.com".to_owned(),
+                code: "7K2QM-X9D4T-PB3WJ-H6RVN-C8E5Z".to_owned(),
+                replaced: true,
+                ..AddressCode::default()
+            }),
+            sign_in("/recover"),
+        ),
+        sample(
+            "recover",
+            Page::Recover(Recover {
+                password_min_length: 10,
+                ..Recover::default()
+            }),
+            sign_in("/recover"),
+        ),
+        sample(
+            "recover-errors",
+            Page::Recover(Recover {
+                email: "sanne.devries@mail.example.com".to_owned(),
+                password_min_length: 10,
+                errors: Errors::field("code", "err.address_code_invalid"),
+            }),
+            sign_in("/recover"),
         ),
         sample(
             "verify_email",
@@ -282,6 +350,7 @@ fn base_samples() -> Vec<Sample> {
             "forgot-errors",
             Page::Forgot(Forgot {
                 email: String::new(),
+                recovery: true,
                 errors: Errors::field("email", "err.email_required"),
             }),
             sign_in("/forgot"),

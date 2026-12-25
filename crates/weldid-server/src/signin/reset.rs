@@ -28,6 +28,7 @@ use weldid_store::users::User;
 use weldid_ui::{Errors, Forgot, Page, Reset};
 
 use super::login::FlowForm;
+use super::new_address;
 use super::{
     FlowSpec, Step, active_user_by_email, after_bind, check_code, code_errors, code_minutes,
     consume, create_flow, email_error, email_locale, expired, is_rate_limited, limit_code_check,
@@ -71,8 +72,12 @@ impl std::fmt::Debug for ResetForm {
     }
 }
 
-fn forgot_view(email: String, errors: Errors) -> Page {
-    Page::Forgot(Forgot { email, errors })
+fn forgot_view(email: String, recovery: bool, errors: Errors) -> Page {
+    Page::Forgot(Forgot {
+        email,
+        recovery,
+        errors,
+    })
 }
 
 fn reset_page(
@@ -120,7 +125,11 @@ pub async fn forgot_page(
         &session,
         ar.as_ref(),
         StatusCode::OK,
-        forgot_view(String::new(), Errors::none()),
+        forgot_view(
+            String::new(),
+            new_address::offered(&state, session.issuer).is_some(),
+            Errors::none(),
+        ),
     ))
 }
 
@@ -135,6 +144,7 @@ pub async fn forgot(
 ) -> Result<Response, AppError> {
     let issuer = session.issuer;
     let ar = load_auth_request(&state, &session, form.ar.as_deref()).await?;
+    let recovery = new_address::offered(&state, issuer);
     let typed: String = form.email.trim().chars().take(254).collect();
     let email = match NormalizedEmail::parse(&form.email) {
         Ok(email) => email,
@@ -145,10 +155,25 @@ pub async fn forgot(
                 &session,
                 ar.as_ref(),
                 StatusCode::BAD_REQUEST,
-                forgot_view(typed, Errors::field("email", email_error(problem))),
+                forgot_view(
+                    typed,
+                    recovery.is_some(),
+                    Errors::field("email", email_error(problem)),
+                ),
             ));
         }
     };
+    // The mailbox of an address of the install's own opens with this very
+    // password: the recovery code, not one sent there.
+    if recovery.is_some_and(|api| api.covers(&email.normalized)) {
+        return Ok(new_address::recover_view(
+            &state,
+            &ctx,
+            &session,
+            ar.as_ref(),
+            &typed,
+        ));
+    }
     // An address that must sign in through SSO has no password to reset
     // here: the SSO page, and no code.
     if let Some(sso) = crate::sso::signin::route_page(
@@ -172,7 +197,7 @@ pub async fn forgot(
                 &session,
                 ar.as_ref(),
                 StatusCode::TOO_MANY_REQUESTS,
-                forgot_view(typed, Errors::form("err.rate_limited")),
+                forgot_view(typed, recovery.is_some(), Errors::form("err.rate_limited")),
             ));
         }
         return Err(error);
@@ -343,7 +368,7 @@ pub async fn submit(
 /// of the account revoked, this browser's session replaced by a fresh one
 /// (its pending sign-in moves along), the audit and outbox events. Returns
 /// the fresh (anonymous) session.
-async fn replace_password(
+pub(super) async fn replace_password(
     state: &AppState,
     ctx: &RequestCtx,
     session: &BrowserSession,

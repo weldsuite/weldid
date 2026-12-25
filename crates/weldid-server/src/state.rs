@@ -47,6 +47,9 @@ pub struct AppOptions {
     /// The DNS resolver of SSO domain proofs; `None` uses the system's.
     /// Tests answer from a table (`crate::sso::dns::FakeDns`).
     pub sso_dns: Option<Arc<dyn crate::sso::dns::TxtResolver>>,
+    /// The outbound client of the address API (`[new_addresses]`); `None`
+    /// builds the production one. Tests reach a mock on this machine.
+    pub address_api: Option<weldid_federation::SafeHttpClient>,
 }
 
 impl Default for AppOptions {
@@ -57,6 +60,7 @@ impl Default for AppOptions {
             federation: None,
             metadata_documents: None,
             sso_dns: None,
+            address_api: None,
             rsa_key_generator: None,
         }
     }
@@ -141,6 +145,8 @@ pub struct AppState {
     /// Enterprise SSO: the outbound client of its sign-ins and the DNS
     /// resolver of its domain proofs.
     pub sso: Arc<crate::sso::SsoRuntime>,
+    /// The address API of `[new_addresses]`, when the install has one.
+    pub address_api: Option<Arc<crate::address_api::AddressApi>>,
     /// The key of consent tokens (derived from the master key).
     pub consent_key: Arc<crate::signin::consent::ConsentKey>,
     pub(crate) assets: Arc<HashMap<String, Asset>>,
@@ -237,6 +243,9 @@ impl AppState {
             options.sso_dns.clone(),
         )
         .map_err(StartupError::Social)?;
+        let address_api =
+            crate::address_api::AddressApi::from_config(&config, options.address_api.clone())
+                .map_err(StartupError::Social)?;
         let consent_key = crate::signin::consent::ConsentKey::new(&config.secrets.master_key);
         let mut ui = Ui::new(Branding {
             product_name: config.branding.product_name.clone(),
@@ -289,6 +298,7 @@ impl AppState {
             social: Arc::new(social),
             metadata_documents: Arc::new(metadata_documents),
             sso: Arc::new(sso),
+            address_api,
             consent_key: Arc::new(consent_key),
             assets: Arc::new(assets),
             dev_preview: options.dev_preview,

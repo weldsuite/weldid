@@ -356,6 +356,9 @@ first_party = true
                 }
             }),
             sso_dns: Some(dns.clone()),
+            address_api: Some(
+                weldid_federation::SafeHttpClient::insecure_for_tests().expect("test HTTP client"),
+            ),
             rsa_key_generator: Some(pooled_rsa_generator()),
         };
         let state = AppState::with_options(

@@ -21,6 +21,9 @@
   {{ ui.field("password", t("field.password"), type="password", autocomplete="new-password", toggle=true, min_length=page.password_min_length) }}
   {{ ui.submit(t("signup.submit")) }}
 </form>
+{% if page.new_address %}
+<p class="fine-print"><a class="link" href="{{ href("/signup/new-address") }}">{{ t("signup.no_email") }}</a></p>
+{% endif %}
 {% endblock %}
 {% block card_foot %}
 <div class="card-foot">

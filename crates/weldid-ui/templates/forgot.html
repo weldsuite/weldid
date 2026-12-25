@@ -13,4 +13,7 @@
   {{ ui.field("email", t("field.email"), type="email", value=page.email, autocomplete="email", placeholder=t("field.email_placeholder")) }}
   {{ ui.submit(t("forgot.submit")) }}
 </form>
+{% if page.recovery %}
+<p class="fine-print"><a class="link" href="{{ href("/recover") }}">{{ t("forgot.recovery") }}</a></p>
+{% endif %}
 {% endblock %}
