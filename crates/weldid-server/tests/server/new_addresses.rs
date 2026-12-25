@@ -323,7 +323,7 @@ async fn the_code_sets_a_new_password_once_and_signs_other_devices_out() {
         assert!(page.text().contains("f-code-error"), "{}", page.text());
     }
     // A refused password costs nothing: the code still works.
-    let weak = recover(&mut other, EMAIL, "CODE1-AAAAA", "short").await;
+    let weak = recover(&mut other, EMAIL, "CODE1-AAAAA", &NEW_PASSWORD[..5]).await;
     assert_eq!(weak.status, StatusCode::BAD_REQUEST);
 
     let shown = recover(&mut other, EMAIL, "CODE1-AAAAA", NEW_PASSWORD).await;
