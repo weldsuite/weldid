@@ -25,7 +25,7 @@
       <span class="address-domain" id="f-address-domain">@{{ page.domain }}</span>
     </div>
     <p class="hint" id="f-address-hint">{{ t("new_address.hint") }}</p>
-    {% if err %}<p class="field-error" id="f-address-error">{{ ui.icon("circle-alert") }}<span>{{ t(err) }}</span></p>{% endif %}
+    {% if err %}<p class="field-error" id="f-address-error">{{ t(err) }}</p>{% endif %}
   </div>
   {{ ui.submit(t("new_address.next")) }}
 </form>

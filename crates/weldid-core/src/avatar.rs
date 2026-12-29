@@ -97,9 +97,14 @@ impl Avatar {
         format!("{}-{:x}{EXTENSION}", self.color, u32::from(self.letter))
     }
 
+    /// The picture's path on the public origin.
+    pub fn path(&self) -> String {
+        format!("{PATH_PREFIX}{}", self.file_name())
+    }
+
     /// The picture's URL on the install's `public_url`.
     pub fn url(&self, public_url: &str) -> String {
-        format!("{public_url}{PATH_PREFIX}{}", self.file_name())
+        format!("{public_url}{}", self.path())
     }
 
     /// The background colour, `#RRGGBB`.

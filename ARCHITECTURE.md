@@ -1019,8 +1019,8 @@ from `public_url`, never from `Host` or `X-Forwarded-*`. `X-Forwarded-For` is
 read `trusted_proxy_hops` deep for the client IP (rate limits, audit) only.
 Bodies are limited to 64 KiB, requests to 30 seconds.
 
-Language of a page: `?lang=` (the account pages' footer links; the sign-in
-pages have no footer; remembered in the
+Language of a page: `?lang=` (the links in the account pages' menu;
+the sign-in pages have none; remembered in the
 `weldid_locale` cookie for a year) > `?ui_locales=` > the `weldid_locale`
 cookie > `Accept-Language` > English. A sign-in page of an auth request uses
 the request's stored `ui_locales` unless the person chose a language.

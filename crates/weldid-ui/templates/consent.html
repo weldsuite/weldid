@@ -41,7 +41,7 @@
     {%- elif s.id == "roles" %}{{ ui.icon("shield-check") }}<span>{{ t("consent.scope.roles") }}
     {%- else %}{{ ui.icon("key-round") }}<span>{{ tb("consent.scope.other", scope=s.name) }}
     {%- endif %}
-    {%- if s.new %} <span class="badge badge-neutral">{{ t("consent.new") }}</span>{% endif %}</span>
+    {%- if s.new %} <span class="badge badge-secondary">{{ t("consent.new") }}</span>{% endif %}</span>
   </li>
   {% endfor %}
 </ul>

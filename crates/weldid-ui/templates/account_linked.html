@@ -8,75 +8,85 @@
 </div>
 {{ ui.notice(page.notice) }}
 {{ ui.errors(page.errors) }}
-<div class="sections">
 <section class="section" aria-labelledby="linked-title">
   <div class="section-head">
-    <div>
-      <h2 id="linked-title">{{ t("linked.list_title") }}</h2>
-      <p>{{ t("linked.list_lead") }}</p>
-    </div>
+    <h2 id="linked-title">{{ t("linked.list_title") }}</h2>
+    <p>{{ t("linked.list_lead") }}</p>
   </div>
   {% if page.linked %}
-  <ul class="rows">
-    {% for l in page.linked %}
-    <li class="row">
-      {% if l.sso %}
-      <span class="row-icon">{{ ui.icon("building-2") }}</span>
-      {% else %}
-      <span class="row-icon row-icon-brand">{{ ui.brand_icon(l.provider) }}</span>
-      {% endif %}
-      <span class="row-main">
-        <span class="row-title">{{ l.provider_name }}{% if l.sso %} <span class="badge badge-neutral">{{ t("linked.sso") }}</span>{% endif %}</span>
-        <span class="row-meta">
-          {% if l.email %}<span>{{ l.email }}</span><span class="sep" aria-hidden="true"></span>{% endif %}
-          <span>{{ t("linked.connected") }} {{ ui.time_ago(l.linked_at) }}</span>
-          {% if l.last_used_at %}
-          <span class="sep" aria-hidden="true"></span>
-          <span>{{ t("linked.last_used") }} {{ ui.time_ago(l.last_used_at) }}</span>
-          {% endif %}
-        </span>
-      </span>
-      {% if l.locked %}
-      <span class="row-action row-note">{{ ui.icon("lock") }}<span>{{ t("linked.sso_required") }}</span></span>
-      {% else %}
-      <form method="post" action="{{ prefix }}/account/linked/unlink" class="row-action">
-        {{ ui.hidden() }}
-        <input type="hidden" name="identity" value="{{ l.id }}">
-        <button type="submit" class="btn btn-outline btn-sm" aria-label="{{ t("linked.disconnect_label", provider=l.provider_name) }}">{{ ui.spinner() }}<span>{{ t("linked.disconnect") }}</span></button>
-      </form>
-      {% endif %}
-    </li>
-    {% endfor %}
-  </ul>
+  <div class="table-box">
+    <table class="table" aria-labelledby="linked-title">
+      <thead>
+        <tr>
+          <th scope="col">{{ t("table.account") }}</th>
+          <th scope="col" class="wide-only">{{ t("field.email") }}</th>
+          <th scope="col" class="wide-only">{{ t("linked.last_used") }}</th>
+          <th scope="col"><span class="sr-only">{{ t("table.actions") }}</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for l in page.linked %}
+        <tr>
+          <td>
+            <div class="cell">
+              {% if l.sso %}{{ ui.icon("building-2", "cell-icon") }}{% else %}{{ ui.brand_icon(l.provider) }}{% endif %}
+              <div class="cell-main">
+                <p class="cell-title"><span class="cell-name">{{ l.provider_name }}</span>{% if l.sso %} <span class="tag">{{ t("linked.sso") }}</span>{% endif %}</p>
+                <p class="cell-text">{{ t("linked.connected") }} {{ ui.time_ago(l.linked_at) }}</p>
+                {% if l.email or l.last_used_at %}
+                <p class="cell-text narrow-only">
+                  {% if l.email %}<span>{{ l.email }}</span>{% endif %}
+                  {% if l.email and l.last_used_at %}<span class="sep" aria-hidden="true"></span>{% endif %}
+                  {% if l.last_used_at %}<span>{{ t("linked.last_used") }} {{ ui.time_ago(l.last_used_at) }}</span>{% endif %}
+                </p>
+                {% endif %}
+              </div>
+            </div>
+          </td>
+          <td class="wide-only cell-muted">{{ l.email }}</td>
+          <td class="wide-only cell-muted">{% if l.last_used_at %}{{ ui.time_ago(l.last_used_at) }}{% endif %}</td>
+          <td class="cell-action">
+            {% if l.locked %}
+            <span class="cell-note">{{ t("linked.sso_required") }}</span>
+            {% else %}
+            <form method="post" action="{{ prefix }}/account/linked/unlink">
+              {{ ui.hidden() }}
+              <input type="hidden" name="identity" value="{{ l.id }}">
+              <button type="submit" class="btn btn-outline btn-sm" aria-label="{{ t("linked.disconnect_label", provider=l.provider_name) }}">{{ ui.spinner() }}<span>{{ t("linked.disconnect") }}</span></button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {% else %}
-  <div class="empty">{{ ui.icon("link") }}<p>{{ t("linked.empty") }}</p></div>
+  {{ ui.empty("link", t("linked.empty")) }}
   {% endif %}
 </section>
 {% if page.available %}
 <section class="section" aria-labelledby="available-title">
   <div class="section-head">
-    <div>
-      <h2 id="available-title">{{ t("linked.available_title") }}</h2>
-      <p>{{ t("linked.available_lead") }}</p>
-    </div>
+    <h2 id="available-title">{{ t("linked.available_title") }}</h2>
+    <p>{{ t("linked.available_lead") }}</p>
   </div>
-  <ul class="rows">
+  <ul class="list">
     {% for p in page.available %}
-    <li class="row">
-      <span class="row-icon row-icon-brand">{{ ui.brand_icon(p.id) }}</span>
-      <span class="row-main">
-        <span class="row-title">{{ p.name }}</span>
-      </span>
-      <form method="post" action="{{ prefix }}/federation/{{ p.id }}/start" class="row-action">
-        {{ ui.hidden() }}
-        <input type="hidden" name="purpose" value="link">
-        <button type="submit" class="btn btn-outline btn-sm" aria-label="{{ t("linked.connect_label", provider=p.name) }}">{{ ui.spinner() }}<span>{{ t("linked.connect") }}</span></button>
-      </form>
+    <li>
+      <div class="list-row">
+        {{ ui.brand_icon(p.id) }}
+        <span class="list-title">{{ p.name }}</span>
+        <form method="post" action="{{ prefix }}/federation/{{ p.id }}/start">
+          {{ ui.hidden() }}
+          <input type="hidden" name="purpose" value="link">
+          <button type="submit" class="btn btn-outline btn-sm" aria-label="{{ t("linked.connect_label", provider=p.name) }}">{{ ui.spinner() }}<span>{{ t("linked.connect") }}</span></button>
+        </form>
+      </div>
     </li>
     {% endfor %}
   </ul>
 </section>
 {% endif %}
-</div>
-<p class="aside-note">{{ ui.icon("info") }}<span>{{ t("linked.note") }}</span></p>
+<p class="note">{{ t("linked.note") }}</p>
 {% endblock %}

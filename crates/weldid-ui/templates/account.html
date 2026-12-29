@@ -1,35 +1,87 @@
 {% extends "base.html" %}
 {% import "macros.html" as ui %}
+{#- The shell of the WeldSuite platform's settings: a 256px sidebar with the
+    pages and the account menu, a bar with the breadcrumb, and one column of
+    content. The sidebar and the menu are popovers, so on a phone the sidebar
+    opens over the page, and all of it works without script. -#}
 {% block body %}
 <a class="skip-link" href="#main">{{ t("common.skip") }}</a>
-<header class="topbar">
-  <div class="topbar-inner">
+<aside class="sidebar" id="sidebar" popover>
+  <div class="sidebar-head">
     <a class="brand" href="{{ prefix }}/account">{% include "brand.html" %}</a>
-    <div class="topbar-user">
-      {% if user_email %}
-      <span class="topbar-email">{{ user_email }}</span>
+  </div>
+  <nav class="sidebar-nav" aria-label="{{ t("account.title") }}">
+    <div class="sidebar-group">
+      <p class="sidebar-label" id="nav-general">{{ t("account.nav.group_general") }}</p>
+      <ul aria-labelledby="nav-general">
+        <li>{{ ui.nav_item("/account", "user", t("account.nav.profile"), section == "profile") }}</li>
+        {% if social %}<li>{{ ui.nav_item("/account/linked", "link", t("account.nav.linked"), section == "linked") }}</li>{% endif %}
+        <li>{{ ui.nav_item("/account/apps", "app-window", t("account.nav.apps"), section == "apps") }}</li>
+      </ul>
+    </div>
+    <div class="sidebar-group">
+      <p class="sidebar-label" id="nav-security">{{ t("account.nav.group_security") }}</p>
+      <ul aria-labelledby="nav-security">
+        <li>{{ ui.nav_item("/account/password", "key-round", t("account.nav.password"), section == "password") }}</li>
+        <li>{{ ui.nav_item("/account/two-step", "shield-check", t("account.nav.two_step"), section == "two_step") }}</li>
+        <li>{{ ui.nav_item("/account/sessions", "laptop", t("account.nav.sessions"), section == "sessions") }}</li>
+        <li>{{ ui.nav_item("/account/security", "history", t("account.nav.security"), section == "security") }}</li>
+      </ul>
+    </div>
+  </nav>
+  <div class="sidebar-foot">
+    <button type="button" class="user-button" popovertarget="user-menu">
+      {% if user_avatar %}
+      <img class="avatar" src="{{ user_avatar }}" alt="" width="28" height="28">
+      {% else %}
+      <span class="avatar" aria-hidden="true">{{ (user_name or user_email or "")[:1]|upper }}</span>
       {% endif %}
+      <span class="user-text">
+        {% if user_name %}<span class="user-name">{{ user_name }}</span>{% endif %}
+        {% if user_email %}<span class="user-email">{{ user_email }}</span>{% endif %}
+      </span>
+      {{ ui.icon("chevrons-up-down") }}
+    </button>
+    <div class="menu user-menu" id="user-menu" popover>
+      <div class="menu-user">
+        {% if user_name %}<p class="menu-user-name">{{ user_name }}</p>{% endif %}
+        {% if user_email %}<p class="menu-user-email">{{ user_email }}</p>{% endif %}
+      </div>
+      <hr class="menu-line">
+      <p class="menu-label" id="menu-language">{{ t("account.language") }}</p>
+      <ul aria-labelledby="menu-language">
+        {% for language in languages %}
+        <li><a class="menu-item" href="{{ language.href }}" hreflang="{{ language.code }}" lang="{{ language.code }}"{% if language.current %} aria-current="true"{% endif %}><span>{{ language.label }}</span>{{ ui.icon("check", "menu-check") }}</a></li>
+        {% endfor %}
+      </ul>
+      <hr class="menu-line">
       <form method="post" action="{{ prefix }}/logout">
         {{ ui.hidden() }}
-        {{ ui.submit(t("account.sign_out"), "btn-outline btn-sm", "log-out") }}
+        <button type="submit" class="menu-item">{{ ui.icon("log-out") }}<span>{{ t("account.sign_out") }}</span></button>
       </form>
     </div>
   </div>
-</header>
-<div class="account">
-  <nav class="account-nav" aria-label="{{ t("account.nav_label") }}">
-    <p class="account-nav-title">{{ t("account.title") }}</p>
-    {{ ui.nav_item("/account", "user", t("account.nav.profile"), section == "profile") }}
-    {{ ui.nav_item("/account/password", "key-round", t("account.nav.password"), section == "password") }}
-    {{ ui.nav_item("/account/two-step", "shield-check", t("account.nav.two_step"), section == "two_step") }}
-    {{ ui.nav_item("/account/sessions", "laptop", t("account.nav.sessions"), section == "sessions") }}
-    {% if social %}{{ ui.nav_item("/account/linked", "link", t("account.nav.linked"), section == "linked") }}{% endif %}
-    {{ ui.nav_item("/account/apps", "app-window", t("account.nav.apps"), section == "apps") }}
-    {{ ui.nav_item("/account/security", "history", t("account.nav.security"), section == "security") }}
-  </nav>
-  <main class="account-main" id="main">
+</aside>
+<div class="app">
+  <header class="topbar">
+    <button type="button" class="btn btn-outline btn-icon topbar-menu" popovertarget="sidebar" aria-label="{{ t("account.menu_open") }}">{{ ui.icon("menu") }}</button>
+    <a class="brand topbar-brand" href="{{ prefix }}/account">{% include "brand.html" %}</a>
+    <div class="topbar-toggle" data-sidebar-toggle hidden>
+      <button type="button" class="btn btn-ghost btn-icon" aria-label="{{ t("account.sidebar_toggle") }}" aria-controls="sidebar" aria-expanded="true">{{ ui.icon("panel-left") }}</button>
+      <span class="topbar-line"></span>
+    </div>
+    <nav class="crumbs" aria-label="{{ t("account.breadcrumb") }}">
+      <ol>
+        <li><a href="{{ prefix }}/account">{{ t("account.title") }}</a></li>
+        {% block crumbs %}{% endblock %}
+        <li>{{ ui.icon("chevron-right") }}<span aria-current="page">{{ self.title() }}</span></li>
+      </ol>
+    </nav>
+  </header>
+  <main class="main" id="main">
+    <div class="page">
 {% block content %}{% endblock %}
+    </div>
   </main>
 </div>
-{% include "footer.html" %}
 {% endblock %}

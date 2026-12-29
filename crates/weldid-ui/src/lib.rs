@@ -65,7 +65,7 @@
 //!
 //! Links: `P/login`, `P/signup`, `P/forgot` (carrying `ar`), `P/account`,
 //! `P/account/password`, `P/account/sessions`, `P/account/security`, and the
-//! footer's language links (the current URL with `?lang=en|nl`, see
+//! account menu's language links (the current URL with `?lang=en|nl`, see
 //! [`LANG_PARAM`]). Assets: `P/assets/{Asset::path}`.
 
 mod apps;
@@ -169,8 +169,13 @@ pub struct Common<'a> {
     pub auth_request: Option<&'a str>,
     /// The client the person is signing in to ("to continue to {client}").
     pub client_name: Option<&'a str>,
-    /// The signed-in person's email, shown in the account header.
+    /// The signed-in person's email, shown in the account menu.
     pub user_email: Option<&'a str>,
+    /// The signed-in person's name, above their email in the account menu.
+    pub user_name: Option<&'a str>,
+    /// Their letter avatar's path on this origin
+    /// (`weldid_core::avatar::Avatar::path`). The CSP allows no other host.
+    pub user_avatar: Option<&'a str>,
 }
 
 /// The page renderer. Build once at start; cheap to share.
@@ -202,7 +207,6 @@ pub(crate) const TEMPLATES: &[(&str, &str)] = &[
     ("account.html", include_str!("../templates/account.html")),
     ("macros.html", include_str!("../templates/macros.html")),
     ("brand.html", include_str!("../templates/brand.html")),
-    ("footer.html", include_str!("../templates/footer.html")),
     ("logo.svg", include_str!("../templates/logo.svg")),
     (
         "login_email.html",
@@ -362,6 +366,8 @@ struct RenderContext<'a> {
     ar: Option<&'a str>,
     client_name: Option<&'a str>,
     user_email: Option<&'a str>,
+    user_name: Option<&'a str>,
+    user_avatar: Option<&'a str>,
     staff: bool,
     focus: Option<String>,
     section: Option<&'static str>,
@@ -479,6 +485,10 @@ impl Ui {
             ar: common.auth_request.filter(|id| !id.is_empty()),
             client_name: common.client_name.filter(|name| !name.is_empty()),
             user_email: common.user_email.filter(|email| !email.is_empty()),
+            user_name: common.user_name.filter(|name| !name.trim().is_empty()),
+            user_avatar: common
+                .user_avatar
+                .filter(|path| path.starts_with(weldid_core::avatar::PATH_PREFIX)),
             staff: prefix == weldid_core::Issuer::Staff.path_prefix(),
             focus: page.focus(),
             section: page.section(),

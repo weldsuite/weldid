@@ -17,7 +17,7 @@
     <input type="hidden" name="credential" value="">
     {%- if with_name %}<input type="hidden" name="name" value="">{% endif %}
     {{ caller() }}
-    <p class="field-error passkey-error" role="alert" data-passkey-error hidden>{{ ui.icon("circle-alert") }}<span>{{ t("passkey.cancelled") }}</span></p>
+    <p class="field-error passkey-error" role="alert" data-passkey-error hidden>{{ t("passkey.cancelled") }}</p>
   </form>
   {% if fallback %}
   <p class="hint passkey-unsupported" data-passkey-unsupported>{{ ui.icon("info") }}<span>{{ t("passkey.unsupported") }}</span></p>
@@ -38,33 +38,35 @@
 {#- Setting up an authenticator app: scan, or type the key; then the first
     code. Posts to the sign-in or the account route. -#}
 {% macro totp_setup_body(page) -%}
-<ol class="setup-steps">
-  <li>
-    <span class="step-number" aria-hidden="true">1</span>
+<ol class="steps">
+  <li class="step">
+    <span class="step-rail" aria-hidden="true"><span class="step-number">1</span></span>
     <div class="step-main">
-      <p class="step-title">{{ t("totp_setup.step_scan") }}</p>
+      <h2 class="step-title">{{ t("totp_setup.step_scan") }}</h2>
       <p class="step-text">{{ t("totp_setup.step_scan_lead") }}</p>
-      {{ qr_code(page.qr) }}
-      <details class="manual-key"{% if page.qr.size == 0 %} open{% endif %}>
-        <summary>{{ t("totp_setup.cant_scan") }}</summary>
-        <p class="step-text">{{ t("totp_setup.key_lead") }}</p>
-        <div class="secret-key">
-          <code id="totp-key">{{ page.secret }}</code>
-          <button type="button" class="btn btn-ghost btn-sm" data-copy="totp-key" data-copied="{{ t("copy.done") }}" hidden>{{ ui.icon("copy") }}<span>{{ t("copy.key") }}</span></button>
-        </div>
-      </details>
+      <div class="step-body">
+        {{ qr_code(page.qr) }}
+        <details class="manual-key"{% if page.qr.size == 0 %} open{% endif %}>
+          <summary>{{ t("totp_setup.cant_scan") }}</summary>
+          <p class="step-text">{{ t("totp_setup.key_lead") }}</p>
+          <div class="copy-field">
+            <code id="totp-key">{{ page.secret }}</code>
+            <button type="button" class="btn btn-outline" data-copy="totp-key" data-copied="{{ t("copy.done") }}" hidden>{{ ui.icon("copy") }}<span>{{ t("copy.key") }}</span></button>
+          </div>
+        </details>
+      </div>
     </div>
   </li>
-  <li>
-    <span class="step-number" aria-hidden="true">2</span>
+  <li class="step">
+    <span class="step-rail" aria-hidden="true"><span class="step-number">2</span></span>
     <div class="step-main">
-      <p class="step-title">{{ t("totp_setup.step_code") }}</p>
+      <h2 class="step-title">{{ t("totp_setup.step_code") }}</h2>
       <p class="step-text">{{ t("totp_setup.step_code_lead") }}</p>
-      <form method="post" action="{{ prefix }}{{ "/account/two-step/totp/confirm" if page.in_account else "/mfa/enroll/totp/confirm" }}" class="stack">
+      <form method="post" action="{{ prefix }}{{ "/account/two-step/totp/confirm" if page.in_account else "/mfa/enroll/totp/confirm" }}" class="step-body {{ "form narrow" if page.in_account else "stack" }}">
         {{ ui.hidden(with_ar=not page.in_account) }}
         <input type="hidden" name="setup" value="{{ page.setup }}">
         {{ ui.code_field(t("field.totp_code"), autosubmit=false) }}
-        {{ ui.submit(t("totp_setup.submit"), "btn-primary btn-block" if not page.in_account else "btn-primary") }}
+        <div class="form-foot">{{ ui.submit(t("totp_setup.submit"), "btn-primary btn-sm" if page.in_account else "btn-primary btn-block") }}</div>
       </form>
     </div>
   </li>

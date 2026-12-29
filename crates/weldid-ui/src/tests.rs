@@ -30,6 +30,8 @@ fn common() -> Common<'static> {
         auth_request: Some("ar_1"),
         client_name: None,
         user_email: Some("sanne@acme.nl"),
+        user_name: Some("Sanne de Vries"),
+        user_avatar: Some("/avatars/v1/5-53.svg"),
     }
 }
 

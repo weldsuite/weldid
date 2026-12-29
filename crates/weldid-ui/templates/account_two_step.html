@@ -5,129 +5,142 @@
 {% block content %}
 {% set enabled = page.totp or page.passkeys %}
 <div class="page-head">
-  <h1>{{ t("two_step.title") }} {% if enabled %}<span class="badge badge-success">{{ ui.icon("check") }}{{ t("two_step.on") }}</span>{% else %}<span class="badge badge-warning">{{ t("two_step.off") }}</span>{% endif %}</h1>
+  <div class="page-title">
+    <h1>{{ t("two_step.title") }}</h1>
+    {% if enabled %}<span class="badge badge-success">{{ t("two_step.on") }}</span>{% else %}<span class="badge badge-warning">{{ t("two_step.off") }}</span>{% endif %}
+  </div>
   <p>{{ t("two_step.lead") }}</p>
 </div>
 {{ ui.notice(page.notice) }}
 {{ ui.errors(page.errors) }}
-<div class="sections">
-  <section class="section" aria-labelledby="totp-title">
-    <div class="section-head">
-      <div>
-        <h2 id="totp-title">{{ t("two_step.totp_title") }}</h2>
-        <p>{{ t("two_step.totp_lead") }}</p>
-      </div>
+<section class="section" aria-labelledby="totp-title">
+  <div class="section-head">
+    <h2 id="totp-title">{{ t("two_step.totp_title") }}</h2>
+    <p>{{ t("two_step.totp_lead") }}</p>
+  </div>
+  <div class="item">
+    {% if page.totp %}
+    <div class="item-main">
+      <p class="item-title">{{ t("two_step.totp_on") }}</p>
+      <p class="item-text">
+        <span>{{ t("two_step.added") }} {{ ui.time_ago(page.totp.added_at) }}</span>
+        {% if page.totp.last_used_at %}<span class="sep" aria-hidden="true"></span><span>{{ t("two_step.last_used") }} {{ ui.time_ago(page.totp.last_used_at) }}</span>{% endif %}
+      </p>
     </div>
-    <ul class="rows">
-      <li class="row">
-        <span class="row-icon{% if page.totp %} row-icon-current{% endif %}">{{ ui.icon("smartphone") }}</span>
-        {% if page.totp %}
-        <span class="row-main">
-          <span class="row-title">{{ t("two_step.totp_on") }}</span>
-          <span class="row-meta">
-            <span>{{ t("two_step.added") }} {{ ui.time_ago(page.totp.added_at) }}</span>
-            {% if page.totp.last_used_at %}<span class="sep" aria-hidden="true"></span><span>{{ t("two_step.last_used") }} {{ ui.time_ago(page.totp.last_used_at) }}</span>{% endif %}
-          </span>
-        </span>
-        <form method="post" action="{{ prefix }}/account/two-step/totp/remove" class="row-action">
-          {{ ui.hidden() }}
-          <button type="submit" class="btn btn-danger btn-sm" aria-label="{{ t("two_step.totp_remove_label") }}">{{ ui.spinner() }}<span>{{ t("two_step.remove") }}</span></button>
-        </form>
-        {% else %}
-        <span class="row-main">
-          <span class="row-title">{{ t("two_step.totp_off") }}</span>
-          <span class="row-meta">{{ t("two_step.totp_off_lead") }}</span>
-        </span>
-        <form method="post" action="{{ prefix }}/account/two-step/totp" class="row-action">
-          {{ ui.hidden() }}
-          {{ ui.submit(t("two_step.set_up"), "btn-outline btn-sm", "plus") }}
-        </form>
-        {% endif %}
-      </li>
-    </ul>
-  </section>
-
-  <section class="section" aria-labelledby="passkeys-title">
-    <div class="section-head">
-      <div>
-        <h2 id="passkeys-title">{{ t("two_step.passkey_title") }}</h2>
-        <p>{{ t("two_step.passkey_lead") }}</p>
-      </div>
-      {% call ts.passkey_form("/account/two-step/passkey", "/account/two-step/passkey/options", "create", with_name=true) %}
-      {{ ui.submit(t("two_step.passkey_add"), "btn-outline btn-sm", "plus") }}
-      {% endcall %}
-    </div>
-    {% if page.passkeys %}
-    <ul class="rows">
-      {% for p in page.passkeys %}
-      <li class="row">
-        <span class="row-icon">{{ ui.icon("fingerprint") }}</span>
-        <span class="row-main">
-          <span class="row-title">{{ p.name }}{% if p.synced %} <span class="badge badge-neutral">{{ ui.icon("cloud") }}{{ t("two_step.synced") }}</span>{% endif %}</span>
-          <span class="row-meta">
-            <span>{{ t("two_step.added") }} {{ ui.time_ago(p.added_at) }}</span>
-            <span class="sep" aria-hidden="true"></span>
-            {% if p.last_used_at %}
-            <span>{{ t("two_step.last_used") }} {{ ui.time_ago(p.last_used_at) }}</span>
-            {% else %}
-            <span>{{ t("two_step.never_used") }}</span>
-            {% endif %}
-          </span>
-        </span>
-        <div class="row-action row-actions">
-          <details class="rename">
-            <summary class="btn btn-ghost btn-sm" aria-label="{{ t("two_step.rename_label", name=p.name) }}">{{ ui.icon("pencil") }}<span>{{ t("two_step.rename") }}</span></summary>
-            <form method="post" action="{{ prefix }}/account/two-step/passkey/rename" class="rename-form">
-              {{ ui.hidden() }}
-              <input type="hidden" name="passkey" value="{{ p.id }}">
-              <label class="sr-only" for="rename-{{ loop.index }}">{{ t("field.passkey_name") }}</label>
-              <input class="input" id="rename-{{ loop.index }}" name="name" type="text" value="{{ p.name }}" maxlength="64" required autocomplete="off">
-              {{ ui.submit(t("action.save"), "btn-primary btn-sm") }}
-            </form>
-          </details>
-          <form method="post" action="{{ prefix }}/account/two-step/passkey/remove">
-            {{ ui.hidden() }}
-            <input type="hidden" name="passkey" value="{{ p.id }}">
-            <button type="submit" class="btn btn-danger btn-sm" aria-label="{{ t("two_step.passkey_remove_label", name=p.name) }}">{{ ui.spinner() }}<span>{{ t("two_step.remove") }}</span></button>
-          </form>
-        </div>
-      </li>
-      {% endfor %}
-    </ul>
+    <form method="post" action="{{ prefix }}/account/two-step/totp/remove">
+      {{ ui.hidden() }}
+      <button type="submit" class="btn btn-outline btn-sm" aria-label="{{ t("two_step.totp_remove_label") }}">{{ ui.spinner() }}<span>{{ t("two_step.remove") }}</span></button>
+    </form>
     {% else %}
-    <div class="empty">{{ ui.icon("fingerprint") }}<p>{{ t("two_step.passkey_empty") }}</p></div>
-    {% endif %}
-  </section>
-
-  <section class="section" aria-labelledby="codes-title">
-    <div class="section-head">
-      <div>
-        <h2 id="codes-title">{{ t("two_step.codes_title") }}</h2>
-        <p>{{ t("two_step.codes_lead") }}</p>
-      </div>
+    <div class="item-main">
+      <p class="item-title">{{ t("two_step.totp_off") }}</p>
+      <p class="item-text">{{ t("two_step.totp_off_lead") }}</p>
     </div>
-    <ul class="rows">
-      <li class="row">
-        {% if page.recovery_codes_left is not none %}
-        <span class="row-icon{% if page.recovery_codes_left <= 2 %} row-icon-danger{% endif %}">{{ ui.icon("life-buoy") }}</span>
-        <span class="row-main">
-          <span class="row-title">{{ t("two_step.codes_left.one" if page.recovery_codes_left == 1 else "two_step.codes_left.other", count=page.recovery_codes_left) }}</span>
-          <span class="row-meta">{{ t("two_step.codes_new_lead") }}</span>
-        </span>
-        <form method="post" action="{{ prefix }}/account/two-step/recovery-codes" class="row-action">
-          {{ ui.hidden() }}
-          {{ ui.submit(t("two_step.codes_new"), "btn-outline btn-sm", "refresh") }}
-        </form>
-        {% else %}
-        <span class="row-icon">{{ ui.icon("life-buoy") }}</span>
-        <span class="row-main">
-          <span class="row-title">{{ t("two_step.codes_none") }}</span>
-          <span class="row-meta">{{ t("two_step.codes_none_lead") }}</span>
-        </span>
-        {% endif %}
-      </li>
-    </ul>
-  </section>
-</div>
-<p class="aside-note">{{ ui.icon("info") }}<span>{% if page.required %}{{ t("two_step.note_required") }}{% else %}{{ t("two_step.note") }}{% endif %}</span></p>
+    <form method="post" action="{{ prefix }}/account/two-step/totp">
+      {{ ui.hidden() }}
+      {{ ui.submit(t("two_step.set_up"), "btn-primary btn-sm") }}
+    </form>
+    {% endif %}
+  </div>
+</section>
+
+<section class="section" aria-labelledby="passkeys-title">
+  <div class="section-bar">
+    <div class="section-head">
+      <h2 id="passkeys-title">{{ t("two_step.passkey_title") }}</h2>
+      <p>{{ t("two_step.passkey_lead") }}</p>
+    </div>
+    {% call ts.passkey_form("/account/two-step/passkey", "/account/two-step/passkey/options", "create", with_name=true) %}
+    {{ ui.submit(t("two_step.passkey_add"), "btn-primary btn-sm", "plus") }}
+    {% endcall %}
+  </div>
+  {% if page.passkeys %}
+  <div class="table-box">
+    <table class="table" aria-labelledby="passkeys-title">
+      <thead>
+        <tr>
+          <th scope="col">{{ t("table.name") }}</th>
+          <th scope="col" class="wide-only">{{ t("two_step.added") }}</th>
+          <th scope="col" class="wide-only">{{ t("two_step.last_used") }}</th>
+          <th scope="col"><span class="sr-only">{{ t("table.actions") }}</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in page.passkeys %}
+        <tr>
+          <td>
+            <div class="cell">
+              {{ ui.icon("fingerprint", "cell-icon") }}
+              <div class="cell-main">
+                <p class="cell-title"><span class="cell-name">{{ p.name }}</span>{% if p.synced %} <span class="tag">{{ t("two_step.synced") }}</span>{% endif %}</p>
+                <p class="cell-text narrow-only">
+                  <span>{{ t("two_step.added") }} {{ ui.time_ago(p.added_at) }}</span><span class="sep" aria-hidden="true"></span>
+                  {% if p.last_used_at %}<span>{{ t("two_step.last_used") }} {{ ui.time_ago(p.last_used_at) }}</span>{% else %}<span>{{ t("two_step.never_used") }}</span>{% endif %}
+                </p>
+              </div>
+            </div>
+          </td>
+          <td class="wide-only cell-muted">{{ ui.time_ago(p.added_at) }}</td>
+          <td class="wide-only cell-muted">{% if p.last_used_at %}{{ ui.time_ago(p.last_used_at) }}{% else %}{{ t("two_step.never_used") }}{% endif %}</td>
+          <td class="cell-action">
+            <button type="button" class="btn btn-ghost btn-more" popovertarget="passkey-menu-{{ loop.index }}" aria-label="{{ t("two_step.passkey_menu", name=p.name) }}">{{ ui.icon("ellipsis-vertical") }}</button>
+            <div class="menu row-menu" id="passkey-menu-{{ loop.index }}" popover>
+              <button type="button" class="menu-item" popovertarget="passkey-rename-{{ loop.index }}">{{ ui.icon("pencil") }}<span>{{ t("two_step.rename") }}</span></button>
+              <hr class="menu-line">
+              <form method="post" action="{{ prefix }}/account/two-step/passkey/remove">
+                {{ ui.hidden() }}
+                <input type="hidden" name="passkey" value="{{ p.id }}">
+                <button type="submit" class="menu-item menu-item-danger" aria-label="{{ t("two_step.passkey_remove_label", name=p.name) }}">{{ ui.icon("trash") }}<span>{{ t("two_step.remove") }}</span></button>
+              </form>
+            </div>
+            <div class="dialog" id="passkey-rename-{{ loop.index }}" popover role="dialog" aria-labelledby="passkey-rename-title-{{ loop.index }}">
+              <form method="post" action="{{ prefix }}/account/two-step/passkey/rename">
+                {{ ui.hidden() }}
+                <input type="hidden" name="passkey" value="{{ p.id }}">
+                <h2 class="dialog-title" id="passkey-rename-title-{{ loop.index }}">{{ t("two_step.rename_label", name=p.name) }}</h2>
+                <div class="field">
+                  <label for="rename-{{ loop.index }}">{{ t("field.passkey_name") }}</label>
+                  <input class="input" id="rename-{{ loop.index }}" name="name" type="text" value="{{ p.name }}" maxlength="64" required autocomplete="off">
+                </div>
+                <div class="dialog-foot">
+                  <button type="button" class="btn btn-outline" popovertarget="passkey-rename-{{ loop.index }}" popovertargetaction="hide">{{ t("action.cancel") }}</button>
+                  {{ ui.submit(t("action.save"), "btn-primary") }}
+                </div>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  {{ ui.empty("fingerprint", t("two_step.passkey_empty")) }}
+  {% endif %}
+</section>
+
+<section class="section" aria-labelledby="codes-title">
+  <div class="section-head">
+    <h2 id="codes-title">{{ t("two_step.codes_title") }}</h2>
+    <p>{{ t("two_step.codes_lead") }}</p>
+  </div>
+  <div class="item">
+    {% if page.recovery_codes_left is not none %}
+    <div class="item-main">
+      <p class="item-title{% if page.recovery_codes_left <= 2 %} text-danger{% endif %}">{{ t("two_step.codes_left.one" if page.recovery_codes_left == 1 else "two_step.codes_left.other", count=page.recovery_codes_left) }}</p>
+      <p class="item-text">{{ t("two_step.codes_new_lead") }}</p>
+    </div>
+    <form method="post" action="{{ prefix }}/account/two-step/recovery-codes">
+      {{ ui.hidden() }}
+      {{ ui.submit(t("two_step.codes_new"), "btn-outline btn-sm") }}
+    </form>
+    {% else %}
+    <div class="item-main">
+      <p class="item-title">{{ t("two_step.codes_none") }}</p>
+      <p class="item-text">{{ t("two_step.codes_none_lead") }}</p>
+    </div>
+    {% endif %}
+  </div>
+</section>
+<p class="note">{% if page.required %}{{ t("two_step.note_required") }}{% else %}{{ t("two_step.note") }}{% endif %}</p>
 {% endblock %}

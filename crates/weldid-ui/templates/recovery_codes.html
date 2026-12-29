@@ -14,18 +14,15 @@
   {{ ui.submit(t("codes.saved")) }}
 </form>
 {% endblock %}
+{% block crumbs %}<li>{{ ui.icon("chevron-right") }}<a href="{{ prefix }}/account/two-step">{{ t("two_step.title") }}</a></li>{% endblock %}
 {% block content %}
 <div class="page-head">
   <h1>{{ t("codes.title") }}</h1>
   <p>{{ t("codes.lead") }}</p>
 </div>
 {{ ui.notice(page.notice) }}
-<section class="section">
-  <div class="section-body">
-    {{ ts.recovery_codes_body(page) }}
-  </div>
-  <div class="section-foot">
-    <a class="btn btn-primary btn-sm" href="{{ prefix }}/account/two-step">{{ t("codes.saved") }}</a>
-  </div>
-</section>
+<div class="form">
+  {{ ts.recovery_codes_body(page) }}
+  <div class="form-foot"><a class="btn btn-primary btn-sm" href="{{ prefix }}/account/two-step">{{ t("codes.saved") }}</a></div>
+</div>
 {% endblock %}

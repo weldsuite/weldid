@@ -9,7 +9,7 @@ use weldid_core::locale::Locale;
 /// it, remembers the choice and renders the page in that language.
 pub const LANG_PARAM: &str = "lang";
 
-/// The locales offered in the footer, with their names in their own language.
+/// The locales offered in the account menu, with their names in their own language.
 const LANGUAGES: [(Locale, &str); 2] = [(Locale::En, "English"), (Locale::Nl, "Nederlands")];
 
 /// A path on this server: starts with one `/`, and has no backslash,
@@ -94,7 +94,7 @@ pub(crate) fn with_lang(path_and_query: &str, fallback: &str, code: &str) -> Str
     format!("{path}?{}", pairs.join("&"))
 }
 
-/// One footer language link.
+/// One language link of the account menu.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct LangLink {
     pub(crate) code: &'static str,

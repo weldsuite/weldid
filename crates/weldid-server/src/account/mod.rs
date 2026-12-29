@@ -37,6 +37,7 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use weldid_core::assessment::{Assessment, Requirement};
+use weldid_core::avatar::Avatar;
 use weldid_core::ids::{SessionId, UserId};
 use weldid_store::outbox::NewOutboxEvent;
 use weldid_ui::Page;
@@ -95,7 +96,9 @@ pub fn routes() -> Router<AppState> {
 }
 
 /// Renders an account page for the signed-in user (the session's CSRF
-/// token in the forms, the user's email in the header).
+/// token in the forms; the user's name, email and letter avatar in the
+/// account menu, always the letter: a picture of their own is on another
+/// host, which the CSP doesn't allow).
 pub fn show(
     state: &AppState,
     ctx: &RequestCtx,
@@ -103,11 +106,20 @@ pub fn show(
     status: StatusCode,
     page: Page,
 ) -> Response {
+    let user = &signed_in.user;
+    let avatar = Avatar::of(
+        user.id.as_str(),
+        user.given_name.as_deref(),
+        &user.name,
+        &user.email,
+    )
+    .map(|avatar| avatar.path());
     render_page(
         state,
         PageCtx::new(ctx)
             .session(&signed_in.session)
-            .user_email(&signed_in.user.email)
+            .user_email(&user.email)
+            .user_badge(&user.name, avatar.as_deref())
             .status(status),
         page,
     )
