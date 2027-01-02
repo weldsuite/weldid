@@ -14,6 +14,11 @@
 //!   rotating the cookie token and CSRF token. [`add_factor`]: a further
 //!   factor of the same user.
 //!
+//! On the platform issuer a browser can be signed in to several accounts
+//! (`middleware::accounts`): the session cookie names the one in use, and
+//! the accounts cookie holds the tokens of the others
+//! ([`BrowserSession::others`]).
+//!
 //! The issuer comes from the route: each issuer's routes carry an
 //! `Extension<Issuer>` ([`CurrentIssuer`]), never a path check.
 
@@ -24,7 +29,6 @@ use axum::response::{IntoResponse, Response};
 use http::HeaderMap;
 use http::header::{HeaderValue, SET_COOKIE, USER_AGENT};
 use http::request::Parts;
-use serde_json::json;
 use time::{Duration, OffsetDateTime};
 use weldid_core::Issuer;
 use weldid_core::assessment::{Assessment, Requirement, assess};
@@ -32,12 +36,11 @@ use weldid_core::crypto::{hash_token, new_token};
 use weldid_core::factor::{FactorKind, ProvenFactor};
 use weldid_core::ids::{SessionId, UserId};
 use weldid_store::StoreError;
-use weldid_store::audit::NewAuditEvent;
-use weldid_store::outbox::NewOutboxEvent;
 use weldid_store::sessions::{NewSession, Session, SessionBinding};
 use weldid_store::users::User;
 
 use crate::error::AppError;
+use crate::middleware::accounts::{self, Ending, OtherSession};
 use crate::middleware::client_ip::ClientIp;
 use crate::middleware::locale::cookie;
 use crate::ratelimit::Rule;
@@ -49,6 +52,11 @@ pub const ANONYMOUS_SESSION_LIFETIME: Duration = Duration::hours(1);
 pub const TOUCH_INTERVAL: Duration = Duration::minutes(1);
 /// The longest user agent stored.
 const MAX_USER_AGENT_CHARS: usize = 512;
+/// The most accounts one browser stays signed in to, the one in use
+/// included. Signing in to one more signs out the one added first.
+pub const MAX_ACCOUNTS: usize = 5;
+/// The length of a session token (256 bits, base64url).
+const TOKEN_CHARS: usize = 43;
 
 /// The issuer of the route (each issuer's router carries it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,16 +120,40 @@ pub async fn apply_response_cookies(
 /// A signed-in session's cookie lasts until its absolute expiry; an
 /// anonymous one until the browser closes.
 pub fn session_cookie(issuer: Issuer, token: &str, max_age: Option<Duration>) -> HeaderValue {
-    let mut value = format!(
-        "{}={token}; Path=/; Secure; HttpOnly; SameSite=Lax",
-        issuer.session_cookie()
-    );
+    host_cookie(issuer.session_cookie(), token, max_age)
+}
+
+/// A `__Host-` cookie with the attributes of [`session_cookie`].
+fn host_cookie(name: &str, value: &str, max_age: Option<Duration>) -> HeaderValue {
+    let mut value = format!("{name}={value}; Path=/; Secure; HttpOnly; SameSite=Lax");
     if let Some(max_age) = max_age {
         use std::fmt::Write as _;
         let _ = write!(value, "; Max-Age={}", max_age.whole_seconds().max(0));
     }
-    // The token is base64url and the name is fixed: always a valid value.
+    // Tokens are base64url and the name is fixed: always a valid value.
     HeaderValue::from_str(&value).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+/// The `Set-Cookie` value of the issuer's accounts cookie for these tokens;
+/// it clears the cookie when there are none. `None` on an issuer without one.
+pub fn accounts_cookie(
+    issuer: Issuer,
+    tokens: &[String],
+    max_age: Duration,
+) -> Option<HeaderValue> {
+    let max_age = if tokens.is_empty() {
+        Duration::ZERO
+    } else {
+        max_age
+    };
+    issuer
+        .accounts_cookie()
+        .map(|name| host_cookie(name, &tokens.join("."), Some(max_age)))
+}
+
+/// Whether the browser sent tokens of other sessions of the issuer.
+pub fn has_other_tokens(issuer: Issuer, headers: &HeaderMap) -> bool {
+    !other_tokens(issuer, headers).is_empty()
 }
 
 /// The issuer's session of this browser.
@@ -130,7 +162,13 @@ pub struct BrowserSession {
     pub issuer: Issuer,
     /// The row as loaded (or as this request changed it).
     pub row: Session,
-    cookies: ResponseCookies,
+    /// The cookie token of `row`, kept so the session can be set aside when
+    /// another account signs in. Never logged.
+    pub(super) token: String,
+    /// The cookie tokens of the browser's other sessions, oldest first, as
+    /// the browser sent them: not checked yet (`middleware::accounts`).
+    pub(super) others: Vec<String>,
+    pub(super) cookies: ResponseCookies,
 }
 
 impl std::fmt::Debug for BrowserSession {
@@ -165,8 +203,37 @@ impl BrowserSession {
         self.row.user_id.is_some()
     }
 
+    /// This browser with `row`, a new anonymous session, in the place of the
+    /// one it had; that one is set aside when `keep` (it is then still
+    /// signed in, and never this one's user's).
+    #[must_use]
+    pub fn replaced_by(&self, row: Session, keep: bool) -> BrowserSession {
+        let mut replaced = self.clone();
+        if keep {
+            replaced.others.push(self.token.clone());
+        }
+        // `row` has no cookie yet: `bind_user` gives it one.
+        replaced.token = String::new();
+        replaced.row = row;
+        replaced
+    }
+
+    /// Whether the browser holds other sessions of this issuer. They may
+    /// have ended since (`middleware::accounts::list` checks).
+    pub fn has_others(&self) -> bool {
+        !self.others.is_empty()
+    }
+
+    /// Sets the issuer's accounts cookie to `self.others` on this response,
+    /// or clears it when there are none.
+    pub(super) fn set_others_cookie(&self, max_age: Duration) {
+        if let Some(cookie) = accounts_cookie(self.issuer, &self.others, max_age) {
+            self.cookies.push(cookie);
+        }
+    }
+
     /// Sets the issuer's session cookie on this response.
-    fn set_cookie(&self, token: &str, max_age: Option<Duration>) {
+    pub(super) fn set_cookie(&self, token: &str, max_age: Option<Duration>) {
         self.cookies
             .push(session_cookie(self.issuer, token, max_age));
     }
@@ -179,6 +246,32 @@ fn user_agent(headers: &HeaderMap) -> Option<String> {
         .map(|value| value.chars().take(MAX_USER_AGENT_CHARS).collect())
 }
 
+/// The tokens in the issuer's accounts cookie: at most [`MAX_ACCOUNTS`] - 1
+/// well-formed ones, without the session in use.
+fn other_tokens(issuer: Issuer, headers: &HeaderMap) -> Vec<String> {
+    let Some(value) = issuer
+        .accounts_cookie()
+        .and_then(|name| cookie(headers, name))
+    else {
+        return Vec::new();
+    };
+    let in_use = cookie(headers, issuer.session_cookie()).unwrap_or_default();
+    let mut tokens: Vec<String> = Vec::new();
+    for token in value.split('.') {
+        let well_formed = token.len() == TOKEN_CHARS
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if well_formed && token != in_use && !tokens.iter().any(|known| known == token) {
+            tokens.push(token.to_owned());
+        }
+        if tokens.len() == MAX_ACCOUNTS - 1 {
+            break;
+        }
+    }
+    tokens
+}
+
 /// Loads the active session behind the issuer's cookie and records activity
 /// (at most once a [`TOUCH_INTERVAL`]).
 async fn load(
@@ -186,7 +279,7 @@ async fn load(
     issuer: Issuer,
     headers: &HeaderMap,
     now: OffsetDateTime,
-) -> Result<Option<Session>, AppError> {
+) -> Result<Option<(Session, String)>, AppError> {
     let Some(token) = cookie(headers, issuer.session_cookie()).filter(|t| !t.is_empty()) else {
         return Ok(None);
     };
@@ -220,7 +313,7 @@ async fn load(
         session.last_seen_at = now;
         session.idle_expires_at = idle_expires_at.min(session.absolute_expires_at);
     }
-    Ok(Some(session))
+    Ok(Some((session, token)))
 }
 
 /// A new anonymous session, rate-limited per client IP.
@@ -277,10 +370,13 @@ impl FromRequestParts<AppState> for BrowserSession {
         let issuer = issuer_of(parts)?;
         let cookies = response_cookies(parts)?;
         let now = state.now();
-        let session = if let Some(row) = load(state, issuer, &parts.headers, now).await? {
+        let others = other_tokens(issuer, &parts.headers);
+        let session = if let Some((row, token)) = load(state, issuer, &parts.headers, now).await? {
             BrowserSession {
                 issuer,
                 row,
+                token,
+                others,
                 cookies,
             }
         } else {
@@ -288,9 +384,11 @@ impl FromRequestParts<AppState> for BrowserSession {
             let session = BrowserSession {
                 issuer,
                 row,
+                token,
+                others,
                 cookies,
             };
-            session.set_cookie(&token, None);
+            session.set_cookie(&session.token, None);
             session
         };
         parts.extensions.insert(session.clone());
@@ -312,9 +410,11 @@ impl FromRequestParts<AppState> for OptionalBrowserSession {
         let issuer = issuer_of(parts)?;
         let cookies = response_cookies(parts)?;
         let found = load(state, issuer, &parts.headers, state.now()).await?;
-        let session = found.map(|row| BrowserSession {
+        let session = found.map(|(row, token)| BrowserSession {
             issuer,
             row,
+            token,
+            others: other_tokens(issuer, &parts.headers),
             cookies,
         });
         if let Some(session) = &session {
@@ -342,7 +442,10 @@ impl OptionalFromRequestParts<AppState> for BrowserSession {
 /// Binds `session` to `user`, who just proved the first factor `factor`
 /// (rules 3 and 5):
 ///
-/// - a session of another user is revoked and replaced by a new one (its
+/// - a session of another user never becomes this user's: it is revoked, or
+///   set aside when the browser is choosing an account
+///   (`accounts::keeps_account`), and the sign-in goes on in the user's own
+///   session in this browser when there is one, else in a new one (the
 ///   pending auth requests move along; factors never carry over);
 /// - the session's factors become `[factor]` (a fresh sign-in), `auth_time`
 ///   is now, and the expiries become those of a signed-in session;
@@ -391,6 +494,16 @@ pub async fn bind_user(
         idle_expires_at: now + state.config.sessions.idle(),
         absolute_expires_at: now + state.config.sessions.absolute(),
     };
+    let same_user = session.user_id() == Some(&user.id);
+    let replaced = session.user_id().filter(|other| **other != user.id);
+    let keeps = accounts::keeps_account(state, session, &user.id).await?;
+    // The browser's other sessions that are still signed in, and among them
+    // the user's own, which this sign-in renews.
+    let (own, mut others): (Vec<_>, Vec<_>) = accounts::others(state, session)
+        .await?
+        .into_iter()
+        .partition(|other| other.row.user_id.as_ref() == Some(&user.id));
+    let own = own.into_iter().next();
     let store = &state.store;
     let mut tx = store.begin().await?;
     // A password check read the account before this transaction: bind only
@@ -404,79 +517,89 @@ pub async fn bind_user(
     {
         return Err(AppError::expired());
     }
-    let target = match &session.row.user_id {
-        Some(other) if *other != user.id => {
-            store
-                .revoke_session(&mut *tx, issuer, session.id(), now)
-                .await?;
-            let replacement = store
-                .create_session(
-                    &mut *tx,
-                    issuer,
-                    &NewSession {
-                        id: SessionId::generate(),
-                        // Replaced by the binding below, in this transaction.
-                        token_hash: hash_token(&new_token()),
-                        csrf_token: new_token(),
-                        idle_expires_at: now + ANONYMOUS_SESSION_LIFETIME,
-                        absolute_expires_at: now + ANONYMOUS_SESSION_LIFETIME,
-                        ip: session.row.ip.clone(),
-                        user_agent: session.row.user_agent.clone(),
-                    },
+    let target = if same_user || (replaced.is_none() && own.is_none()) {
+        session.id().clone()
+    } else {
+        if replaced.is_some() {
+            if keeps {
+                others.push(OtherSession {
+                    row: session.row.clone(),
+                    token: session.token.clone(),
+                });
+            } else {
+                accounts::end(
+                    store,
+                    &mut tx,
+                    &session.row,
+                    &session.row,
+                    &Ending::revoked("another_user_signed_in"),
                     now,
                 )
                 .await?;
-            store
-                .move_pending_auth_requests(&mut *tx, issuer, session.id(), &replacement.id, now)
-                .await?;
-            // An outside identity waiting for this sign-in ("connect your
-            // account") moves along too.
-            store
-                .move_pending_federation_links(&mut *tx, issuer, session.id(), &replacement.id, now)
-                .await?;
-            store
-                .append_audit_event(
-                    &mut *tx,
-                    issuer,
-                    &NewAuditEvent {
-                        at: now,
-                        kind: "session_revoked".to_owned(),
-                        user_id: Some(other.clone()),
-                        session_id: Some(session.id().clone()),
-                        client_id: None,
-                        ip: session.row.ip.clone(),
-                        user_agent: session.row.user_agent.clone(),
-                        data: json!({ "reason": "another_user_signed_in" }),
-                    },
-                )
-                .await?;
-            store
-                .append_outbox_event(
-                    &mut *tx,
-                    issuer,
-                    &NewOutboxEvent {
-                        at: now,
-                        kind: "session.revoked".to_owned(),
-                        user_id: Some(other.clone()),
-                        data: json!({ "sessionId": session.id().as_str() }),
-                    },
-                )
-                .await?;
-            replacement.id
+            }
         }
-        _ => session.id().clone(),
+        let target = match own {
+            Some(own) => own.row.id,
+            None => {
+                store
+                    .create_session(
+                        &mut *tx,
+                        issuer,
+                        &NewSession {
+                            id: SessionId::generate(),
+                            // Replaced by the binding below, in this transaction.
+                            token_hash: hash_token(&new_token()),
+                            csrf_token: new_token(),
+                            idle_expires_at: now + ANONYMOUS_SESSION_LIFETIME,
+                            absolute_expires_at: now + ANONYMOUS_SESSION_LIFETIME,
+                            ip: session.row.ip.clone(),
+                            user_agent: session.row.user_agent.clone(),
+                        },
+                        now,
+                    )
+                    .await?
+                    .id
+            }
+        };
+        store
+            .move_pending_auth_requests(&mut *tx, issuer, session.id(), &target, now)
+            .await?;
+        // An outside identity waiting for this sign-in ("connect your
+        // account") moves along too.
+        store
+            .move_pending_federation_links(&mut *tx, issuer, session.id(), &target, now)
+            .await?;
+        target
     };
+    while others.len() >= MAX_ACCOUNTS {
+        let oldest = others.remove(0);
+        accounts::end(
+            store,
+            &mut tx,
+            &oldest.row,
+            &session.row,
+            &Ending::revoked("too_many_accounts"),
+            now,
+        )
+        .await?;
+    }
     let bound = store
         .bind_session_user_and_rotate(&mut *tx, issuer, &target, &binding, now)
         .await?
         .ok_or_else(AppError::expired)?;
     tx.commit().await.map_err(StoreError::from)?;
+    let max_age = bound.absolute_expires_at - now;
     let bound = BrowserSession {
         issuer,
         row: bound,
+        token,
+        others: others.into_iter().map(|other| other.token).collect(),
         cookies: session.cookies.clone(),
     };
-    bound.set_cookie(&token, Some(bound.row.absolute_expires_at - now));
+    bound.set_cookie(&bound.token, Some(max_age));
+    if bound.has_others() || session.has_others() {
+        bound.set_others_cookie(state.config.sessions.absolute());
+    }
     Ok(bound)
 }
 
@@ -573,7 +696,13 @@ impl FromRequestParts<AppState> for SignedIn {
                 .await
                 .map_err(IntoResponse::into_response)?;
         let issuer = session.issuer;
-        let login = || crate::signin::complete::redirect_to_step(issuer, "/login", None);
+        // Signed out of the account in use, but not of the others: choose one.
+        let path = if session.has_others() && !session.is_signed_in() {
+            crate::signin::accounts::ACCOUNTS_PATH
+        } else {
+            "/login"
+        };
+        let login = || crate::signin::complete::redirect_to_step(issuer, path, None);
         let Some(user_id) = session.user_id() else {
             return Err(login());
         };

@@ -32,6 +32,7 @@ fn common() -> Common<'static> {
         user_email: Some("sanne@acme.nl"),
         user_name: Some("Sanne de Vries"),
         user_avatar: Some("/avatars/v1/5-53.svg"),
+        other_accounts: false,
     }
 }
 
@@ -231,6 +232,7 @@ fn every_page_renders_in_every_locale() {
         "forgot",
         "reset",
         "check_email",
+        "accounts",
         "logout_confirm",
         "error",
         "account_overview",

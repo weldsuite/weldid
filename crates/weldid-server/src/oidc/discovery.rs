@@ -84,7 +84,7 @@ pub fn document(state: &AppState, issuer: Issuer) -> Value {
         "claims_supported": claims,
         "claim_types_supported": ["normal"],
         "acr_values_supported": ["1", "mfa"],
-        "prompt_values_supported": ["none", "login", "create", "consent"],
+        "prompt_values_supported": ["none", "login", "select_account", "create", "consent"],
         "display_values_supported": ["page"],
         "ui_locales_supported": ["en", "nl"],
         "claims_parameter_supported": false,

@@ -105,6 +105,8 @@ const ISSUER_ROUTES: &[(&str, &str, Needs)] = &[
     ("POST", "/reset/resend", Session),
     ("GET", "/recover", Session),
     ("POST", "/recover", Session),
+    ("GET", "/accounts", Session),
+    ("POST", "/accounts", Session),
     ("GET", "/logout", Session),
     ("POST", "/logout", Session),
     ("GET", "/consent", Session),

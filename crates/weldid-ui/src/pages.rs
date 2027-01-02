@@ -225,10 +225,34 @@ pub struct HiddenField {
     pub value: String,
 }
 
+/// One account of the accounts page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AccountItem {
+    /// Its session in this browser, posted as `account`.
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    /// The letter avatar's path on this origin.
+    pub avatar: Option<String>,
+    /// The one in use.
+    pub current: bool,
+}
+
+/// `P/accounts`: the accounts this browser is signed in to. With an auth
+/// request, which one to continue with; "use another account" shows then.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Accounts {
+    pub accounts: Vec<AccountItem>,
+    pub errors: Errors,
+}
+
 /// `P/logout`: confirm signing out (a POST, never a GET side effect).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct LogoutConfirm {
     pub email: Option<String>,
+    /// How many accounts it signs out of; with more than one the page says so
+    /// instead of naming `email`.
+    pub accounts: usize,
     /// Posted back with the confirmation (e.g. the logout request id).
     pub hidden: Vec<HiddenField>,
     /// "Stay signed in": a local path or an http(s) URL. Defaults to the
@@ -445,6 +469,7 @@ pub enum Page {
     Forgot(Forgot),
     Reset(Reset),
     CheckEmail(CheckEmail),
+    Accounts(Accounts),
     LogoutConfirm(LogoutConfirm),
     Error(ErrorPage),
     AccountOverview(AccountOverview),
@@ -482,6 +507,7 @@ impl Page {
             Page::Forgot(_) => "forgot",
             Page::Reset(_) => "reset",
             Page::CheckEmail(_) => "check_email",
+            Page::Accounts(_) => "accounts",
             Page::LogoutConfirm(_) => "logout_confirm",
             Page::Error(_) => "error",
             Page::AccountOverview(_) => "account_overview",
@@ -559,6 +585,7 @@ impl Page {
             Page::TotpSetup(page) => Some(&page.errors),
             Page::AccountTwoStep(page) => Some(&page.errors),
             Page::AccountApps(page) => Some(&page.errors),
+            Page::Accounts(page) => Some(&page.errors),
             Page::CheckEmail(_)
             | Page::Consent(_)
             | Page::LogoutConfirm(_)

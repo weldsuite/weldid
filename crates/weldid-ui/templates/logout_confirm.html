@@ -5,7 +5,9 @@
 <div class="status-icon">{{ ui.icon("log-out") }}</div>
 <div class="card-head">
   <h1>{{ t("logout.title") }}</h1>
-  {% if page.email %}
+  {% if page.accounts > 1 %}
+  <p class="lead">{{ t("logout.lead_all", count=page.accounts) }}</p>
+  {% elif page.email %}
   <p class="lead">{{ tb("logout.lead_email", email=page.email) }}</p>
   {% else %}
   <p class="lead">{{ t("logout.lead") }}</p>

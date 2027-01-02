@@ -2186,6 +2186,25 @@ label {
   margin-top: 24px;
 }
 
+/* One of the browser's accounts: use it, or sign out of it. */
+.account-choice {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.account-choice > form:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-choice .list-title,
+.account-choice .list-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* —— Consent ————————————————————————————————————————————————————————— */
 
 /* An app's initials: no logo is ever fetched (and the CSP allows none). */

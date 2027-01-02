@@ -642,8 +642,6 @@ pub async fn recover(
             tracing::error!("new addresses: a used recovery code was not replaced");
             None
         });
-    let mut fresh_session = session.clone();
-    fresh_session.row = fresh;
     let user = state
         .store
         .find_user_by_id(issuer, &user.id)
@@ -652,7 +650,7 @@ pub async fn recover(
     signed_in(
         &state,
         &ctx,
-        &fresh_session,
+        &fresh,
         &user,
         ar.as_ref().map(|ar| &ar.id),
         next,

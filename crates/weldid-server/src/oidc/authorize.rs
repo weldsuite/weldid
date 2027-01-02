@@ -55,6 +55,7 @@ use weldid_store::auth_requests::{AuthRequest, NewAuthRequest};
 
 use crate::clients::Client;
 use crate::error::{AppError, OAuthCode};
+use crate::middleware::accounts::{self, Named};
 use crate::middleware::client_ip::ClientIp;
 use crate::middleware::session::{
     BrowserSession, OptionalBrowserSession, assess_session, issuer_of,
@@ -62,6 +63,7 @@ use crate::middleware::session::{
 use crate::oidc::complete::{SatisfiedInfo, error_location, issue_authorization_code, see_other};
 use crate::oidc::params::{Params, is_form};
 use crate::ratelimit::Rule;
+use crate::signin::accounts::ACCOUNTS_PATH;
 use crate::signin::complete::{LOGIN_PATH, next_step, redirect_to_step, requirement_for};
 use crate::state::AppState;
 use crate::tokens::verify_id_token_hint;
@@ -89,12 +91,11 @@ struct Prompt {
     login: bool,
     create: bool,
     consent: bool,
+    select_account: bool,
 }
 
 impl Prompt {
-    /// Space-separated values; `select_account` asks to choose an account,
-    /// which here means signing in again (`login`). Unknown values, and
-    /// `none` with anything else, are refused.
+    /// Space-separated values. Unknown values, and `none` with anything else, are refused.
     fn parse(value: Option<&str>) -> Option<Prompt> {
         let mut prompt = Prompt::default();
         let Some(value) = value else {
@@ -103,13 +104,15 @@ impl Prompt {
         for item in value.split(' ').filter(|item| !item.is_empty()) {
             match item {
                 "none" => prompt.none = true,
-                "login" | "select_account" => prompt.login = true,
+                "login" => prompt.login = true,
+                "select_account" => prompt.select_account = true,
                 "create" => prompt.create = true,
                 "consent" => prompt.consent = true,
                 _ => return None,
             }
         }
-        if prompt.none && (prompt.login || prompt.create || prompt.consent) {
+        if prompt.none && (prompt.login || prompt.create || prompt.consent || prompt.select_account)
+        {
             return None;
         }
         Some(prompt)
@@ -122,6 +125,7 @@ impl Prompt {
             (self.login, "login"),
             (self.create, "create"),
             (self.consent, "consent"),
+            (self.select_account, "select_account"),
         ]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -435,7 +439,12 @@ async fn handle(
     redirect_uri: &str,
 ) -> Result<Response, Refusal> {
     let request = validate(state, issuer, params, client).await?;
-    let prompt = request.prompt;
+    let mut prompt = request.prompt;
+    // One account per browser on the staff issuer: choosing one means
+    // signing in again.
+    if prompt.select_account && issuer.accounts_cookie().is_none() {
+        prompt.login = true;
+    }
 
     // prompt=none never creates a session: a browser without one simply
     // isn't signed in.
@@ -452,6 +461,14 @@ async fn handle(
     } else {
         BrowserSession::from_request_parts(parts, state).await?
     };
+    // A request that names one of the accounts of this browser is for that
+    // one, not for the one used last.
+    let named = Named {
+        user_id: request.hint_sub.as_deref(),
+        email: request.login_hint.as_deref(),
+    };
+    let names_account = named.user_id.is_some() || named.email.is_some();
+    let session = accounts::use_named(state, session, named).await?;
 
     let now = state.now();
     let auth_request = state
@@ -489,6 +506,21 @@ async fn handle(
             LOGIN_PATH
         };
         return Ok(redirect_to_step(issuer, path, Some(&auth_request.id)));
+    }
+    // Choose an account: asked for, or signed out of the one in use while
+    // others are still signed in. `prompt=login` goes on to sign in.
+    let choose = prompt.select_account || (!session.is_signed_in() && !names_account);
+    if choose
+        && !prompt.none
+        && !prompt.login
+        && (session.is_signed_in() || session.has_others())
+        && !accounts::list(state, &session).await?.is_empty()
+    {
+        return Ok(redirect_to_step(
+            issuer,
+            ACCOUNTS_PATH,
+            Some(&auth_request.id),
+        ));
     }
     decide(
         state,
@@ -588,7 +620,10 @@ mod tests {
         let login = Prompt::parse(Some("login consent")).unwrap();
         assert!(login.login && login.consent && !login.none);
         assert_eq!(login.stored().as_deref(), Some("login consent"));
-        assert!(Prompt::parse(Some("select_account")).unwrap().login);
+        let select = Prompt::parse(Some("select_account")).unwrap();
+        assert!(select.select_account && !select.login);
+        assert_eq!(select.stored().as_deref(), Some("select_account"));
+        assert_eq!(Prompt::parse(Some("none select_account")), None);
         assert!(Prompt::parse(Some("none")).unwrap().none);
         assert_eq!(Prompt::parse(Some("none login")), None);
         assert_eq!(Prompt::parse(Some("none create")), None);

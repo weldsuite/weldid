@@ -7,6 +7,7 @@
 //! [`locale`], the full path), the response-cookie slot of [`session`], the
 //! error-page renderer, then the routes.
 
+pub mod accounts;
 pub mod client_ip;
 pub mod csrf;
 pub mod headers;
