@@ -85,7 +85,7 @@ async fn ask(two: &mut Two, prompt: &str) -> String {
 
 /// Signs in with a password in the middle of the auth request `ar`, from
 /// `P/login?ar=`; returns where that leads.
-async fn password_for(browser: &mut TestClient, login: &str, email: &str) -> String {
+async fn sign_in_as(browser: &mut TestClient, login: &str, email: &str) -> String {
     let page = browser.get(login).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.text());
     let ar = page.form_field("ar").unwrap_or_default();
@@ -116,7 +116,7 @@ async fn add_bob(two: &mut Two) -> Value {
     let chooser = chooser.location().unwrap().to_owned();
     assert!(chooser.starts_with("/accounts?ar=ar_"), "{chooser}");
     let login = chooser.replace("/accounts", "/login");
-    let back = password_for(&mut two.browser, &login, "bob@example.com").await;
+    let back = sign_in_as(&mut two.browser, &login, "bob@example.com").await;
     assert!(back.starts_with(SPA_REDIRECT), "{back}");
     exchange(&two.app, &back, &verifier).await
 }
@@ -176,7 +176,7 @@ async fn adding_an_account_keeps_the_first_and_its_refresh_token() {
 async fn signing_in_as_someone_else_without_choosing_ends_the_first() {
     let mut two = two().await;
     let login = ask(&mut two, "login").await;
-    password_for(&mut two.browser, &login, "bob@example.com").await;
+    sign_in_as(&mut two.browser, &login, "bob@example.com").await;
     assert!(!is_active(&two.app, &two.ada_session).await);
     assert_eq!(two.browser.cookie(ACCOUNTS), None);
 }
@@ -186,7 +186,7 @@ async fn login_with_select_account_asks_to_sign_in_and_keeps_the_first() {
     let mut two = two().await;
     let login = ask(&mut two, "login select_account").await;
     assert!(login.starts_with("/login?ar="), "{login}");
-    password_for(&mut two.browser, &login, "bob@example.com").await;
+    sign_in_as(&mut two.browser, &login, "bob@example.com").await;
     assert!(is_active(&two.app, &two.ada_session).await);
 }
 
@@ -319,7 +319,7 @@ async fn signing_in_again_renews_the_accounts_own_session() {
     let mut two = two().await;
     add_bob(&mut two).await;
     let login = ask(&mut two, "login select_account").await;
-    password_for(&mut two.browser, &login, "ada@example.com").await;
+    sign_in_as(&mut two.browser, &login, "ada@example.com").await;
     let token = two.browser.cookie(COOKIE).unwrap();
     let now_used = two
         .app
@@ -529,7 +529,7 @@ async fn at_most_five_accounts() {
         let email = format!("{name}@example.com");
         two.app.create_user(P, &email, TestApp::PASSWORD).await;
         let login = ask(&mut two, "login select_account").await;
-        password_for(&mut two.browser, &login, &email).await;
+        sign_in_as(&mut two.browser, &login, &email).await;
     }
     let page = two.browser.get("/accounts").await.text();
     assert_eq!(page.matches("class=\"account-choice\"").count(), 5);
