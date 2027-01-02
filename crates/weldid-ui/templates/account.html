@@ -55,6 +55,9 @@
         {% endfor %}
       </ul>
       <hr class="menu-line">
+      {% if other_accounts %}
+      <a class="menu-item" href="{{ prefix }}/accounts">{{ ui.icon("user") }}<span>{{ t("account.switch") }}</span></a>
+      {% endif %}
       <form method="post" action="{{ prefix }}/logout">
         {{ ui.hidden() }}
         <button type="submit" class="menu-item">{{ ui.icon("log-out") }}<span>{{ t("account.sign_out") }}</span></button>

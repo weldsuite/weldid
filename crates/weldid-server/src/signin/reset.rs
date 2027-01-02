@@ -23,7 +23,7 @@ use weldid_store::StoreError;
 use weldid_store::codes::CodeCheck;
 use weldid_store::flows::FlowKind;
 use weldid_store::outbox::NewOutboxEvent;
-use weldid_store::sessions::{NewSession, Session};
+use weldid_store::sessions::NewSession;
 use weldid_store::users::User;
 use weldid_ui::{Errors, Forgot, Page, Reset};
 
@@ -37,6 +37,7 @@ use super::{
 };
 use crate::audit::Audit;
 use crate::error::AppError;
+use crate::middleware::accounts;
 use crate::middleware::csrf::CsrfForm;
 use crate::middleware::locale::query_param;
 use crate::middleware::session::{ANONYMOUS_SESSION_LIFETIME, BrowserSession, bind_user};
@@ -350,9 +351,7 @@ pub async fn submit(
         AuthEmail::PasswordChanged { when: now },
         email_locale(Some(&user), &ctx),
     );
-    let mut fresh_session = session.clone();
-    fresh_session.row = fresh;
-    let bound = bind_user(&state, &fresh_session, &user, FactorKind::EmailCode).await?;
+    let bound = bind_user(&state, &fresh, &user, FactorKind::EmailCode).await?;
     after_bind(
         &state,
         &ctx,
@@ -366,18 +365,20 @@ pub async fn submit(
 
 /// In one transaction: the new password, every session and refresh token
 /// of the account revoked, this browser's session replaced by a fresh one
-/// (its pending sign-in moves along), the audit and outbox events. Returns
-/// the fresh (anonymous) session.
+/// (its pending sign-in moves along; another account's is set aside when
+/// the browser is choosing an account), the audit and outbox events.
+/// Returns the fresh (anonymous) session.
 pub(super) async fn replace_password(
     state: &AppState,
     ctx: &RequestCtx,
     session: &BrowserSession,
     user: &User,
     password_hash: &str,
-) -> Result<Session, AppError> {
+) -> Result<BrowserSession, AppError> {
     let issuer = session.issuer;
     let now = state.now();
     let store = &state.store;
+    let keep = accounts::keeps_account(state, session, &user.id).await?;
     let mut tx = store.begin().await?;
     if !store
         .set_user_password(&mut *tx, issuer, &user.id, Some(password_hash), now)
@@ -389,7 +390,8 @@ pub(super) async fn replace_password(
         .revoke_user_sessions(&mut *tx, issuer, &user.id, None, now)
         .await?;
     let mut revoked_others: Vec<(weldid_core::ids::UserId, SessionId)> = Vec::new();
-    if !revoked.contains(session.id())
+    if !keep
+        && !revoked.contains(session.id())
         && store
             .revoke_session(&mut *tx, issuer, session.id(), now)
             .await?
@@ -451,7 +453,7 @@ pub(super) async fn replace_password(
             .await?;
     }
     tx.commit().await.map_err(StoreError::from)?;
-    Ok(fresh)
+    Ok(session.replaced_by(fresh, keep))
 }
 
 /// `POST P/reset/resend`.

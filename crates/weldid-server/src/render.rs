@@ -216,6 +216,7 @@ pub fn render_page(state: &AppState, ctx: PageCtx<'_>, page: Page) -> Response {
         user_email: ctx.user_email,
         user_name: ctx.user_name,
         user_avatar: ctx.user_avatar,
+        other_accounts: ctx.session.is_some_and(BrowserSession::has_others),
     };
     // A form that starts a social sign-in ends in a redirect to the
     // provider, which `form-action` must allow. Only the Linked accounts
@@ -305,6 +306,7 @@ pub async fn render_error_pages(
         user_email: None,
         user_name: None,
         user_avatar: None,
+        other_accounts: false,
     };
     let status = response.status();
     let mut rendered = match state.ui.render(page, locale, &common) {

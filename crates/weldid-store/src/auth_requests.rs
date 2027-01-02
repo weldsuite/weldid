@@ -247,10 +247,31 @@ impl Store {
         Ok(done)
     }
 
+    /// Whether `session_id` has a pending request that asks to choose an
+    /// account (`prompt` has `select_account`).
+    pub async fn is_choosing_account(
+        &self,
+        issuer: Issuer,
+        session_id: &SessionId,
+        now: OffsetDateTime,
+    ) -> Result<bool> {
+        let choosing = sqlx::query_scalar::<_, bool>(
+            "select exists (select 1 from auth_requests
+                 where issuer = $1 and session_id = $2 and completed_at is null and expires_at > $3
+                     and 'select_account' = any (string_to_array(prompt, ' ')))",
+        )
+        .bind(issuer.as_str())
+        .bind(session_id.as_str())
+        .bind(now)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(choosing)
+    }
+
     /// Moves the pending requests of session `from` to session `to`, both of
-    /// this issuer. Used when a browser signs in as another user: its old
-    /// session is revoked and replaced, and the sign-in it was in the middle
-    /// of belongs to the replacement (the same browser). Returns how many
+    /// this issuer. Used when a browser signs in as another user or switches to
+    /// another of its accounts: the sign-in it was in the middle of belongs
+    /// to the session it uses from then on (the same browser). Returns how many
     /// moved.
     pub async fn move_pending_auth_requests<'e>(
         &self,

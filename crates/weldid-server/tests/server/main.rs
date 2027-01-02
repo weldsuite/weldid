@@ -10,6 +10,7 @@
 )]
 
 mod account_pages;
+mod accounts;
 mod admin_api;
 mod advisories;
 mod avatars;

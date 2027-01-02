@@ -29,6 +29,7 @@
 //! | `verify_email` | verify / resend | `P/verify`, `P/verify/resend` | `flow`, `code` |
 //! | `forgot` | send code | `P/forgot` | `email` |
 //! | `reset` | reset / resend | `P/reset`, `P/reset/resend` | `flow`, `code`, `password` |
+//! | `accounts` | use / sign out of an account | `P/accounts` | `account` (`ar`, `action=sign_out`) |
 //! | `logout_confirm`, account header | sign out | `P/logout` | `LogoutConfirm::hidden` |
 //! | `account_overview` | name | `P/account/profile` | `given_name`, `family_name` |
 //! | `account_overview` | email | `P/account/email` | `new_email` |
@@ -90,10 +91,10 @@ pub use apps::{AccountApps, ConnectedApp, Consent, ConsentScope};
 pub use assets::Asset;
 pub use links::LANG_PARAM;
 pub use pages::{
-    AccountEmailVerify, AccountOverview, AccountPassword, AccountSecurity, AccountSessions,
-    AddressCode, CheckEmail, ErrorAction, ErrorPage, Errors, FieldError, Forgot, HiddenField,
-    LoginCode, LoginEmail, LoginMethods, LoginSso, LogoutConfirm, NewAddress, NewAddressPassword,
-    Page, Recover, Reset, SecurityEvent, SessionItem, Signup, VerifyEmail,
+    AccountEmailVerify, AccountItem, AccountOverview, AccountPassword, AccountSecurity,
+    AccountSessions, Accounts, AddressCode, CheckEmail, ErrorAction, ErrorPage, Errors, FieldError,
+    Forgot, HiddenField, LoginCode, LoginEmail, LoginMethods, LoginSso, LogoutConfirm, NewAddress,
+    NewAddressPassword, Page, Recover, Reset, SecurityEvent, SessionItem, Signup, VerifyEmail,
 };
 pub use pages::{
     AccountLinked, FederationConnect, FederationError, FederationVerify, LinkedIdentityItem,
@@ -176,6 +177,9 @@ pub struct Common<'a> {
     /// Their letter avatar's path on this origin
     /// (`weldid_core::avatar::Avatar::path`). The CSP allows no other host.
     pub user_avatar: Option<&'a str>,
+    /// This browser is signed in to other accounts too: the account menu
+    /// links to them.
+    pub other_accounts: bool,
 }
 
 /// The page renderer. Build once at start; cheap to share.
@@ -248,6 +252,7 @@ pub(crate) const TEMPLATES: &[(&str, &str)] = &[
         "check_email.html",
         include_str!("../templates/check_email.html"),
     ),
+    ("accounts.html", include_str!("../templates/accounts.html")),
     (
         "logout_confirm.html",
         include_str!("../templates/logout_confirm.html"),
@@ -368,6 +373,7 @@ struct RenderContext<'a> {
     user_email: Option<&'a str>,
     user_name: Option<&'a str>,
     user_avatar: Option<&'a str>,
+    other_accounts: bool,
     staff: bool,
     focus: Option<String>,
     section: Option<&'static str>,
@@ -489,6 +495,7 @@ impl Ui {
             user_avatar: common
                 .user_avatar
                 .filter(|path| path.starts_with(weldid_core::avatar::PATH_PREFIX)),
+            other_accounts: common.other_accounts,
             staff: prefix == weldid_core::Issuer::Staff.path_prefix(),
             focus: page.focus(),
             section: page.section(),

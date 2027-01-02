@@ -11,10 +11,11 @@ mod two_step;
 use weldid_core::locale::Locale;
 
 use crate::{
-    AccountEmailVerify, AccountOverview, AccountPassword, AccountSecurity, AccountSessions,
-    AddressCode, Branding, CheckEmail, Common, ErrorAction, ErrorPage, Errors, Forgot, HiddenField,
-    LoginCode, LoginEmail, LoginMethods, LogoutConfirm, NewAddress, NewAddressPassword, Page,
-    Recover, Reset, Result, SecurityEvent, SessionItem, Signup, Ui, VerifyEmail,
+    AccountEmailVerify, AccountItem, AccountOverview, AccountPassword, AccountSecurity,
+    AccountSessions, Accounts, AddressCode, Branding, CheckEmail, Common, ErrorAction, ErrorPage,
+    Errors, Forgot, HiddenField, LoginCode, LoginEmail, LoginMethods, LogoutConfirm, NewAddress,
+    NewAddressPassword, Page, Recover, Reset, Result, SecurityEvent, SessionItem, Signup, Ui,
+    VerifyEmail,
 };
 
 /// 2026-11-16 13:20 UTC; relative times are measured from here.
@@ -45,6 +46,7 @@ fn sign_in(path: &'static str) -> Common<'static> {
         user_email: None,
         user_name: None,
         user_avatar: None,
+        other_accounts: false,
     }
 }
 
@@ -60,6 +62,7 @@ fn account(path: &'static str) -> Common<'static> {
         user_email: Some("sanne@acme.nl"),
         user_name: Some("Sanne de Vries"),
         user_avatar: Some("/avatars/v1/5-53.svg"),
+        other_accounts: true,
     }
 }
 
@@ -390,9 +393,33 @@ fn base_samples() -> Vec<Sample> {
             sign_in("/forgot"),
         ),
         sample(
+            "accounts",
+            Page::Accounts(Accounts {
+                accounts: vec![
+                    AccountItem {
+                        id: "ses_01JD7Q4V9Z8K3M2N6P5R4S3T2W".to_owned(),
+                        name: "Anna de Vries".to_owned(),
+                        email: email.clone(),
+                        avatar: Some("/avatars/v1/5-53.svg".to_owned()),
+                        current: true,
+                    },
+                    AccountItem {
+                        id: "ses_01JD7Q4V9Z8K3M2N6P5R4S3T2X".to_owned(),
+                        name: "Anna de Vries".to_owned(),
+                        email: "anna@example.org".to_owned(),
+                        avatar: None,
+                        current: false,
+                    },
+                ],
+                errors: Errors::none(),
+            }),
+            sign_in("/accounts?ar=ar_01JD7Q4V9Z8K3M2N6P5R4S3T2W"),
+        ),
+        sample(
             "logout_confirm",
             Page::LogoutConfirm(LogoutConfirm {
                 email: Some(email.clone()),
+                accounts: 1,
                 hidden: vec![HiddenField {
                     name: "logout_request".to_owned(),
                     value: "lr_01JD7Q".to_owned(),

@@ -38,6 +38,16 @@ impl Issuer {
         }
     }
 
+    /// Name of the cookie that holds the browser's other signed-in sessions
+    /// of this issuer (several accounts in one browser). Staff has none: a
+    /// browser is signed in to one staff account at a time.
+    pub fn accounts_cookie(self) -> Option<&'static str> {
+        match self {
+            Issuer::Platform => Some("__Host-weldid_accounts"),
+            Issuer::Staff => None,
+        }
+    }
+
     /// The issuer URL (`iss`) for a public URL without a trailing slash.
     pub fn url(self, public_url: &str) -> String {
         format!("{public_url}{}", self.path_prefix())

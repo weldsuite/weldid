@@ -1,0 +1,45 @@
+{% extends "auth.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ t("accounts.title" if ar else "accounts.title_manage") }}{% endblock %}
+{% block card %}
+<div class="card-head">
+  <h1>{{ t("accounts.title" if ar else "accounts.title_manage") }}</h1>
+  {% if client_name %}
+  <p class="lead">{{ tb("accounts.lead_client", client=client_name) }}</p>
+  {% else %}
+  <p class="lead">{{ t("accounts.lead") }}</p>
+  {% endif %}
+</div>
+{{ ui.errors(page.errors) }}
+<div class="choices">
+  {% for a in page.accounts %}
+  <div class="account-choice">
+    <form method="post" action="{{ prefix }}/accounts">
+      {{ ui.hidden(with_ar=true) }}
+      <input type="hidden" name="account" value="{{ a.id }}">
+      <button type="submit" class="choice">
+        {% if a.avatar %}
+        <img class="avatar" src="{{ a.avatar }}" alt="" width="28" height="28">
+        {% else %}
+        <span class="avatar" aria-hidden="true">{{ (a.name or a.email)[:1]|upper }}</span>
+        {% endif %}
+        <span class="list-main">
+          <span class="list-title">{{ a.name or a.email }}</span>
+          <span class="list-text">{{ a.email }}</span>
+        </span>
+        {{ ui.spinner() }}{{ ui.icon("chevron-right", "list-chevron") }}
+      </button>
+    </form>
+    <form method="post" action="{{ prefix }}/accounts">
+      {{ ui.hidden(with_ar=true) }}
+      <input type="hidden" name="account" value="{{ a.id }}">
+      <input type="hidden" name="action" value="sign_out">
+      <button type="submit" class="btn btn-ghost btn-icon" aria-label="{{ t("accounts.sign_out", email=a.email) }}" title="{{ t("accounts.sign_out", email=a.email) }}">{{ ui.spinner() }}{{ ui.icon("log-out") }}</button>
+    </form>
+  </div>
+  {% endfor %}
+  {% if ar %}
+  <a class="btn btn-outline btn-block" href="{{ href("/login") }}">{{ ui.icon("plus") }}<span>{{ t("accounts.other") }}</span></a>
+  {% endif %}
+</div>
+{% endblock %}

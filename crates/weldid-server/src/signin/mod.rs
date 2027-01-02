@@ -28,6 +28,7 @@
 //! in the background ([`send_email`]), so a response never waits for the
 //! mail relay only when an account exists.
 
+pub mod accounts;
 pub mod complete;
 pub mod consent;
 pub mod federation;
@@ -120,6 +121,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/recover",
             get(new_address::recover_page).post(new_address::recover),
+        )
+        .route(
+            accounts::ACCOUNTS_PATH,
+            get(accounts::page).post(accounts::submit),
         )
         .route("/logout", get(logout::page).post(logout::submit))
         .route(

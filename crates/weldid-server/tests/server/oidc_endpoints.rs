@@ -542,7 +542,7 @@ async fn discovery_lists_only_supported_features() {
     assert_eq!(doc["code_challenge_methods_supported"], json!(["S256"]));
     assert_eq!(
         doc["prompt_values_supported"],
-        json!(["none", "login", "create", "consent"])
+        json!(["none", "login", "select_account", "create", "consent"])
     );
     assert_eq!(doc["ui_locales_supported"], json!(["en", "nl"]));
     assert_eq!(
