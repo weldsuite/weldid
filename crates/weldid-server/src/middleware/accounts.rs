@@ -12,13 +12,16 @@
 //! - [`keeps_account`]: whether signing in as someone else sets the session
 //!   in use aside (the browser is choosing an account) or revokes it.
 //! - [`switch_to`]: use another of them.
+//! - [`use_named`] and [`open_named`]: use the one a request names.
 //! - [`sign_out`]: sign out of one of them; [`end`]: revoke a session.
 
+use http::request::Parts;
 use serde_json::json;
 use time::OffsetDateTime;
 use weldid_core::crypto::{hash_token, new_token};
 use weldid_core::email::NormalizedEmail;
 use weldid_core::ids::{SessionId, UserId};
+use weldid_core::issuer::Issuer;
 use weldid_store::audit::NewAuditEvent;
 use weldid_store::outbox::NewOutboxEvent;
 use weldid_store::sessions::{NewSession, Session};
@@ -26,7 +29,10 @@ use weldid_store::users::{User, UserStatus};
 use weldid_store::{PgConnection, Store, StoreError};
 
 use crate::error::AppError;
-use crate::middleware::session::{ANONYMOUS_SESSION_LIFETIME, BrowserSession};
+use crate::middleware::session::{
+    ANONYMOUS_SESSION_LIFETIME, BrowserSession, issuer_of, other_tokens, response_cookies,
+};
+use crate::render::RequestCtx;
 use crate::state::AppState;
 
 /// A signed-in session of this browser that isn't the one in use.
@@ -66,18 +72,29 @@ pub async fn others(
     state: &AppState,
     session: &BrowserSession,
 ) -> Result<Vec<OtherSession>, AppError> {
+    signed_in(state, session.issuer, &session.others, session.user_id()).await
+}
+
+/// The sessions behind `tokens` that are active and signed in, one per user
+/// and none of `in_use`.
+async fn signed_in(
+    state: &AppState,
+    issuer: Issuer,
+    tokens: &[String],
+    in_use: Option<&UserId>,
+) -> Result<Vec<OtherSession>, AppError> {
     let now = state.now();
     let mut found: Vec<OtherSession> = Vec::new();
-    for token in &session.others {
+    for token in tokens {
         let Some(row) = state
             .store
-            .find_active_session_by_token_hash(session.issuer, &hash_token(token), now)
+            .find_active_session_by_token_hash(issuer, &hash_token(token), now)
             .await?
         else {
             continue;
         };
         let known = row.user_id.is_none()
-            || row.user_id == session.row.user_id
+            || row.user_id.as_ref() == in_use
             || found.iter().any(|other| other.row.user_id == row.user_id);
         if !known {
             found.push(OtherSession {
@@ -193,6 +210,18 @@ pub struct Named<'a> {
     pub email: Option<&'a str>,
 }
 
+impl Named<'_> {
+    /// Whether `user` is the one it names. An id wins over an address.
+    fn is(&self, user: &User) -> bool {
+        match (self.user_id, self.email) {
+            (Some(id), _) => user.id.as_str() == id,
+            (None, Some(email)) => NormalizedEmail::parse(email)
+                .is_ok_and(|email| email.normalized == user.email_normalized),
+            (None, None) => false,
+        }
+    }
+}
+
 /// The session of the account a request names, in use from now on, when
 /// this browser is signed in to it; else `session` as it is.
 pub async fn use_named(
@@ -203,18 +232,10 @@ pub async fn use_named(
     if !session.has_others() {
         return Ok(session);
     }
-    let email = named
-        .email
-        .and_then(|email| NormalizedEmail::parse(email).ok());
-    let found =
-        list(state, &session)
-            .await?
-            .into_iter()
-            .find(|account| match (named.user_id, &email) {
-                (Some(id), _) => account.user.id.as_str() == id,
-                (None, Some(email)) => account.user.email_normalized == email.normalized,
-                (None, None) => false,
-            });
+    let found = list(state, &session)
+        .await?
+        .into_iter()
+        .find(|account| named.is(&account.user));
     match found {
         Some(account) if !account.current => Ok(switch_to(state, &session, &account.session_id)
             .await?
@@ -223,12 +244,51 @@ pub async fn use_named(
     }
 }
 
+/// [`use_named`] for a browser without a session in use (it signed out of
+/// that account), which may still be signed in to the named one. Never makes
+/// a session: `None` when it isn't.
+pub async fn open_named(
+    state: &AppState,
+    parts: &Parts,
+    named: Named<'_>,
+) -> Result<Option<BrowserSession>, AppError> {
+    let issuer = issuer_of(parts)?;
+    let mut others = signed_in(state, issuer, &other_tokens(issuer, &parts.headers), None).await?;
+    let mut position = None;
+    for (index, other) in others.iter().enumerate() {
+        let Some(user_id) = &other.row.user_id else {
+            continue;
+        };
+        let user = state.store.find_user_by_id(issuer, user_id).await?;
+        if user.is_some_and(|user| user.status == UserStatus::Active && named.is(&user)) {
+            position = Some(index);
+            break;
+        }
+    }
+    let Some(position) = position else {
+        return Ok(None);
+    };
+    let chosen = others.remove(position);
+    let max_age = chosen.row.absolute_expires_at - state.now();
+    let session = BrowserSession {
+        issuer,
+        row: chosen.row,
+        token: chosen.token,
+        others: others.into_iter().map(|other| other.token).collect(),
+        cookies: response_cookies(parts)?,
+    };
+    session.set_cookie(&session.token, Some(max_age));
+    session.set_others_cookie(state.config.sessions.absolute());
+    Ok(Some(session))
+}
+
 /// Signs this browser out of its account `target`. The session in use from
 /// now on: the same one, or after signing out of it a new anonymous one that
 /// its pending auth requests move to. `None` when the browser doesn't hold
 /// that session (any more).
 pub async fn sign_out(
     state: &AppState,
+    ctx: &RequestCtx,
     session: &BrowserSession,
     target: &SessionId,
 ) -> Result<Option<BrowserSession>, AppError> {
@@ -273,7 +333,7 @@ pub async fn sign_out(
             .move_pending_auth_requests(&mut *tx, session.issuer, session.id(), &next.row.id, now)
             .await?;
     }
-    end(store, &mut tx, row, &session.row, &Ending::sign_out(), now).await?;
+    end(store, &mut tx, row, &Ending::sign_out(ctx), now).await?;
     tx.commit().await.map_err(StoreError::from)?;
     if target == session.id() {
         next.set_cookie(&next.token, None);
@@ -291,36 +351,41 @@ pub struct Ending {
     pub reason: &'static str,
     /// The client that asked for it.
     pub client_id: Option<String>,
+    /// The address and user agent of the browser it happens in.
+    pub ip: Option<String>,
+    pub user_agent: Option<String>,
 }
 
 impl Ending {
-    /// The person signed out.
-    pub fn sign_out() -> Ending {
+    /// The person signed out, with the request `ctx`.
+    pub fn sign_out(ctx: &RequestCtx) -> Ending {
         Ending {
             kind: "sign_out",
             reason: "sign_out",
             client_id: None,
+            ip: ctx.ip.map(|ip| ip.to_string()),
+            user_agent: ctx.user_agent.clone(),
         }
     }
 
-    /// WeldID ended it.
-    pub fn revoked(reason: &'static str) -> Ending {
+    /// WeldID ended it, in the browser of the session `at`.
+    pub fn revoked(reason: &'static str, at: &Session) -> Ending {
         Ending {
             kind: "session_revoked",
             reason,
             client_id: None,
+            ip: at.ip.clone(),
+            user_agent: at.user_agent.clone(),
         }
     }
 }
 
 /// Revokes `row` and its refresh tokens, with the audit and outbox events.
-/// `at` is the browser it happens in (its address and user agent). Nothing
-/// when it had ended already.
+/// Nothing when it had ended already.
 pub async fn end(
     store: &Store,
     tx: &mut PgConnection,
     row: &Session,
-    at: &Session,
     ending: &Ending,
     now: OffsetDateTime,
 ) -> Result<(), StoreError> {
@@ -338,8 +403,8 @@ pub async fn end(
                 user_id: row.user_id.clone(),
                 session_id: Some(row.id.clone()),
                 client_id: ending.client_id.clone(),
-                ip: at.ip.clone(),
-                user_agent: at.user_agent.clone(),
+                ip: ending.ip.clone(),
+                user_agent: ending.user_agent.clone(),
                 data: if ending.client_id.is_some() {
                     json!({ "initiated_by": "client" })
                 } else {

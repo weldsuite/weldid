@@ -397,6 +397,52 @@ async fn after_signing_out_of_the_one_in_use_the_browser_asks_which() {
 }
 
 #[tokio::test]
+async fn a_silent_sign_in_finds_the_named_account_after_signing_out_of_the_other() {
+    for page in ["/logout", "/accounts"] {
+        let mut two = two().await;
+        let ada_tokens = tokens_of_current(&mut two).await;
+        add_bob(&mut two).await;
+        // Bob, the one in use, signs out.
+        let bob_session = two
+            .app
+            .store()
+            .find_active_session_by_token_hash(
+                P,
+                &weldid_core::crypto::hash_token(two.browser.cookie(COOKIE).unwrap()),
+                two.app.now(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        two.browser.get("/accounts").await;
+        let fields = [("account", bob_session.id.as_str()), ("action", "sign_out")];
+        let fields = if page == "/logout" { &[][..] } else { &fields };
+        two.browser.post_form(page, fields).await;
+        assert!(!is_active(&two.app, &bob_session).await);
+
+        // Unnamed, nobody is picked.
+        let refused = ask(&mut two, "none").await;
+        assert!(refused.contains("error=login_required"), "{refused}");
+        let (verifier, challenge) = pkce_pair();
+        let request = spa_request(&challenge)
+            .with("prompt", "none")
+            .with("id_token_hint", ada_tokens["id_token"].as_str().unwrap());
+        let back = authorize(&mut two.browser, &request).await;
+        let back = back.location().unwrap().to_owned();
+        let tokens = exchange(&two.app, &back, &verifier).await;
+        assert_eq!(
+            jwt_claims(tokens["access_token"].as_str().unwrap())["sub"],
+            two.ada.id.as_str()
+        );
+        assert_eq!(
+            current_user(&two.app, &two.browser).await.as_deref(),
+            Some(two.ada.id.as_str())
+        );
+        assert_eq!(two.browser.cookie(ACCOUNTS), None);
+    }
+}
+
+#[tokio::test]
 async fn signing_out_of_all_accounts() {
     let mut two = two().await;
     let bob_tokens = add_bob(&mut two).await;

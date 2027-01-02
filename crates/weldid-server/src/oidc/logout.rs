@@ -236,13 +236,14 @@ async fn run(
         .filter(|other| rows.iter().all(|row| row.id != other.row.id))
         .map(|other| other.token().to_owned())
         .collect();
-    end_sessions(state, &session, &request, Ends { rows, stay }).await
+    end_sessions(state, &ctx, &session, &request, Ends { rows, stay }).await
 }
 
 /// Revokes the sessions and their refresh tokens, audits, writes the outbox
 /// events, takes them out of the cookies and redirects.
 async fn end_sessions(
     state: &AppState,
+    ctx: &RequestCtx,
     session: &BrowserSession,
     request: &LogoutRequest,
     ends: Ends<'_>,
@@ -251,11 +252,11 @@ async fn end_sessions(
     let now = state.now();
     let ending = Ending {
         client_id: request.client.as_ref().map(|client| client.id().to_owned()),
-        ..Ending::sign_out()
+        ..Ending::sign_out(ctx)
     };
     let mut tx = state.store.begin().await?;
     for row in &ends.rows {
-        accounts::end(&state.store, &mut tx, row, &session.row, &ending, now).await?;
+        accounts::end(&state.store, &mut tx, row, &ending, now).await?;
     }
     tx.commit().await.map_err(StoreError::from)?;
     let mut response = see_other(&request.destination(issuer));

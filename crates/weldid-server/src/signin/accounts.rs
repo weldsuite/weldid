@@ -103,6 +103,7 @@ pub async fn page(
 /// isn't signed in to (any more) shows the list again.
 pub async fn submit(
     State(state): State<AppState>,
+    ctx: RequestCtx,
     session: BrowserSession,
     CsrfForm(form): CsrfForm<AccountForm>,
 ) -> Result<Response, AppError> {
@@ -114,7 +115,7 @@ pub async fn submit(
         return Ok(back());
     };
     if form.action.as_deref() == Some("sign_out") {
-        accounts::sign_out(&state, &session, &target).await?;
+        accounts::sign_out(&state, &ctx, &session, &target).await?;
         return Ok(back());
     }
     let Some(chosen) = accounts::switch_to(&state, &session, &target).await? else {

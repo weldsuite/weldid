@@ -446,11 +446,23 @@ async fn handle(
         prompt.login = true;
     }
 
-    // prompt=none never creates a session: a browser without one simply
-    // isn't signed in.
+    // A request that names one of the accounts of this browser is for that
+    // one, not for the one used last.
+    let named = Named {
+        user_id: request.hint_sub.as_deref(),
+        email: request.login_hint.as_deref(),
+    };
+    let names_account = named.user_id.is_some() || named.email.is_some();
+
+    // prompt=none never creates a session: a browser without one, and not
+    // signed in to the account named, simply isn't signed in.
     let session = if prompt.none {
         let OptionalBrowserSession(session) =
             OptionalBrowserSession::from_request_parts(parts, state).await?;
+        let session = match session {
+            Some(session) => Some(accounts::use_named(state, session, named).await?),
+            None => accounts::open_named(state, parts, named).await?,
+        };
         let Some(session) = session.filter(BrowserSession::is_signed_in) else {
             return Err(Refusal::Redirect(
                 OAuthCode::LoginRequired,
@@ -459,16 +471,9 @@ async fn handle(
         };
         session
     } else {
-        BrowserSession::from_request_parts(parts, state).await?
+        let session = BrowserSession::from_request_parts(parts, state).await?;
+        accounts::use_named(state, session, named).await?
     };
-    // A request that names one of the accounts of this browser is for that
-    // one, not for the one used last.
-    let named = Named {
-        user_id: request.hint_sub.as_deref(),
-        email: request.login_hint.as_deref(),
-    };
-    let names_account = named.user_id.is_some() || named.email.is_some();
-    let session = accounts::use_named(state, session, named).await?;
 
     let now = state.now();
     let auth_request = state

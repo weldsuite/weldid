@@ -248,7 +248,7 @@ fn user_agent(headers: &HeaderMap) -> Option<String> {
 
 /// The tokens in the issuer's accounts cookie: at most [`MAX_ACCOUNTS`] - 1
 /// well-formed ones, without the session in use.
-fn other_tokens(issuer: Issuer, headers: &HeaderMap) -> Vec<String> {
+pub(super) fn other_tokens(issuer: Issuer, headers: &HeaderMap) -> Vec<String> {
     let Some(value) = issuer
         .accounts_cookie()
         .and_then(|name| cookie(headers, name))
@@ -352,7 +352,7 @@ async fn create_anonymous(
     Ok((session, token))
 }
 
-fn response_cookies(parts: &Parts) -> Result<ResponseCookies, AppError> {
+pub(super) fn response_cookies(parts: &Parts) -> Result<ResponseCookies, AppError> {
     parts
         .extensions
         .get::<ResponseCookies>()
@@ -531,8 +531,7 @@ pub async fn bind_user(
                     store,
                     &mut tx,
                     &session.row,
-                    &session.row,
-                    &Ending::revoked("another_user_signed_in"),
+                    &Ending::revoked("another_user_signed_in", &session.row),
                     now,
                 )
                 .await?;
@@ -577,8 +576,7 @@ pub async fn bind_user(
             store,
             &mut tx,
             &oldest.row,
-            &session.row,
-            &Ending::revoked("too_many_accounts"),
+            &Ending::revoked("too_many_accounts", &session.row),
             now,
         )
         .await?;

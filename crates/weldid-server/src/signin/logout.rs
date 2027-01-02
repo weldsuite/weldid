@@ -52,6 +52,7 @@ pub async fn page(
 /// browser is signed in to other accounts.
 pub async fn submit(
     State(state): State<AppState>,
+    ctx: RequestCtx,
     session: BrowserSession,
     CsrfForm(_): CsrfForm<NoFields>,
 ) -> Result<Response, AppError> {
@@ -62,8 +63,7 @@ pub async fn submit(
         &state.store,
         &mut tx,
         &session.row,
-        &session.row,
-        &Ending::sign_out(),
+        &Ending::sign_out(&ctx),
         now,
     )
     .await?;
