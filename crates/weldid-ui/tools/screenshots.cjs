@@ -63,6 +63,18 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(file).pipe(res);
 });
 
+/**
+ * A window as tall as the page, so the account pages' fixed sidebar reaches
+ * the bottom of the picture.
+ *
+ * @param {import('playwright').Page} page
+ */
+async function fitHeight(page) {
+  const size = page.viewportSize();
+  const height = await page.evaluate(() => document.documentElement.scrollHeight);
+  if (size && height > size.height) await page.setViewportSize({ width: size.width, height });
+}
+
 (async () => {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
   const address = server.address();
@@ -96,6 +108,7 @@ const server = http.createServer((req, res) => {
       const expected = await page.locator('button[data-toggle-password]').count();
       if (toggles !== expected) problems.push(`${file} (${scheme}): script did not run`);
       const name = file.replace(/\.html$/, '');
+      await fitHeight(page);
       await page.screenshot({ path: path.join(pngDir, `${name}.${scheme}.png`), fullPage: true });
       await page.close();
     }
@@ -111,6 +124,7 @@ const server = http.createServer((req, res) => {
   for (const file of files.filter((name) => /^(login_methods|login_sso|signup|account_sessions|account_linked-sso|account_two_step|recovery_codes|totp_setup|consent|account_apps)\.en\.html$/.test(name))) {
     const page = await phone.newPage();
     await page.goto(`http://127.0.0.1:${port}/${file}`, { waitUntil: 'networkidle' });
+    await fitHeight(page);
     await page.screenshot({ path: path.join(pngDir, `${file.replace(/\.html$/, '')}.phone.png`), fullPage: true });
     await page.close();
   }

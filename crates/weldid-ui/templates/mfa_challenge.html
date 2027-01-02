@@ -29,7 +29,7 @@
     <input class="input input-recovery" id="f-code" name="code" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="{{ t("codes.placeholder") }}" required
       {%- if focus == "code" %} autofocus{% endif %}
       {%- if err %} aria-invalid="true" aria-describedby="f-code-error"{% endif %}>
-    {% if err %}<p class="field-error" id="f-code-error">{{ ui.icon("circle-alert") }}<span>{{ t(err) }}</span></p>{% endif %}
+    {% if err %}<p class="field-error" id="f-code-error">{{ t(err) }}</p>{% endif %}
   </div>
   {{ ui.submit(t("mfa.verify")) }}
 </form>

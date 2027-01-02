@@ -117,6 +117,8 @@ pub struct PageCtx<'a> {
     pub session: Option<&'a BrowserSession>,
     pub auth_request: Option<&'a AuthRequest>,
     pub user_email: Option<&'a str>,
+    pub user_name: Option<&'a str>,
+    pub user_avatar: Option<&'a str>,
     pub client_name: Option<&'a str>,
     pub status: StatusCode,
     /// More `form-action` sources (where a form on the page ends up after
@@ -131,6 +133,8 @@ impl<'a> PageCtx<'a> {
             session: None,
             auth_request: None,
             user_email: None,
+            user_name: None,
+            user_avatar: None,
             client_name: None,
             status: StatusCode::OK,
             form_action: &[],
@@ -152,6 +156,14 @@ impl<'a> PageCtx<'a> {
     #[must_use]
     pub fn user_email(mut self, email: &'a str) -> PageCtx<'a> {
         self.user_email = Some(email);
+        self
+    }
+
+    /// The name and letter avatar beside the email in the account menu.
+    #[must_use]
+    pub fn user_badge(mut self, name: &'a str, avatar: Option<&'a str>) -> PageCtx<'a> {
+        self.user_name = Some(name);
+        self.user_avatar = avatar;
         self
     }
 
@@ -202,6 +214,8 @@ pub fn render_page(state: &AppState, ctx: PageCtx<'_>, page: Page) -> Response {
                 .and_then(|client| client.config.name.as_deref())
         }),
         user_email: ctx.user_email,
+        user_name: ctx.user_name,
+        user_avatar: ctx.user_avatar,
     };
     // A form that starts a social sign-in ends in a redirect to the
     // provider, which `form-action` must allow. Only the Linked accounts
@@ -289,6 +303,8 @@ pub async fn render_error_pages(
         auth_request: None,
         client_name: None,
         user_email: None,
+        user_name: None,
+        user_avatar: None,
     };
     let status = response.status();
     let mut rendered = match state.ui.render(page, locale, &common) {

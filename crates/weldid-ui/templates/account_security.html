@@ -6,44 +6,55 @@
   <h1>{{ t("security.title") }}</h1>
   <p>{{ t("security.lead") }}</p>
 </div>
-<section class="section" aria-labelledby="events-title">
-  <div class="section-head">
-    <div>
-      <h2 id="events-title">{{ t("security.list_title") }}</h2>
-    </div>
-  </div>
-  {% if page.events %}
-  <ul class="rows">
-    {% for e in page.events %}
-    <li class="row">
-      <span class="row-icon{% if e.kind in ["sign_in_failed", "locked_out"] %} row-icon-danger{% endif %}">{{ ui.icon(event_icon(e.kind)) }}</span>
-      <span class="row-main">
-        <span class="row-title">{{ t(event_label(e.kind)) }}</span>
-        {% if e.browser or e.os or e.ip %}
-        <span class="row-meta">
-          {% if e.browser or e.os %}<span>{{ device(e.browser, e.os) }}</span>{% endif %}
-          {% if (e.browser or e.os) and e.ip %}<span class="sep" aria-hidden="true"></span>{% endif %}
-          {% if e.ip %}<span>{{ e.ip }}</span>{% endif %}
-        </span>
-        {% endif %}
-      </span>
-      <span class="row-time">{{ ui.time_ago(e.at) }}</span>
-    </li>
-    {% endfor %}
-  </ul>
-  {% else %}
-  <div class="empty">{{ ui.icon("shield-check") }}<p>{{ t("security.empty") }}</p></div>
-  {% endif %}
-</section>
-<div class="callout">
+<div class="banner">
   {{ ui.icon("shield-alert") }}
-  <div>
-    <p class="callout-title">{{ t("security.unfamiliar_title") }}</p>
+  <div class="banner-body">
+    <p class="banner-title">{{ t("security.unfamiliar_title") }}</p>
     <p>{{ t("security.unfamiliar_lead") }}</p>
-    <p class="callout-links">
+    <p class="banner-links">
       <a class="link" href="{{ prefix }}/account/password">{{ t("security.change_password") }}</a>
       <a class="link" href="{{ prefix }}/account/sessions">{{ t("security.review_sessions") }}</a>
     </p>
   </div>
 </div>
+{% if page.events %}
+<div class="table-box">
+  <table class="table" aria-label="{{ t("security.list_title") }}">
+    <thead>
+      <tr>
+        <th scope="col">{{ t("table.event") }}</th>
+        <th scope="col" class="wide-only">{{ t("table.device") }}</th>
+        <th scope="col" class="wide-only">{{ t("table.ip") }}</th>
+        <th scope="col">{{ t("table.time") }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for e in page.events %}
+      <tr>
+        <td>
+          <div class="cell">
+            {{ ui.icon(event_icon(e.kind), "cell-icon cell-icon-danger" if e.kind in ["sign_in_failed", "locked_out"] else "cell-icon") }}
+            <div class="cell-main">
+              <p class="cell-title"><span class="cell-name">{{ t(event_label(e.kind)) }}</span></p>
+              {% if e.browser or e.os or e.ip %}
+              <p class="cell-text narrow-only">
+                {% if e.browser or e.os %}<span>{{ device(e.browser, e.os) }}</span>{% endif %}
+                {% if (e.browser or e.os) and e.ip %}<span class="sep" aria-hidden="true"></span>{% endif %}
+                {% if e.ip %}<span>{{ e.ip }}</span>{% endif %}
+              </p>
+              {% endif %}
+            </div>
+          </div>
+        </td>
+        <td class="wide-only cell-muted">{% if e.browser or e.os %}{{ device(e.browser, e.os) }}{% endif %}</td>
+        <td class="wide-only cell-muted">{{ e.ip }}</td>
+        <td class="cell-muted">{{ ui.time_ago(e.at) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+{{ ui.empty("shield-check", t("security.empty")) }}
+{% endif %}
 {% endblock %}

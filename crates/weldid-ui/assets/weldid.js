@@ -9,6 +9,9 @@
  * - submit buttons disabled (with a spinner) while their form is sent;
  * - timestamps get the visitor's local time as a tooltip;
  * - copy buttons (the authenticator key, recovery codes);
+ * - the account pages' sidebar can be folded away, and stays that way;
+ * - Save and Cancel float at the bottom of the screen while a form of
+ *   `data-save-bar` has unsaved changes;
  * - passkeys (WebAuthn), which can't work without script: a passkey form asks
  *   its `data-options` URL for the options (JSON POST, the CSRF token in
  *   `X-CSRF-Token`, `connect-src 'self'`), runs the browser's ceremony and
@@ -167,6 +170,75 @@
         } catch {
           // Clipboard refused: the text is on screen to select by hand.
         }
+      });
+    }
+  }
+
+  /** The button in the account pages' bar that folds the sidebar away. */
+  function sidebarToggle() {
+    const box = document.querySelector('[data-sidebar-toggle]');
+    const button = box?.querySelector('button');
+    if (!(box instanceof HTMLElement) || !(button instanceof HTMLButtonElement)) return;
+    const KEY = 'weldid-sidebar';
+    const show = (/** @type {boolean} */ open) => {
+      document.body.classList.toggle('sidebar-collapsed', !open);
+      button.setAttribute('aria-expanded', String(open));
+    };
+    let stored = null;
+    try {
+      stored = localStorage.getItem(KEY);
+    } catch {
+      // Storage refused: the sidebar starts open on every page.
+    }
+    if (stored === 'closed') show(false);
+    box.hidden = false;
+    button.addEventListener('click', () => {
+      const open = document.body.classList.contains('sidebar-collapsed');
+      document.body.classList.add('sidebar-moves');
+      show(open);
+      try {
+        localStorage.setItem(KEY, open ? 'open' : 'closed');
+      } catch {
+        // As above.
+      }
+    });
+  }
+
+  /** `<form data-save-bar>`: its Save and Cancel show only with changes. */
+  function saveBars() {
+    for (const form of all('form[data-save-bar]', HTMLFormElement)) {
+      const inputs = all('input:not([type="hidden"])', HTMLInputElement, form);
+      const cancel = form.querySelector('[data-save-bar-cancel]');
+      // Sent back with an error: what the fields hold isn't saved yet, and
+      // Cancel loads the page again.
+      const refused = form.hasAttribute('data-unsaved');
+      const update = () => {
+        const changed = refused || inputs.some((input) => input.value !== input.defaultValue);
+        form.classList.toggle('is-unsaved', changed);
+      };
+      form.classList.add('has-save-bar');
+      form.addEventListener('input', update);
+      if (!refused) {
+        cancel?.addEventListener('click', (event) => {
+          event.preventDefault();
+          form.reset();
+          update();
+        });
+      }
+      update();
+    }
+  }
+
+  /** A dialog opened from a row's menu: focus its field, and close both together. */
+  function dialogs() {
+    for (const dialog of all('.dialog[popover]', HTMLElement)) {
+      dialog.addEventListener('toggle', (event) => {
+        if (/** @type {ToggleEvent} */ (event).newState === 'open') {
+          const input = dialog.querySelector('input:not([type="hidden"])');
+          if (input instanceof HTMLInputElement) input.select();
+          return;
+        }
+        for (const menu of all('.menu[popover]:popover-open', HTMLElement)) menu.hidePopover();
       });
     }
   }
@@ -398,5 +470,8 @@
   submitGuard();
   localTimes();
   copyButtons();
+  sidebarToggle();
+  saveBars();
+  dialogs();
   passkeys();
 })();

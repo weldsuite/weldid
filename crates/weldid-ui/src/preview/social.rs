@@ -210,7 +210,8 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(!account.contains("Linked accounts</span>"));
+        // The sidebar's link; the breadcrumb names the page itself.
+        assert!(!account.contains(r#"account/linked""#));
         let linked = || Page::AccountLinked(AccountLinked::default());
         let html = ui
             .render(
@@ -219,7 +220,7 @@ mod tests {
                 &super::super::account("/account/linked"),
             )
             .unwrap();
-        assert!(html.contains("Linked accounts</span>"));
+        assert!(html.contains(r#"account/linked""#));
         // Turned off again.
         let html = ui
             .with_social("", &[])
@@ -230,7 +231,7 @@ mod tests {
                 &super::super::account("/account/linked"),
             )
             .unwrap();
-        assert!(!html.contains("Linked accounts</span>"));
+        assert!(!html.contains(r#"account/linked""#));
         assert!(
             Ui::new(Branding::default())
                 .unwrap()

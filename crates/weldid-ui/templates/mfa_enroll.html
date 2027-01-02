@@ -19,22 +19,22 @@
   <form method="post" action="{{ prefix }}/mfa/enroll/totp">
     {{ ui.hidden(with_ar=true) }}
     <button type="submit" class="choice">
-      <span class="row-icon">{{ ui.icon("smartphone") }}</span>
-      <span class="row-main">
-        <span class="row-title">{{ t("two_step.totp_title") }}</span>
-        <span class="row-meta">{{ t("enroll.totp_lead") }}</span>
+      {{ ui.icon("smartphone", "list-icon") }}
+      <span class="list-main">
+        <span class="list-title">{{ t("two_step.totp_title") }}</span>
+        <span class="list-text">{{ t("enroll.totp_lead") }}</span>
       </span>
-      {{ ui.spinner() }}{{ ui.icon("chevron-right", "row-chevron") }}
+      {{ ui.spinner() }}{{ ui.icon("chevron-right", "list-chevron") }}
     </button>
   </form>
   {% call ts.passkey_form("/mfa/enroll/passkey", "/mfa/enroll/passkey/options", "create", with_name=true) %}
     <button type="submit" class="choice">
-      <span class="row-icon">{{ ui.icon("fingerprint") }}</span>
-      <span class="row-main">
-        <span class="row-title">{{ t("enroll.passkey_title") }}</span>
-        <span class="row-meta">{{ t("enroll.passkey_lead") }}</span>
+      {{ ui.icon("fingerprint", "list-icon") }}
+      <span class="list-main">
+        <span class="list-title">{{ t("enroll.passkey_title") }}</span>
+        <span class="list-text">{{ t("enroll.passkey_lead") }}</span>
       </span>
-      {{ ui.spinner() }}{{ ui.icon("chevron-right", "row-chevron") }}
+      {{ ui.spinner() }}{{ ui.icon("chevron-right", "list-chevron") }}
     </button>
   {% endcall %}
 </div>

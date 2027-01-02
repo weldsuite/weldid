@@ -43,6 +43,8 @@ fn sign_in(path: &'static str) -> Common<'static> {
         auth_request: Some("ar_01JD7Q4V9Z8K3M2N6P5R4S3T2W"),
         client_name: None,
         user_email: None,
+        user_name: None,
+        user_avatar: None,
     }
 }
 
@@ -56,6 +58,8 @@ fn account(path: &'static str) -> Common<'static> {
         auth_request: None,
         client_name: None,
         user_email: Some("sanne@acme.nl"),
+        user_name: Some("Sanne de Vries"),
+        user_avatar: Some("/avatars/v1/5-53.svg"),
     }
 }
 

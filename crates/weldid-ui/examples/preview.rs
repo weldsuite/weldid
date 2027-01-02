@@ -15,6 +15,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use weldid_core::avatar::{Avatar, PATH_PREFIX};
 use weldid_ui::{Branding, Ui, preview};
 
 fn write_assets(ui: &Ui, out: &Path) -> std::io::Result<()> {
@@ -37,6 +38,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     write_assets(&ui, &out)?;
     write_assets(&branded, &out)?;
+
+    // The letter avatar in the account menu.
+    let avatars = out.join(PATH_PREFIX.trim_matches('/'));
+    fs::create_dir_all(&avatars)?;
+    for sample in preview::samples() {
+        let file = sample
+            .common
+            .user_avatar
+            .and_then(|path| path.strip_prefix(PATH_PREFIX));
+        if let Some(avatar) = file.and_then(Avatar::from_file_name) {
+            fs::write(avatars.join(avatar.file_name()), avatar.svg())?;
+        }
+    }
 
     let mut files = Vec::new();
     for (name, locale, html) in preview::try_all_pages()? {

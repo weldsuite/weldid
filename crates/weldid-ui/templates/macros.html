@@ -20,6 +20,14 @@
 <path d="m15 18-6-6 6-6"/>
 {%- elif name == "chevron-right" -%}
 <path d="m9 18 6-6-6-6"/>
+{%- elif name == "chevrons-up-down" -%}
+<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>
+{%- elif name == "ellipsis-vertical" -%}
+<circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/>
+{%- elif name == "menu" -%}
+<path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/>
+{%- elif name == "panel-left" -%}
+<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>
 {%- elif name == "check" -%}
 <path d="M20 6 9 17l-5-5"/>
 {%- elif name == "circle-check" -%}
@@ -106,7 +114,7 @@
 {% macro errors(e) -%}
 {%- if e.form or e.fields %}
 <div id="error-summary" role="alert" aria-live="assertive"{% if e.form %} class="alert alert-error" tabindex="-1"{% else %} class="sr-only"{% endif %}>
-  {% if e.form %}{{ icon("circle-alert") }}{% endif %}
+  {% if e.form %}{{ icon("triangle-alert") }}{% endif %}
   <div class="alert-body">
   {% for key in e.form %}
     <p>{{ t(key) }}</p>
@@ -128,17 +136,16 @@
 {%- endif %}
 {%- endmacro %}
 
-{#- One labelled input with its icon, hint, error and (for passwords) a
-    show/hide toggle that the script reveals. -#}
-{% macro field(name, label, type="text", value="", autocomplete="", icon_name="", placeholder="", inputmode="", hint="", required=true, optional=false, toggle=false, min_length=none, aside_href="", aside_label="") -%}
+{#- One labelled input with its hint, error and (for passwords) a show/hide
+    toggle that the script reveals. -#}
+{% macro field(name, label, type="text", value="", autocomplete="", placeholder="", inputmode="", hint="", required=true, optional=false, toggle=false, min_length=none, aside_href="", aside_label="") -%}
 {%- set err = field_error(name) %}
 <div class="field{% if err %} has-error{% endif %}">
   <div class="label-row">
     <label for="f-{{ name }}">{{ label }}{% if optional %} <span class="optional">{{ t("field.optional") }}</span>{% endif %}</label>
     {% if aside_href %}<a class="label-link" href="{{ aside_href }}">{{ aside_label }}</a>{% endif %}
   </div>
-  <div class="control{% if icon_name %} has-icon{% endif %}{% if toggle %} has-toggle{% endif %}">
-    {% if icon_name %}{{ icon(icon_name, "control-icon") }}{% endif %}
+  <div class="control{% if toggle %} has-toggle{% endif %}">
     <input class="input" id="f-{{ name }}" name="{{ name }}" type="{{ type }}"
       {%- if value %} value="{{ value }}"{% endif %}
       {%- if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}
@@ -161,7 +168,7 @@
   <p class="hint rule" id="f-{{ name }}-rule">{{ icon("circle-check") }}<span>{{ t("password.rule_length", count=min_length) }}</span></p>
   {% endif %}
   {% if hint %}<p class="hint" id="f-{{ name }}-hint">{{ hint }}</p>{% endif %}
-  {% if err %}<p class="field-error" id="f-{{ name }}-error">{{ icon("circle-alert") }}<span>{{ t(err) }}</span></p>{% endif %}
+  {% if err %}<p class="field-error" id="f-{{ name }}-error">{{ t(err) }}</p>{% endif %}
 </div>
 {%- endmacro %}
 
@@ -175,7 +182,7 @@
     {%- if autosubmit %} data-autosubmit{% endif %}
     {%- if focus == "code" %} autofocus{% endif %}
     {%- if err %} aria-invalid="true" aria-describedby="f-code-error"{% endif %}>
-  {% if err %}<p class="field-error" id="f-code-error">{{ icon("circle-alert") }}<span>{{ t(err) }}</span></p>{% endif %}
+  {% if err %}<p class="field-error" id="f-code-error">{{ t(err) }}</p>{% endif %}
 </div>
 {%- endmacro %}
 
@@ -194,6 +201,46 @@
 
 {% macro nav_item(path, icon_name, label, active) -%}
 <a href="{{ prefix }}{{ path }}"{% if active %} aria-current="page"{% endif %}>{{ icon(icon_name) }}<span>{{ label }}</span></a>
+{%- endmacro %}
+
+{#- A row that opens another page of the account. -#}
+{% macro link_row(path, icon_name, title, text) -%}
+<a class="list-row list-link" href="{{ prefix }}{{ path }}">
+  {{ icon(icon_name, "list-icon") }}
+  <span class="list-main"><span class="list-title">{{ title }}</span><span class="list-text">{{ text }}</span></span>
+  {{ icon("chevron-right", "list-chevron") }}
+</a>
+{%- endmacro %}
+
+{#- An empty list, in a dashed frame. -#}
+{% macro empty(icon_name, text) -%}
+<div class="empty">{{ icon(icon_name) }}<p>{{ text }}</p></div>
+{%- endmacro %}
+
+{#- Save and Cancel of a form with `data-save-bar`. Without script it is a
+    Save button under the fields; the script turns it into the bar that
+    floats at the bottom of the screen while there are unsaved changes. -#}
+{% macro save_bar(label, cancel_href) -%}
+<div class="save-bar">
+  <p class="save-bar-text" aria-live="polite">{{ t("save_bar.unsaved") }}</p>
+  <a class="btn btn-outline" href="{{ cancel_href }}" data-save-bar-cancel>{{ t("action.cancel") }}</a>
+  {{ submit(label, "btn-primary") }}
+</div>
+{%- endmacro %}
+
+{#- What an app may see, as tags. An unknown scope shows as its own name. -#}
+{% macro scopes(list) -%}
+<span class="tags">
+  {% for s in list %}
+  {% if s == "openid" %}<span class="tag">{{ t("apps.scope.openid") }}</span>
+  {%- elif s == "profile" %}<span class="tag">{{ t("apps.scope.profile") }}</span>
+  {%- elif s == "email" %}<span class="tag">{{ t("apps.scope.email") }}</span>
+  {%- elif s == "offline_access" %}<span class="tag">{{ t("apps.scope.offline_access") }}</span>
+  {%- elif s == "roles" %}<span class="tag">{{ t("apps.scope.roles") }}</span>
+  {%- else %}<span class="tag tag-code">{{ s }}</span>
+  {%- endif %}
+  {% endfor %}
+</span>
 {%- endmacro %}
 
 {#- A sign-in provider's own mark, in its brand colours (Google's G and

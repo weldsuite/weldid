@@ -8,104 +8,48 @@
 </div>
 {{ ui.notice(page.notice) }}
 {{ ui.errors(page.errors) }}
-<div class="sections">
-  <section class="section" aria-labelledby="name-title">
-    <form method="post" action="{{ prefix }}/account/profile">
-      {{ ui.hidden() }}
-      <div class="section-head">
-        <div>
-          <h2 id="name-title">{{ t("profile.name.title") }}</h2>
-          <p>{{ t("profile.name.lead") }}</p>
-        </div>
-      </div>
-      <div class="section-body">
-        <div class="grid-2">
-          {{ ui.field("given_name", t("field.given_name"), value=page.given_name, autocomplete="given-name") }}
-          {{ ui.field("family_name", t("field.family_name"), value=page.family_name, autocomplete="family-name", required=false, optional=true) }}
-        </div>
-      </div>
-      <div class="section-foot">
-        {{ ui.submit(t("action.save"), "btn-primary btn-sm") }}
-      </div>
-    </form>
-  </section>
-
-  <section class="section" aria-labelledby="email-title">
-    <form method="post" action="{{ prefix }}/account/email">
-      {{ ui.hidden() }}
-      <div class="section-head">
-        <div>
-          <h2 id="email-title">{{ t("profile.email.title") }}</h2>
-          <p>{{ t("profile.email.lead") }}</p>
-        </div>
-      </div>
-      <div class="section-body stack">
-        <div class="current-email">
-          {{ ui.icon("mail") }}
-          <span class="current-email-address">{{ page.email }}</span>
-          {% if page.email_verified %}
-          <span class="badge badge-success">{{ ui.icon("check") }}{{ t("profile.email.verified") }}</span>
-          {% else %}
-          <span class="badge badge-warning">{{ t("profile.email.unverified") }}</span>
-          {% endif %}
-        </div>
-        {{ ui.field("new_email", t("field.new_email"), type="email", value=page.new_email, autocomplete="email", placeholder=t("field.email_placeholder"), hint=t("profile.email.hint")) }}
-      </div>
-      <div class="section-foot">
-        {{ ui.submit(t("profile.email.submit"), "btn-outline btn-sm") }}
-      </div>
-    </form>
-  </section>
-
-  <section class="section" aria-labelledby="security-title">
-    <div class="section-head">
-      <div>
-        <h2 id="security-title">{{ t("profile.security.title") }}</h2>
-        <p>{{ t("profile.security.lead") }}</p>
-      </div>
+<form method="post" action="{{ prefix }}/account/profile" class="form" data-save-bar{% if field_error("given_name") or field_error("family_name") %} data-unsaved{% endif %}>
+  {{ ui.hidden() }}
+  <div class="form-block">
+    <div class="grid-2">
+      {{ ui.field("given_name", t("field.given_name"), value=page.given_name, autocomplete="given-name") }}
+      {{ ui.field("family_name", t("field.family_name"), value=page.family_name, autocomplete="family-name", required=false, optional=true) }}
     </div>
-    <ul class="rows">
-      <li>
-        <a class="row row-link" href="{{ prefix }}/account/password">
-          <span class="row-icon">{{ ui.icon("key-round") }}</span>
-          <span class="row-main">
-            <span class="row-title">{{ t("account.nav.password") }}</span>
-            <span class="row-meta">{{ t("profile.security.password") }}</span>
-          </span>
-          {{ ui.icon("chevron-right", "row-chevron") }}
-        </a>
-      </li>
-      <li>
-        <a class="row row-link" href="{{ prefix }}/account/two-step">
-          <span class="row-icon">{{ ui.icon("shield-check") }}</span>
-          <span class="row-main">
-            <span class="row-title">{{ t("account.nav.two_step") }}</span>
-            <span class="row-meta">{{ t("profile.security.two_step") }}</span>
-          </span>
-          {{ ui.icon("chevron-right", "row-chevron") }}
-        </a>
-      </li>
-      <li>
-        <a class="row row-link" href="{{ prefix }}/account/sessions">
-          <span class="row-icon">{{ ui.icon("laptop") }}</span>
-          <span class="row-main">
-            <span class="row-title">{{ t("account.nav.sessions") }}</span>
-            <span class="row-meta">{{ t("profile.security.sessions") }}</span>
-          </span>
-          {{ ui.icon("chevron-right", "row-chevron") }}
-        </a>
-      </li>
-      <li>
-        <a class="row row-link" href="{{ prefix }}/account/security">
-          <span class="row-icon">{{ ui.icon("history") }}</span>
-          <span class="row-main">
-            <span class="row-title">{{ t("account.nav.security") }}</span>
-            <span class="row-meta">{{ t("profile.security.activity") }}</span>
-          </span>
-          {{ ui.icon("chevron-right", "row-chevron") }}
-        </a>
-      </li>
-    </ul>
-  </section>
-</div>
+    <p class="hint">{{ t("profile.name.lead") }}</p>
+  </div>
+  {{ ui.save_bar(t("action.save"), prefix ~ "/account") }}
+</form>
+<hr class="line">
+<section class="section" aria-labelledby="email-title">
+  <div class="section-head">
+    <h2 id="email-title">{{ t("profile.email.title") }}</h2>
+    <p>{{ t("profile.email.lead") }}</p>
+  </div>
+  <div class="item">
+    <p class="item-title">{{ page.email }}</p>
+    {% if page.email_verified %}
+    <span class="badge badge-success">{{ ui.icon("check") }}{{ t("profile.email.verified") }}</span>
+    {% else %}
+    <span class="badge badge-warning">{{ t("profile.email.unverified") }}</span>
+    {% endif %}
+  </div>
+  <form method="post" action="{{ prefix }}/account/email" class="form">
+    {{ ui.hidden() }}
+    {{ ui.field("new_email", t("field.new_email"), type="email", value=page.new_email, autocomplete="email", placeholder=t("field.email_placeholder"), hint=t("profile.email.hint")) }}
+    <div class="form-foot">{{ ui.submit(t("profile.email.submit"), "btn-outline btn-sm") }}</div>
+  </form>
+</section>
+<hr class="line">
+<section class="section" aria-labelledby="security-title">
+  <div class="section-head">
+    <h2 id="security-title">{{ t("profile.security.title") }}</h2>
+    <p>{{ t("profile.security.lead") }}</p>
+  </div>
+  <ul class="list">
+    <li>{{ ui.link_row("/account/password", "key-round", t("account.nav.password"), t("profile.security.password")) }}</li>
+    <li>{{ ui.link_row("/account/two-step", "shield-check", t("account.nav.two_step"), t("profile.security.two_step")) }}</li>
+    <li>{{ ui.link_row("/account/sessions", "laptop", t("account.nav.sessions"), t("profile.security.sessions")) }}</li>
+    <li>{{ ui.link_row("/account/security", "history", t("account.nav.security"), t("profile.security.activity")) }}</li>
+  </ul>
+</section>
 {% endblock %}
